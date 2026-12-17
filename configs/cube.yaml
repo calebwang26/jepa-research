@@ -4,6 +4,8 @@
 # $STABLEWM_HOME/datasets/ogbench/cube_single_expert.h5 (STABLEWM_HOME defaults to
 # ~/.stable_worldmodel), which is also where LeWM's eval looks; or pass
 # data.dataset.name=/absolute/path/cube_single_expert.h5.
+# Speed: rewrite the file once with scripts/rechunk_h5.py (pixels in 1-frame chunks) so
+# the frames reader decompresses only the 4 frames a clip uses (~0.4 ms vs 10-16 ms).
 # Dataset keys copied from third_party/le-wm/config/train/data/ogb.yaml.
 # keys_to_merge: the file has no "proprio" column, only proprio_* columns. The
 # loader treats "proprio" as a regex prefix and concatenates every proprio_*
@@ -20,6 +22,9 @@ data:
     keys_to_cache: [action, observation]
     keys_to_merge:
       proprio: proprio
+
+loader:
+  num_workers: 4         # g5.xlarge has 4 vCPUs (LeWM's default is 6)
 
 sur:
   g_max: 1.19            # 95th pct of REAL growth r(2)/r(1), measured in MuJoCo: results/phase3/gmax

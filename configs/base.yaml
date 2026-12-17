@@ -28,6 +28,8 @@ data:
   dataset: {}            # passed to stable_worldmodel.data.load_dataset (set by env config)
   train_split: 0.9       # fraction of EPISODES used for training (ours: LeWM splits clips)
   val_clips: 8192        # fixed random subset of val clips scored each epoch (ours)
+  reader: frames         # frames: read only the frames a clip uses, uint8 pixels normalized on
+                         # the GPU (ours, same values; tests/test_frame_reader.py). swm: LeWM's path.
 
 loader:
   batch_size: 128
