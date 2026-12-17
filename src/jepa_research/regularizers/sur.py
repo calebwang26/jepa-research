@@ -160,7 +160,11 @@ class SURTerm(LossTerm):
         return shift / scale, base, scale, sigma
 
     def forward(self, model, fwd: Forward):
-        self._calls += 1
+        # Validation (term in eval mode) only measures: it must not move m, the lambdas,
+        # the check counter or the training slot sampler.
+        train = self.training
+        if train:
+            self._calls += 1
         H, K = fwd.ctx_emb.size(1), max(self.horizons)
         need = H + K - 1
         if fwd.act_emb.size(1) < need:
@@ -172,7 +176,8 @@ class SURTerm(LossTerm):
         b = min(B, self.batch_subset or B)
         ctx = fwd.ctx_emb[:b].float()
         act = fwd.act_emb[:b, :need].float()
-        slots = torch.randperm(self.D, generator=self.gen)[: self.n_slots]
+        gen = self.gen if train else torch.Generator().manual_seed(0)  # validation: same slots every time
+        slots = torch.randperm(self.D, generator=gen)[: self.n_slots]
 
         dev = ctx.device.type
         # plain "math" attention: the fused flash/efficient kernels have no forward-mode derivative
@@ -184,14 +189,18 @@ class SURTerm(LossTerm):
             r, base, scale, sigma = self.slot_effects(model, ctx, act, slots)
 
             # m from noise: the model's own 1-step error, in the same units (detached)
+            m = self.m
             if self.m_mode == "noise":
                 err = (base[0].detach() - fwd.tgt_emb[:b, -1].detach().float()).norm(dim=-1).mean() / scale[0]
-                self.m.copy_(err if torch.isnan(self.m) else self.m_ema * self.m + (1 - self.m_ema) * err)
+                if train:
+                    self.m.copy_(err if torch.isnan(self.m) else self.m_ema * self.m + (1 - self.m_ema) * err)
+                elif torch.isnan(self.m):
+                    m = err  # validation before any training step: use this batch's error, don't store it
 
-            gap = self.jvp_check(model, ctx, act, slots, r, scale, sigma) if self._check_now() else None
+            gap = self.jvp_check(model, ctx, act, slots, r, scale, sigma) if train and self._check_now() else None
 
         r_max = r.max(dim=1).values                                     # passes if it matters at ANY horizon
-        floor_v = (self.m - r_max).clamp_min(0)
+        floor_v = (m - r_max).clamp_min(0)
         loss_floor = floor_v.pow(2).mean()
         growth = r[:, -1] / (r[:, 0] + self.eps)
         if self.use_growth:
@@ -202,7 +211,8 @@ class SURTerm(LossTerm):
         # signed constraint values for the lambda update: positive = violated on
         # average, negative = satisfied with room to spare (so lambda can come back down)
         grow_s = (growth.detach() - self.g_max).mean() if self.use_growth else torch.zeros(())
-        self._viol = ((self.m - r_max.detach()).mean(), grow_s)
+        if train:
+            self._viol = ((m - r_max.detach()).mean(), grow_s)
 
         logs = {
             "loss": self.lambda_f * loss_floor + self.lambda_c * loss_grow,
@@ -210,14 +220,15 @@ class SURTerm(LossTerm):
             "grow": loss_grow.detach(),
             "r_mean": r_max.detach().mean(),
             "r_min": r_max.detach().min(),
-            "frac_below_m": (r_max.detach() < self.m).float().mean(),
+            "frac_below_m": (r_max.detach() < m).float().mean(),
             "growth_mean": growth.detach().mean(),
-            "m": self.m.clone(),
+            "m": m.detach().clone(),
             "lambda_f": self.lambda_f.clone(),
             "lambda_c": self.lambda_c.clone(),
         }
-        if gap is not None:
-            logs["jvp_gap"] = gap
+        if train:
+            # always present, so train.csv has the same columns every row; NaN = no check this step
+            logs["jvp_gap"] = gap if gap is not None else torch.full((), float("nan"), device=r.device)
         return logs
 
     # ---------------------------------------------------------------- sanity check (brief 5.1)
