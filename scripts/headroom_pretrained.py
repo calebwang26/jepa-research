@@ -72,7 +72,21 @@ def state_explains_z(z: np.ndarray, state: np.ndarray, groups: np.ndarray, seed:
     return float(r2_score(z[te], knn.predict(state[te]), multioutput="variance_weighted"))
 
 
-def analyse(label: str, data: dict, rows: list, seed: int, targets: list[str], state_key: str | None) -> None:
+def add_angle_columns(data: dict, specs: list[str]) -> list[str]:
+    """For each 'key:idx' spec, add sin/cos of that angle column. A probe on the raw
+    angle is unfair: 359° and 1° are neighbours but look far apart as numbers."""
+    names = []
+    for spec in specs:
+        key, idx = spec.split(":")
+        a = data[key].reshape(len(data["episode"]), -1)[:, int(idx)]
+        for fn in ("sin", "cos"):
+            name = f"{key}{idx}_{fn}"
+            data[name] = getattr(np, fn)(a)
+            names.append(name)
+    return names
+
+
+def analyse(label: str, data: dict, rows: list, seed: int, targets: list[str], state_key: list[str] | None) -> None:
     for layer in ("z", "cls"):
         x = data[layer]
         ds = dead_slots(x)
@@ -84,8 +98,9 @@ def analyse(label: str, data: dict, rows: list, seed: int, targets: list[str], s
     groups = data["episode"]
     if state_key:
         for layer in ("z", "cls"):
-            r2 = state_explains_z(data[layer].numpy(), data[state_key].reshape(len(groups), -1), groups, seed)
-            rows.append((label, layer, "state_explains_z_r2", state_key, "", r2))
+            state = np.concatenate([data[k].reshape(len(groups), -1) for k in state_key], axis=1)
+            r2 = state_explains_z(data[layer].numpy(), state, groups, seed)
+            rows.append((label, layer, "state_explains_z_r2", "+".join(state_key), "", r2))
     for key in targets:
         y_all = data[key].reshape(len(groups), -1)
         for j in informative_dims(y_all):
@@ -190,7 +205,8 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="results/phase1")
     ap.add_argument("--targets", nargs="*", help="recorded columns to probe (default: all numeric)")
-    ap.add_argument("--state-key", help="column holding the full true state, for the reverse probe")
+    ap.add_argument("--state-key", nargs="*", help="column(s) that together hold the full true state, for the reverse probe")
+    ap.add_argument("--angle", nargs="*", default=[], help="angle columns as key:idx; probed as sin/cos")
     args = ap.parse_args()
 
     out = Path(args.out) / args.name
@@ -204,7 +220,9 @@ def main() -> None:
         data = encode_episodes(model, Path(args.h5).expanduser(), args.episodes, args.stride, args.seed)
         print(f"[{label}] encoded {len(data['z'])} frames; columns: {data['extra_keys']}", flush=True)
         latents[label] = data["z"]
-        analyse(label, data, rows, args.seed, args.targets or data["extra_keys"], args.state_key)
+        angle_cols = add_angle_columns(data, args.angle)
+        targets = (args.targets or data["extra_keys"]) + angle_cols
+        analyse(label, data, rows, args.seed, targets, args.state_key)
     secs = time.time() - t0
 
     with open(out / "metrics.csv", "w", newline="") as f:
