@@ -45,7 +45,7 @@ Each run writes `outputs/<env>-<anti_collapse>-<aux_loss>-s<seed>/`: `train.csv`
 
 The loop is plain PyTorch (`src/jepa_research/train.py`) around LeWM's own model, SIGReg and data code. `tests/test_parity.py` trains the same steps through LeWM's Lightning code and ours and requires identical losses, learning rates and weights. New loss terms (SUR) plug in as a `LossTerm` (`src/jepa_research/regularizers/base.py`).
 
-Fast Cube loading: rewrite the data file once with `uv run python scripts/rechunk_h5.py SRC.h5 DST.h5` (pixels stored one frame per chunk, ~143 GB, ~20 min), then point `data.dataset.name` at DST. The default reader (`data.reader=frames`) reads only the frames a clip uses and normalizes images on the GPU; `tests/test_frame_reader.py` checks it against LeWM's reader item by item.
+Fast Cube loading: rewrite the data file once with `uv run python scripts/rechunk_h5.py SRC.h5 DST.h5` (pixels stored one frame per chunk; Cube: 74 GB, 9 min on a c6id.4xlarge), then point `data.dataset.name` at DST. The default reader (`data.reader=frames`) reads only the frames a clip uses and normalizes images on the GPU; `tests/test_frame_reader.py` checks it against LeWM's reader item by item.
 
 ## Related work (Phase 0 check, 2026-12-16)
 
@@ -126,10 +126,15 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - Pixels sit in Blosc chunks of 100 frames. A clip needs 4 frames, but LeWM's reader decompresses the 20-frame span, i.e. 1–2 whole chunks: 16 ms. CPU image transforms cost another 10 ms.
   - Loader alone, batch 128: 3.37 s with 0 workers, 1.61 s with 2, 0.96 s with 4. The 2-worker figure matches the slow run, so the GPU isn't the limit.
   - Fix, all of it ours:
-    - `scripts/rechunk_h5.py` rewrites the file with one-frame chunks. Same bytes, ~40% bigger. 4-frame read: 0.40 ms cold vs 10–16 ms.
+    - `scripts/rechunk_h5.py` rewrites the file with one-frame chunks. Same bytes. 4-frame read: 0.40 ms cold vs 10–16 ms. The full Cube file came out at 74 GB vs 102 GB (rewritten in 9.3 min on c6id.4xlarge).
     - `data.reader=frames` (default) reads only the 4 frames a clip uses and leaves pixels uint8. `prepare_pixels` does LeWM's normalize/resize on the GPU.
     - Cube uses 4 workers (= vCPUs).
   - Parity: `tests/test_frame_reader.py` requires bit-identical raw pixels and non-pixel columns vs LeWM's reader, and image tensors within 1e-5, on fake files, a rechunked file, through DataLoader workers, and on real Two-Room. Breaking the frame index, the normalization or the antialiasing each fails it.
   - Two-Room, original chunks, M1: 3.6 → 1.8 ms/clip from the GPU move alone.
   - On T4 (no fast bf16, so not a g5 prediction), SUR made a step 24% slower.
 - **2026-12-17** Second related-work check (`docs/related-work.md` §E). No JEPA paper measures or enforces usefulness *per slot*: no per-slot effect floor, rollout-growth ceiling, measured thresholds, Lagrange weights or dormant-slot reset. But at least six 2026 papers ground LeWM with an external signal (true state, actions, flow), all on Cube. So the claim we can make is the per-slot mechanism, not "grounding" itself. Plan: run the 4-arm comparison (`sigreg`, `+idm`, `+sur`, `+idm+sur`), then build "grounded SUR": per-slot fitness judged by the IDM head and a hindsight value, plus reset of unfit slots.
+- **2026-12-17** Mid-epoch resume, for spot instances:
+  - `resume.pt` is now also written every 15 min of wall time (`checkpoint.every_minutes`), and on SIGTERM, which is what a spot reclaim or shutdown sends. On SIGTERM the step in progress finishes, then the run saves and exits.
+  - It also stores the position inside the epoch and the loss terms' own random generators (SUR's slot sampler), so a resumed run equals an uninterrupted one.
+  - Training order now comes from our `EpochSampler`: one permutation per epoch, fixed by (seed, epoch). torch's RandomSampler draws from the loader's generator, and with `persistent_workers` a restarted loader draws once more than a long-running one. Every resume, even at an epoch end, would silently have changed the batch order.
+  - Tests: crash mid-epoch and resume, for sigreg / sigreg+idm / ema_target / sigreg+idm+sur, and SIGTERM. Each requires bit-identical weights, loss-term state and per-step losses. Dropping the generator restore, the skip, the position restore, or making the order depend on history each fails them.

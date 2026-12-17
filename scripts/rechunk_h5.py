@@ -6,8 +6,8 @@ decompressing 100-200 frames. With one-frame chunks a clip decompresses exactly
 the frames it uses (measured on Cube: 0.4 ms instead of 10-16 ms per clip).
 
 Every other dataset and all attributes are copied unchanged. Pixel bytes are
-identical; only the storage layout changes. The file grows ~40% (per-frame
-compression is less effective than per-100-frame compression).
+identical; only the storage layout changes. Size: Cube went from 102 GB to
+74 GB (2,010,000 frames in 9.3 min on a c6id.4xlarge).
 
 Usage:
   python scripts/rechunk_h5.py SRC.h5 DST.h5 [--block 2000] [--check 200]
@@ -67,7 +67,9 @@ def check(src_path: str, dst_path: str, key: str = "pixels", n: int = 200, seed:
         for name in a:
             assert a[name].shape == b[name].shape and a[name].dtype == b[name].dtype, name
             if name != key:
-                assert np.array_equal(a[name][:], b[name][:]), name
+                x, y = a[name][:], b[name][:]
+                # NaN marks episode ends in float columns (e.g. action): NaN == NaN here
+                assert np.array_equal(x, y, equal_nan=x.dtype.kind in "fc"), name
         assert b[key].chunks[0] == 1
         for i in rng.integers(0, a[key].shape[0], size=n):
             assert np.array_equal(a[key][i], b[key][i]), f"frame {i}"

@@ -54,7 +54,9 @@ trainer:
   log_every: 50          # steps between train.csv rows
 
 checkpoint:
-  every_epochs: 1
+  every_epochs: 1        # weights_epoch_N.pt + resume.pt at epoch ends
+  every_minutes: 15      # also resume.pt mid-epoch, so a spot interruption loses minutes (ours)
+  every_steps: null      # same, by step count (tests)
   keep_last: 3           # older weights_epoch_N.pt files are deleted; resume.pt always kept
 
 # --- settings of each switch -----------------------------------------------------

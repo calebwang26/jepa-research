@@ -26,7 +26,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 from omegaconf import DictConfig, OmegaConf
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import DataLoader, Sampler, Subset
 
 from .lewm import ensure_importable
 
@@ -173,6 +173,48 @@ def _seed_worker(worker_id: int) -> None:
     random.seed(s)
 
 
+class EpochSampler(Sampler):
+    """Training order: one random permutation per epoch, a pure function of
+    (seed, epoch), plus `skip` to start partway into an epoch.
+
+    Why not torch's RandomSampler: its order depends on how often the DataLoader
+    has drawn from its generator, and with persistent_workers a fresh loader
+    (after a restart) draws once more than a long-running one. A resumed run
+    would then see different batches. Here the trainer calls set_epoch(epoch,
+    skip) before each epoch; a resumed run redraws the same permutation and skips
+    the batches already done without loading them."""
+
+    def __init__(self, n: int, seed: int, shuffle: bool = True):
+        self.n, self.seed, self.shuffle = n, seed, shuffle
+        self.epoch, self.skip = 0, 0
+
+    def set_epoch(self, epoch: int, skip: int = 0) -> None:
+        self.epoch, self.skip = epoch, skip
+
+    def __len__(self) -> int:
+        return self.n
+
+    def __iter__(self):
+        if self.shuffle:
+            g = torch.Generator().manual_seed(int(np.random.SeedSequence([self.seed, self.epoch]).generate_state(1)[0]))
+            order = torch.randperm(self.n, generator=g).tolist()
+        else:
+            order = list(range(self.n))
+        yield from order[self.skip :]
+
+
+def train_loader(dataset, seed: int, shuffle: bool = True, **loader_kw) -> DataLoader:
+    """Training DataLoader: EpochSampler order, full batches only. (The loader's
+    own generator only seeds the workers.)"""
+    return DataLoader(
+        dataset,
+        sampler=EpochSampler(len(dataset), seed, shuffle),
+        drop_last=True,
+        generator=torch.Generator().manual_seed(seed),
+        **loader_kw,
+    )
+
+
 def build_data(cfg: DictConfig, dataset=None) -> Data:
     dataset = dataset if dataset is not None else load_dataset(cfg)
     clip_episode = np.asarray(dataset.clip_indices)[:, 0]
@@ -192,13 +234,8 @@ def build_data(cfg: DictConfig, dataset=None) -> Data:
         loader_kw.pop("persistent_workers", None)
         loader_kw.pop("prefetch_factor", None)
 
-    train = DataLoader(
-        Subset(dataset, train_idx.tolist()),
-        shuffle=True,
-        drop_last=True,
-        generator=torch.Generator().manual_seed(cfg.seed),
-        worker_init_fn=_seed_worker,
-        **loader_kw,
+    train = train_loader(
+        Subset(dataset, train_idx.tolist()), cfg.seed, worker_init_fn=_seed_worker, **loader_kw
     )
     val = DataLoader(
         Subset(dataset, val_idx.tolist()),
