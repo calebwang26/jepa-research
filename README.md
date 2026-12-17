@@ -160,3 +160,14 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - Whether dormant units *cause* lost plasticity or are only a symptom is still open (survey 2411.04832), so a low fitness alone doesn't prove a reset will help.
   - **Cost:** 7.5 ms per step vs ~3,900 ms for SUR (real model size, CPU, the extra term alone). GPU cost not measured.
   - New hook `LossTerm.edit_weights(ctx)`: gives a term the optimizer after each step. Every reset is a row in `evo_events.csv`. Design checks: `scripts/evo_design/`.
+- **2026-12-17** I02 "real surprise" switch (`surprise.enabled`, off by default, `src/jepa_research/surprise.py`):
+  - Each clip's prediction loss is weighted by how much the cube really moved: `1 + 4 * min(score / 90th percentile, 1)`, renormalized to mean 1 per batch. The cube's pose comes from the simulator's record and is used for weights only.
+  - Why reality and not the model's own error (Curious Replay): a model that ignores the cube is never surprised by the cube.
+  - SIGReg is unweighted. `pred_loss` is still logged unweighted, for comparability.
+  - Tests (`tests/test_surprise.py`): episode boundaries, quaternion sign, the weight formula, item/weight alignment through both readers, off by default, and that the trained loss really is the weighted one. Four planted bugs were each caught.
+  - Proposed arm: `sigreg + rs` (and `sigreg + idm + rs`), on the same protocol as the baselines.
+- **2026-12-17** I02 pre-check on the full Cube file:
+  - The cube's position changes > 1 cm in 61.6% of clips, so path-length weights barely separate clips.
+  - It turns > 20° in only 8.2% of clips, and rotation is what LeWM drops.
+  - So the Cube setting weights by **rotation only**. The switch stays off by default.
+- **2026-12-17** First real training runs (g5.xlarge, A10G). With the loading fix, a step takes **0.333 s** at batch 128 (was 1.5–2.0 s), the GPU sits at 100%, and one Cube epoch (~12,800 steps) takes ~71 min. Run length for the comparison: **5 epochs for every arm** (~64k steps, ~6 h, roughly $3–5 per run on spot); PSG-JEPA also reports LeWM at 5 epochs. Arms: `sigreg`, `sigreg+idm`, `sigreg+sur`, `sigreg+idm+sur`, seed 0 first, seeds 1–2 once each arm looks sane; `+evo` and `+idm+rs` join after. Launch tooling: `scripts/aws/train.sh` (one run per box: data from the snapshot of the rechunked file, code = local git HEAD, resumable) and `scripts/aws/watch.sh` (pulls checkpoints every 10 min, relaunches after a spot reclaim, terminates boxes when done). Rechunked Cube data: EBS snapshot `snap-0561d09909842cfe2` (us-west-2). Lessons: the Deep Learning AMI mounts the local NVMe itself at `/opt/dlami/nvme`; its `LD_LIBRARY_PATH` must be unset or torch's cuDNN fails to load; a volume restored from a snapshot reads slowly at first (fast snapshot restore fixes that but costs $0.75/h per zone, so it's off).
