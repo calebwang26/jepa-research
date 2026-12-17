@@ -101,7 +101,9 @@ sur:                     # brief Section 5; src/jepa_research/regularizers/sur.p
   eps: 1.0e-3            # in g = r(k_max) / (r(1) + eps)
   check_every: 500       # steps between nudged-dream vs JVP checks, logged as sur/jvp_gap; 0 = off
 evo:                     # grounded fitness + slot reset; src/jepa_research/regularizers/evo.py
-  enabled: false         # needs aux_loss=idm (its head is the judge). All values below are ours
+  enabled: false         # needs aux_loss=idm (its head is the judge) unless detach_judge. All values below are ours
+  detach_judge: false    # true = evo trains its OWN judge on stop-gradient notes (no gradient into the encoder),
+                         # so it works with aux_loss=none. Run name -evodj. Tests selection instead of IDM's gradient
   n_slots: 16            # slots measured per step (null = all)
   batch_subset: 32       # clips per step used for the measurement
   fitness_ema: 0.9       # running average per slot, over the steps where it was sampled
