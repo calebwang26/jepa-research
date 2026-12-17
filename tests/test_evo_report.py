@@ -35,6 +35,14 @@ def test_run_without_idm_is_refused(tmp_path):
         report(tmp_path)
 
 
+def test_run_with_no_data_yet_does_not_stop_the_report(tmp_path):
+    assert "No data yet" in report(tmp_path)
+    (tmp_path / "train.csv").touch()
+    assert "No data yet" in report(tmp_path)
+    with pytest.raises(SystemExit, match="no such run folder"):  # a typo is not a fresh run
+        report(tmp_path / "typo")
+
+
 def test_on_a_real_evo_run(smoke_cfg, fake, tmp_path):
     cfg = smoke_cfg("aux_loss=idm", "evo.enabled=true", "evo.min_skill=-1e9", "evo.noise_frac=1e6", "evo.patience=1",
                     "evo.interval=1", "evo.stop_frac=1.0")
