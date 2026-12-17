@@ -1,0 +1,22 @@
+# OGBench Cube (single cube, expert data), the main environment.
+# Data: quentinll/lewm-cube (cube_single_expert.tar.zst, 46 GB; 102 GB extracted).
+# The tarball extracts to a bare cube_single_expert.h5. Put (or symlink) it at
+# $STABLEWM_HOME/datasets/ogbench/cube_single_expert.h5 (STABLEWM_HOME defaults to
+# ~/.stable_worldmodel), which is also where LeWM's eval looks; or pass
+# data.dataset.name=/absolute/path/cube_single_expert.h5.
+# Dataset keys copied from third_party/le-wm/config/train/data/ogb.yaml.
+# keys_to_merge: the file has no "proprio" column, only proprio_* columns. The
+# loader treats "proprio" as a regex prefix and concatenates every proprio_*
+# column into a new "proprio" column (stable_worldmodel HDF5Dataset.merge_col).
+# It isn't in keys_to_load, so training doesn't use it; kept to match LeWM.
+
+env_name: cube
+
+data:
+  dataset:
+    name: ogbench/cube_single_expert.h5
+    frameskip: 5
+    keys_to_load: [pixels, action, observation]
+    keys_to_cache: [action, observation]
+    keys_to_merge:
+      proprio: proprio

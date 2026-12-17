@@ -1,0 +1,341 @@
+"""One training entry point for every experiment. Config-driven, plain PyTorch.
+
+Usage:
+  uv run python -m jepa_research.train configs/cube.yaml anti_collapse=vicreg aux_loss=idm seed=1
+
+Arguments are applied left to right on top of configs/base.yaml: a *.yaml file is
+merged in, a key=value pair overrides one setting (dotted keys work: trainer.epochs=30).
+
+What one training step does (the same recipe as LeWM's Lightning code; the
+parity test in tests/test_parity.py checks that step for step):
+  1. encode every frame of the clip into a note z         (LeWM's model.encode)
+  2. predict notes 2..4 from notes 1..3 and their actions  (LeWM's model.predict)
+  3. loss = prediction error + every extra LossTerm         (anti_collapse, aux_loss, later SUR)
+     steps 1-3 run under bf16 autocast (= Lightning's precision "bf16-mixed")
+  4. backpropagate, clip the total gradient norm to 1.0
+  5. AdamW step, then advance the learning-rate schedule (once per batch)
+  6. update the EMA target, if anti_collapse=ema_target; LossTerm.after_step hooks
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import random
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+from omegaconf import DictConfig, OmegaConf
+
+from .data import build_data
+from .lewm import REPO_ROOT, build_model, model_config
+from .metrics import dead_slots, effective_rank
+from .regularizers import EMATarget, Forward, LossTerm, build_anti_collapse, build_aux
+from .runlog import RunLog
+
+BASE_CONFIG = REPO_ROOT / "configs" / "base.yaml"
+
+
+# ----------------------------------------------------------------------------- config & seeds
+
+
+def load_config(args: list[str]) -> DictConfig:
+    cfg = OmegaConf.load(BASE_CONFIG)
+    for a in args:
+        if a.endswith((".yaml", ".yml")):
+            cfg = OmegaConf.merge(cfg, OmegaConf.load(a))
+        else:
+            cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist([a]))
+    if not cfg.get("run_name"):
+        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{cfg.aux_loss}-s{cfg.seed}"
+    return cfg
+
+
+def seed_everything(seed: int, deterministic: bool = False) -> None:
+    """Python, NumPy and torch (CPU + every GPU) RNGs. Dataloader workers are
+    seeded from the loader's own generator (data.py).
+
+    deterministic=True also forces deterministic GPU kernels: bit-identical
+    reruns, but slower. Off by default; with it off, reruns with the same seed
+    agree closely but not to the last bit.
+    """
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if deterministic:
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+        torch.use_deterministic_algorithms(True)
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+
+
+def pick_device(name: str) -> torch.device:
+    if name != "auto":
+        return torch.device(name)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+# ----------------------------------------------------------------------------- learning-rate schedule
+
+
+def lr_factor(step: int, total_steps: int, warmup_frac: float = 0.01) -> float:
+    """Multiplier on the base lr at `step` (0-based, counted in batches).
+
+    Same curve as stable_pretraining's LinearWarmupCosineAnnealingLR with the
+    defaults LeWM gets: rise linearly from 0 over the first 1% of steps, then
+    follow half a cosine down to 0 at the last step. LeWM's config says
+    interval "epoch", but stable_pretraining steps it after EVERY batch, so we do too.
+    """
+    warmup = max(1, int(warmup_frac * total_steps))
+    if step < warmup:
+        return step / warmup
+    return (1 + math.cos(math.pi * (step - warmup) / (total_steps - warmup))) / 2
+
+
+# ----------------------------------------------------------------------------- the JEPA forward pass
+
+
+def jepa_forward(model, batch: dict, cfg: DictConfig, ema: EMATarget | None = None):
+    """Steps 1-2. A line-for-line copy of LeWM's lejepa_forward (third_party/le-wm/train.py),
+    except that targets come from the EMA copy when there is one."""
+    H, n = cfg.history_size, cfg.num_preds
+    batch = dict(batch)
+    batch["action"] = torch.nan_to_num(batch["action"], 0.0)  # NaN at sequence boundaries
+
+    out = model.encode(batch)
+    emb, act_emb = out["emb"], out["act_emb"]
+    ctx_emb, ctx_act = emb[:, :H], act_emb[:, :H]
+    tgt_emb = (ema.encode(batch["pixels"]) if ema is not None else emb)[:, n:]
+    pred_emb = model.predict(ctx_emb, ctx_act)
+
+    fwd = Forward(emb, act_emb, batch["action"], ctx_emb, ctx_act, pred_emb, tgt_emb)
+    pred_loss = (pred_emb - tgt_emb).pow(2).mean()
+    return fwd, pred_loss
+
+
+def compute_losses(model, terms: list[LossTerm], batch, cfg, ema=None):
+    """Step 3: base prediction loss + every LossTerm. Returns (total, scalars to log)."""
+    fwd, pred_loss = jepa_forward(model, batch, cfg, ema)
+    total, logs = pred_loss, {"pred_loss": pred_loss.detach()}
+    for term in terms:
+        res = term(model, fwd)
+        total = total + res["loss"]
+        logs.update({f"{term.name}/{k}": v.detach() for k, v in res.items()})
+    logs["loss"] = total.detach()
+    return total, logs
+
+
+# ----------------------------------------------------------------------------- trainer
+
+
+class Trainer:
+    def __init__(self, cfg: DictConfig, data=None, run_dir: Path | None = None):
+        self.cfg = cfg
+        seed_everything(cfg.seed, cfg.deterministic)
+        self.device = pick_device(cfg.trainer.device)
+        self.amp = cfg.trainer.precision == "bf16"
+
+        self.data = data if data is not None else build_data(cfg)
+        steps_per_epoch = len(self.data.train)
+        self.total_steps = cfg.trainer.epochs * steps_per_epoch
+        if cfg.trainer.get("max_steps"):
+            self.total_steps = min(self.total_steps, cfg.trainer.max_steps)
+
+        # model init happens after seeding, so it depends on `seed` only
+        self.model_cfg = model_config(cfg, self.data.action_dim)
+        self.model = build_model(self.model_cfg).to(self.device)
+        packed_action = cfg.data.dataset.frameskip * self.data.action_dim
+        anti_terms, self.ema = build_anti_collapse(cfg, self.model, self.total_steps)
+        self.terms = torch.nn.ModuleList(anti_terms + build_aux(cfg, packed_action)).to(self.device)
+        if self.ema is not None:
+            self.ema.to(self.device)
+
+        # every trainable parameter: the model plus any LossTerm's own (e.g. IDM head)
+        self.params = [p for p in [*self.model.parameters(), *self.terms.parameters()] if p.requires_grad]
+        self.opt = torch.optim.AdamW(self.params, lr=cfg.optimizer.lr, weight_decay=cfg.optimizer.weight_decay)
+        self.sched = torch.optim.lr_scheduler.LambdaLR(
+            self.opt, lambda s: lr_factor(s, self.total_steps, cfg.schedule.warmup_frac)
+        )
+
+        self.step, self.epoch = 0, 0
+        self.run_dir = Path(run_dir) if run_dir else REPO_ROOT / cfg.output_dir / cfg.run_name
+        self.ckpt_dir = self.run_dir / "checkpoints"
+
+    # -- one optimizer step ----------------------------------------------------------
+    def autocast(self):
+        return torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.amp)
+
+    def to_device(self, batch: dict) -> dict:
+        return {k: v.to(self.device, non_blocking=True) if torch.is_tensor(v) else v for k, v in batch.items()}
+
+    def train_step(self, batch: dict) -> dict:
+        lr = self.opt.param_groups[0]["lr"]  # the lr this step uses
+        with self.autocast():
+            loss, logs = compute_losses(self.model, list(self.terms), batch, self.cfg, self.ema)
+        loss.backward()
+        grad_norm = torch.nn.utils.clip_grad_norm_(self.params, self.cfg.trainer.grad_clip)
+        self.opt.step()
+        self.sched.step()
+        self.opt.zero_grad(set_to_none=True)
+        self.step += 1
+        if self.ema is not None:
+            logs["ema_momentum"] = self.ema.update(self.model, self.step)
+        for term in self.terms:
+            term.after_step(self.step)
+        logs.update(lr=lr, grad_norm=grad_norm)
+        return logs
+
+    # -- validation ------------------------------------------------------------------
+    @torch.no_grad()
+    def validate(self) -> dict:
+        """Same losses as training on the fixed validation clips (eval mode: no
+        dropout, BatchNorm running stats), plus collapse metrics on the notes z and
+        on the CLS token under the projector (to catch hidden collapse, P4)."""
+        self.model.eval()
+        self.terms.eval()
+        sums, n, zs, clss = {}, 0, [], []
+        for batch in self.data.val:
+            batch = self.to_device(batch)
+            with self.autocast():
+                _, logs = compute_losses(self.model, list(self.terms), batch, self.cfg, self.ema)
+                cls = self.model.encoder(batch["pixels"][:, 0].float(), interpolate_pos_encoding=True).last_hidden_state[:, 0]
+                z = self.model.projector(cls)
+            bsz = batch["pixels"].size(0)
+            for k, v in logs.items():
+                sums[k] = sums.get(k, 0.0) + float(v) * bsz
+            n += bsz
+            zs.append(z.float().cpu())
+            clss.append(cls.float().cpu())
+        self.model.train()
+        self.terms.train()
+
+        out = {k: v / n for k, v in sums.items()}
+        for name, mat in (("z", torch.cat(zs)), ("cls", torch.cat(clss))):
+            out[f"{name}_eff_rank"] = effective_rank(mat)
+            d = dead_slots(mat)
+            out[f"{name}_dead_slots"] = d["n_dead"]
+            out[f"{name}_median_std"] = d["median_std"]
+        return out
+
+    # -- checkpoints -----------------------------------------------------------------
+    def save(self) -> None:
+        """Two kinds of file in run_dir/checkpoints/:
+        weights_epoch_N.pt + config.json  LeWM's own format (state_dict + model config),
+                                          so LeWM's eval and stable-worldmodel's
+                                          load_pretrained can load it directly.
+        resume.pt                         everything needed to continue training exactly
+                                          where it stopped (optimizer, schedule, RNGs).
+        """
+        import json
+
+        self.ckpt_dir.mkdir(parents=True, exist_ok=True)
+        (self.ckpt_dir / "config.json").write_text(
+            json.dumps(OmegaConf.to_container(self.model_cfg, resolve=True), indent=2)
+        )
+        torch.save(self.model.state_dict(), self.ckpt_dir / f"weights_epoch_{self.epoch}.pt")
+        keep = self.cfg.checkpoint.keep_last
+        old = sorted(self.ckpt_dir.glob("weights_epoch_*.pt"), key=lambda p: int(p.stem.split("_")[-1]))
+        for p in old[:-keep] if keep else []:
+            p.unlink()
+
+        state = {
+            "model": self.model.state_dict(),
+            "terms": self.terms.state_dict(),
+            "ema": self.ema.state_dict() if self.ema is not None else None,
+            "opt": self.opt.state_dict(),
+            "sched": self.sched.state_dict(),
+            "step": self.step,
+            "epoch": self.epoch,
+            "rng": {
+                "python": random.getstate(),
+                "numpy": np.random.get_state(),
+                "torch": torch.get_rng_state(),
+                "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+                "loader": self.data.train.generator.get_state(),
+            },
+        }
+        tmp = self.ckpt_dir / "resume.pt.tmp"
+        torch.save(state, tmp)
+        tmp.replace(self.ckpt_dir / "resume.pt")  # never leave a half-written file
+
+    def try_resume(self) -> bool:
+        path = self.ckpt_dir / "resume.pt"
+        if not (self.cfg.resume and path.exists()):
+            return False
+        s = torch.load(path, map_location=self.device, weights_only=False)
+        self.model.load_state_dict(s["model"])
+        self.terms.load_state_dict(s["terms"])
+        if self.ema is not None:
+            self.ema.load_state_dict(s["ema"])
+        self.opt.load_state_dict(s["opt"])
+        self.sched.load_state_dict(s["sched"])
+        self.step, self.epoch = s["step"], s["epoch"]
+        random.setstate(s["rng"]["python"])
+        np.random.set_state(s["rng"]["numpy"])
+        torch.set_rng_state(s["rng"]["torch"])
+        if s["rng"]["cuda"] is not None:
+            torch.cuda.set_rng_state_all(s["rng"]["cuda"])
+        self.data.train.generator.set_state(s["rng"]["loader"])
+        return True
+
+    # -- the loop --------------------------------------------------------------------
+    def fit(self) -> dict:
+        cfg = self.cfg
+        resumed = self.try_resume()
+        log = RunLog(self.run_dir, cfg)
+        print(
+            f"[train] {cfg.run_name}: {self.total_steps} steps on {self.device}, "
+            f"{self.data.n_train_episodes} train / {self.data.n_val_episodes} val episodes"
+            + (f", resumed at epoch {self.epoch}" if resumed else ""),
+            flush=True,
+        )
+        t_start = time.time()
+        self.model.train()
+        last_val = {}
+        while self.step < self.total_steps:
+            t_last, since = time.time(), 0
+            for batch in self.data.train:
+                batch = self.to_device(batch)
+                logs = self.train_step(batch)
+                since += 1
+                if self.step % cfg.trainer.log_every == 0 or self.step == self.total_steps:
+                    if self.device.type == "cuda":
+                        torch.cuda.synchronize()
+                        logs["gpu_mem_gb"] = torch.cuda.max_memory_allocated() / 2**30
+                    logs["sec_per_step"] = (time.time() - t_last) / since
+                    logs["epoch"] = self.epoch
+                    log.log("train", self.step, logs)
+                    t_last, since = time.time(), 0
+                if self.step >= self.total_steps:
+                    break
+            self.epoch += 1
+            last_val = {"epoch": self.epoch, **self.validate()}
+            log.log("val", self.step, last_val)
+            print(f"[train] epoch {self.epoch} step {self.step}: " + ", ".join(
+                f"{k}={v:.4g}" for k, v in last_val.items() if k in ("loss", "pred_loss", "z_eff_rank", "z_dead_slots")
+            ), flush=True)
+            if self.epoch % cfg.checkpoint.every_epochs == 0 or self.step >= self.total_steps:
+                self.save()
+
+        summary = {"wall_clock_min": (time.time() - t_start) / 60, "steps": self.step, **last_val}
+        if self.device.type == "cuda":
+            summary["peak_gpu_mem_gb"] = torch.cuda.max_memory_allocated() / 2**30
+        OmegaConf.save(OmegaConf.create(summary), self.run_dir / "summary.yaml")
+        log.close()
+        return summary
+
+
+def main(argv: list[str] | None = None) -> dict:
+    cfg = load_config(sys.argv[1:] if argv is None else argv)
+    return Trainer(cfg).fit()
+
+
+if __name__ == "__main__":
+    main()

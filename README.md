@@ -29,6 +29,20 @@ cd jepa-research
 uv sync            # creates .venv with Python 3.10 (required by LeWM's stack)
 ```
 
+## Training
+
+```bash
+uv run python -m jepa_research.train configs/cube.yaml                          # LeWM baseline (sigreg)
+uv run python -m jepa_research.train configs/cube.yaml aux_loss=idm seed=1      # + inverse dynamics
+uv run python -m jepa_research.train configs/smoke.yaml                         # 3 steps on CPU, plumbing check
+```
+
+Arguments apply left to right on top of `configs/base.yaml`: a `.yaml` file is merged, `key=value` overrides one setting.
+Switches: `anti_collapse` = `none | ema_target | vicreg | sigreg`, `aux_loss` = `none | idm`.
+Each run writes `outputs/<env>-<anti_collapse>-<aux_loss>-s<seed>/`: `train.csv`, `val.csv`, `config.yaml`, `meta.json` (code versions), `summary.yaml`, and `checkpoints/` (LeWM-format `weights_epoch_N.pt` + `config.json`, plus `resume.pt`). A rerun with the same name resumes. wandb: `wandb.enabled=true`, with the key in `WANDB_API_KEY` or `~/.netrc` (never in a config).
+
+The loop is plain PyTorch (`src/jepa_research/train.py`) around LeWM's own model, SIGReg and data code. `tests/test_parity.py` trains the same steps through LeWM's Lightning code and ours and requires identical losses, learning rates and weights. New loss terms (SUR) plug in as a `LossTerm` (`src/jepa_research/regularizers/base.py`).
+
 ## Related work (Phase 0 check, 2026-12-16)
 
 No paper found that does SUR (per-slot floor on effect on the predicted future + growth ceiling + measured thresholds). Closest: *Sensitivity Shaping* (2606.14585), with a hinge floor on the action Jacobian. Most important: *Strohm et al. 2610.03137* shows LeWM losing small object positions when little of the frame moves, and fixes it with an inverse-dynamics loss. That becomes a baseline SUR must beat. Details: [`docs/related-work.md`](docs/related-work.md).
@@ -70,3 +84,17 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - **Later phase:** a transfer check on real robot video (e.g. DROID or BridgeData), measuring only what real data has labels for (robot state, prediction drift).
   - Why simulation for the main results: only simulators give the true object state, which every probe needs.
 - **2026-12-16** Watch-out on training data: the published Cube data (`quentinll/lewm-cube`, `cube_single_expert`, 46 GB) and the MIKASA-Robo data were both recorded by expert agents. A model trained only on near-perfect behavior may predict poorly after the unusual actions the planner tries. If this matters, we record extra noisy episodes in simulation.
+- **2026-12-16** Training harness: a **plain PyTorch loop** instead of LeWM's Hydra + Lightning + stable_pretraining stack. Reason: one readable file, and later phases (EMA target, SUR's JVP and λ updates) need visible hooks inside the step. It reuses LeWM's model, SIGReg, preprocessing and dataset code unchanged. Protection against drifting from LeWM: `tests/test_parity.py` runs LeWM's real `lejepa_forward` through stable_pretraining + Lightning, with settings read from LeWM's own config file, next to our loop from the same weights and batches, in bf16 and fp32, and requires equal losses, learning rates and weights. We broke it on purpose (clip, weight decay, lr, warmup, SIGReg weight/knots, precision) and each break was caught.
+- **2026-12-16** What LeWM's training actually does, found by reading the libraries (not visible in LeWM's config):
+  - The lr schedule is stepped **every batch**, although the config says `interval: epoch`. Linear warmup from **0** over the first 1% of steps, then cosine to 0. So the very first step has lr 0.
+  - Gradient clipping at norm 1.0 *is* applied: Lightning refuses it in manual-optimization mode, so `spt.Manager` moves it to its own field and clips itself.
+  - `precision: bf16` means Lightning's `bf16-mixed`: bf16 autocast for the forward pass, fp32 weights, no gradient scaler.
+  - AdamW weight decay applies to all parameters (biases and norms included).
+- **2026-12-16** Train/val split **by episode**, not LeWM's random clip split: neighbouring clips share 3 of 4 frames, so a random clip split leaks training data into validation. `data_seed` (fixed for every run) picks the split; `seed` (0, 1, 2…) sets init and batch order. Validation uses a fixed 8,192-clip subset. GPU determinism is off by default (`deterministic: true` for bit-exact reruns, slower).
+- **2026-12-16** Epochs: 100 (LeWM's code default) as a placeholder. Strohm et al. used 30. Fix the real number after timing one Cube epoch on AWS; every method must use the same number.
+- **2026-12-16** Baseline settings that are our own choices:
+  - `vicreg`: VICReg's (25, 25, 1) ratios rescaled to prediction-loss weight 1, i.e. variance 1, covariance 0.04, computed per clip position and averaged, like SIGReg.
+  - `ema_target`: encoder + projector copy, momentum 0.996 → 1 on a cosine (BYOL / I-JEPA), copy kept in train mode (BatchNorm batch stats, as in BYOL).
+  - `idm`, checked against the paper: α_pid weights a second inverse-dynamics term on the predictor side, h(sg(z_t), ẑ_{t+1}), at the last context position; the encoder term uses all 3 consecutive pairs. Head 2D→256→256→A per the paper. Not stated in the paper, so ours: GELU, z-scored actions as targets, mean squared error (same reduction as LeWM's prediction loss).
+- **2026-12-16** Extra losses plug in through one interface, `LossTerm` (`regularizers/base.py`): it receives the model plus every tensor of the forward pass (notes, predictions, actions), returns its weighted loss, gets its own parameters trained, and has an `after_step` hook. SUR will be one more `LossTerm`; thresholds must be buffers, never parameters.
+

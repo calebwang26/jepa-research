@@ -1,0 +1,36 @@
+# Tiny, fast run for tests on a laptop CPU: a few steps on the local Two-Room
+# recording with a shrunken predictor. Checks the plumbing, not the science.
+#   uv run python -m jepa_research.train configs/smoke.yaml
+
+env_name: smoke
+output_dir: outputs/smoke
+resume: false
+img_size: 56             # 4x4 patches instead of 16x16
+
+model:
+  predictor: {depth: 1, heads: 2, dim_head: 16, mlp_dim: 64, dropout: 0.0}
+  projector: {hidden_dim: 64}
+  pred_proj: {hidden_dim: 64}
+
+data:
+  dataset:
+    name: ~/.stable-wm/tworoom.h5
+    frameskip: 5
+    keys_to_load: [pixels, action, proprio]
+    keys_to_cache: [action, proprio]
+  val_clips: 16
+
+loader:
+  batch_size: 8
+  num_workers: 0
+  pin_memory: false
+
+trainer:
+  epochs: 1
+  max_steps: 3
+  precision: fp32
+  device: cpu
+  log_every: 1
+
+sigreg:
+  num_proj: 64
