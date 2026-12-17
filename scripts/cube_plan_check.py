@@ -47,6 +47,7 @@ def main():
     ap.add_argument("--policy", default="quentinll/lewm-cube")
     ap.add_argument("--num-eval", type=int, default=200)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--batch", type=int, default=25, help="episodes run at once (each is a simulator process)")
     ap.add_argument("--cache-dir", default=str(Path.home() / ".stable-wm"))
     ap.add_argument("--out", default="results/phase1/cube_planning")
     args = ap.parse_args()
@@ -63,7 +64,7 @@ def main():
         ])
 
     cfg.world.max_episode_steps = 2 * cfg.eval.eval_budget
-    world = swm.World(**cfg.world, image_shape=(224, 224))
+    cfg.world.num_envs = args.batch
     transform = {"pixels": lewm_eval.img_transform(cfg), "goal": lewm_eval.img_transform(cfg)}
     dataset = lewm_eval.get_dataset(cfg, cfg.eval.dataset_name)
 
@@ -97,18 +98,26 @@ def main():
     start = dataset.get_row_data(idx)
     goal = dataset.get_row_data(idx + cfg.eval.goal_offset_steps)
 
+    # Run in batches: each episode is a separate simulator process, and 200 at once
+    # exhausted the 16 GB machine.
+    world = swm.World(**cfg.world, image_shape=(224, 224))
     world.set_policy(policy)
     out = Path(args.out)
     (out / "videos").mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    metrics = world.evaluate(
-        dataset=dataset, start_steps=start["step_idx"].tolist(), goal_offset=cfg.eval.goal_offset_steps,
-        eval_budget=cfg.eval.eval_budget, episodes_idx=start[ep_col].tolist(),
-        callables=OmegaConf.to_container(cfg.eval.get("callables"), resolve=True),
-        video=out / "videos" if args.policy != "random" else None,
-    )
+    succ = []
+    for b in range(0, len(idx), args.batch):
+        sl = slice(b, b + args.batch)
+        metrics = world.evaluate(
+            dataset=dataset, start_steps=start["step_idx"][sl].tolist(), goal_offset=cfg.eval.goal_offset_steps,
+            eval_budget=cfg.eval.eval_budget, episodes_idx=start[ep_col][sl].tolist(),
+            callables=OmegaConf.to_container(cfg.eval.get("callables"), resolve=True),
+            video=(out / "videos" / f"batch{b // args.batch}") if args.policy != "random" and b == 0 else None,
+        )
+        succ += list(np.asarray(metrics["episode_successes"]).astype(bool))
+        print(f"  batch {b // args.batch}: running success {np.mean(succ):.3f} ({len(succ)} episodes, {time.time() - t0:.0f}s)", flush=True)
     secs = time.time() - t0
-    succ = np.asarray(metrics["episode_successes"]).astype(bool)
+    succ = np.array(succ)
 
     obs = np.asarray(start["observation"]).reshape(len(idx), -1)
     eff_yaw = np.arctan2(obs[:, 16], obs[:, 15])
