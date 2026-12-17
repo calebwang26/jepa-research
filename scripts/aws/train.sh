@@ -155,10 +155,11 @@ state)   # one word: nobox | setup | running | finished | crashed
   ;;
 finish)
   pull; id=$(box_id); touch "$REPO/outputs/$run/DONE"
-  root=$(aws ec2 describe-instances --instance-ids "$id" --query 'Reservations[0].Instances[0].BlockDeviceMappings[?DeviceName==`/dev/sda1`]|[0].Ebs.VolumeId' --output text)
   aws ec2 terminate-instances --instance-ids "$id" >/dev/null; echo "terminated $id"
   aws ec2 wait instance-terminated --instance-ids "$id"
-  aws ec2 delete-volume --volume-id "$root" 2>/dev/null || true   # already gone on boxes from before the durable disk
+  for v in $(aws ec2 describe-volumes --filters "Name=tag:Run,Values=$run" "Name=tag:Project,Values=jepa-research" Name=status,Values=available --query 'Volumes[].VolumeId' --output text); do
+    aws ec2 delete-volume --volume-id "$v"; echo "deleted $v"   # results are pulled; disks of reclaimed boxes go too
+  done
   ;;
 *) echo "unknown command $cmd"; exit 1 ;;
 esac

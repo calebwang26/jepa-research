@@ -10,13 +10,14 @@
 set -uo pipefail
 export AWS_PROFILE=${AWS_PROFILE:-jepa} AWS_REGION=${AWS_REGION:-us-west-2}
 REPO=$(git rev-parse --show-toplevel); T="$REPO/scripts/aws/train.sh"; INTERVAL=${INTERVAL:-600}
+seen=' '   # runs this process has seen alive, so their local copy is fresh
 while :; do
   open=0
   for run in "$@"; do
     o="$REPO/outputs/$run"; { [ -f "$o/DONE" ] || [ -f "$o/CRASHED" ]; } && continue
     s=$("$T" state "$run" 2>/dev/null | tail -1)
     case $s in
-      running)  "$T" pull "$run" >/dev/null 2>&1; open=1 ;;
+      running)  "$T" pull "$run" >/dev/null 2>&1; seen="$seen$run "; open=1 ;;
       finished) "$T" finish "$run" >/dev/null 2>&1 && echo "$(date -u +%H:%M) $run DONE" ;;
       crashed)  "$T" pull "$run" >/dev/null 2>&1; touch "$o/CRASHED"; echo "$(date -u +%H:%M) $run CRASHED (box left up)" ;;
       setup)    open=1 ;;
@@ -25,7 +26,7 @@ while :; do
         # hold a finished run, so never retrain over it blindly.
         keep=$(aws ec2 describe-volumes --filters "Name=tag:Run,Values=$run" Name=status,Values=available --query 'Volumes[0].VolumeId' --output text)
         r="$o/checkpoints/resume.pt"
-        if [ -n "$keep" ] && [ "$keep" != None ] && { [ ! -f "$r" ] || [ -n "$(find "$r" -mmin +45)" ]; }; then
+        if [[ $seen != *" $run "* ]] && [ -n "$keep" ] && [ "$keep" != None ] && { [ ! -f "$r" ] || [ -n "$(find "$r" -mmin +45)" ]; }; then
           touch "$o/CRASHED"; echo "$(date -u +%H:%M) $run NEEDS RECOVERY from $keep"
         else
           echo "$(date -u +%H:%M) $run has no box: relaunching"; open=1
