@@ -93,7 +93,8 @@ launch)
     sudo chown ubuntu:ubuntu /opt/dlami/nvme && sudo ln -sfnT /opt/dlami/nvme /scratch && echo "scratch ok"' </dev/null
 
   # data: copy the rechunked file from a volume made from the snapshot, then drop the volume
-  if ! "${SSH[@]}" ubuntu@"$ip" 'test -f /scratch/DATA_OK' </dev/null; then
+  # NO_CUBE=1: skip the Cube copy (runs on other data)
+  if [ "${NO_CUBE:-0}" = 0 ] && ! "${SSH[@]}" ubuntu@"$ip" 'test -f /scratch/DATA_OK' </dev/null; then
     vol=$(aws ec2 describe-volumes --filters "Name=tag:Run,Values=$run" "Name=snapshot-id,Values=$SNAPSHOT" --query 'Volumes[0].VolumeId' --output text)
     if [ -z "$vol" ] || [ "$vol" = None ]; then
       vol=$(aws ec2 create-volume --snapshot-id "$SNAPSHOT" --availability-zone "$az" --volume-type gp3 --iops 16000 --throughput 1000 \
