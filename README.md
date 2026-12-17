@@ -45,6 +45,8 @@ Each run writes `outputs/<env>-<anti_collapse>-<aux_loss>-s<seed>/`: `train.csv`
 
 The loop is plain PyTorch (`src/jepa_research/train.py`) around LeWM's own model, SIGReg and data code. `tests/test_parity.py` trains the same steps through LeWM's Lightning code and ours and requires identical losses, learning rates and weights. New loss terms (SUR) plug in as a `LossTerm` (`src/jepa_research/regularizers/base.py`).
 
+Is the IDM judge good enough for evo? `uv run python scripts/evo_report.py outputs/<run>` prints its R² over training and, for evo runs, a summary of the resets. It only reads the run's CSV files, so it works on a live run.
+
 Fast Cube loading: rewrite the data file once with `uv run python scripts/rechunk_h5.py SRC.h5 DST.h5` (pixels stored one frame per chunk; Cube: 74 GB, 9 min on a c6id.4xlarge), then point `data.dataset.name` at DST. The default reader (`data.reader=frames`) reads only the frames a clip uses and normalizes images on the GPU; `tests/test_frame_reader.py` checks it against LeWM's reader item by item.
 
 ## Related work (Phase 0 check, 2026-12-16)
