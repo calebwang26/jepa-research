@@ -1,0 +1,15 @@
+# LeWM's Two-Room (a dot walks between two rooms). Our use: a cheap second environment for
+# slot checks (scripts/evo_design/tworoom_check.py), not a benchmark arm.
+# Data: quentinll/lewm-tworooms, the recording smoke.yaml also uses.
+
+env_name: tworoom
+
+data:
+  dataset:
+    name: ~/.stable-wm/tworoom.h5
+    frameskip: 5
+    keys_to_load: [pixels, action, proprio]
+    keys_to_cache: [action, proprio]
+
+loader:
+  num_workers: 4
