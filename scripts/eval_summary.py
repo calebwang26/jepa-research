@@ -110,6 +110,10 @@ def summarize(folder: Path) -> str:
     for k in rows:
         pct = k.startswith("plan/") and k.endswith("/success")
         out.append(f"| {k} | " + " | ".join(fmt(*stats[a][k], pct=pct) for a in names) + " |")
+    notes_file = Path(folder) / "arm_notes.json"
+    notes = json.loads(notes_file.read_text()) if notes_file.exists() else {}
+    if any(a in notes for a in names):
+        out += ["", "## Arm notes", "", *[f"- **{a}**: {notes[a]}" for a in names if a in notes]]
     out += ["", "## Drift rule (CLAUDE.md)", "", *verdicts(stats)]
     if partial:
         out += ["", f"**Mid-epoch checkpoints included:** {', '.join(partial)}"]

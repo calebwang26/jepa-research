@@ -263,3 +263,10 @@ def test_planner_cache_dir(tmp_path):
     (tmp_path / "datasets").mkdir()
     (tmp_path / "datasets" / "a.h5").write_bytes(b"y")
     assert planner_cache_dir(tmp_path / "datasets" / "a.h5") == str(tmp_path.resolve())
+
+
+def test_summary_arm_notes(tmp_path):
+    write_metrics(tmp_path, "cube-sigreg-idm-sur-s0", "cube-sigreg-idm-sur", 0, **{"plan/all/success": 0.5})
+    (tmp_path / "arm_notes.json").write_text(json.dumps({"cube-sigreg-idm-sur": "old rule, 1 seed", "unused": "x"}))
+    md = eval_summary.summarize(tmp_path)
+    assert "- **cube-sigreg-idm-sur**: old rule, 1 seed" in md and "unused" not in md
