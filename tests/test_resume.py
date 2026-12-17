@@ -20,6 +20,9 @@ ARMS = {
     "sigreg+idm+sur+evo": ["aux_loss=idm", "sur.enabled=true", "sur.m=0.5", "sur.check_every=0",
                            "evo.enabled=true", "evo.min_skill=-1e9", "evo.noise_frac=1e6", "evo.patience=2",
                            "evo.interval=1", "evo.cooldown=3", "evo.stop_frac=1.0"],
+    "sigreg+idm+evoveto": ["aux_loss=idm", "evo.enabled=true", "evo.min_skill=-1e9", "evo.noise_frac=1e6",
+                           "evo.patience=2", "evo.interval=1", "evo.cooldown=3", "evo.stop_frac=1.0",
+                           "evo.dream_veto=true", "evo.veto_frac=1.0"],
 }
 
 
@@ -65,6 +68,8 @@ def test_mid_epoch_crash_resumes_exactly(arm, smoke_cfg, fake, tmp_path):
     if "evo" in arm:
         evo = next(i for i, t in enumerate(full.terms) if t.name == "evo")
         assert 0 < s["terms"][f"{evo}.resets"].sum() < full.terms[evo].resets.sum()
+        if "veto" in arm:
+            assert 0 < s["terms"][f"{evo}.spared"].sum() < full.terms[evo].spared.sum()
 
     resumed = Trainer(cfg, data=fake(), run_dir=tmp_path / "resumed")
     resumed.fit()
