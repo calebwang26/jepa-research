@@ -23,11 +23,19 @@ How one step works:
      growth  mean_i max(0, r_i(k_max)/(r_i(1)+eps) - g_max)^2   snowballing
      Persistence is allowed, only growth is penalized (brief 5.2).
   5. Their weights lambda_f, lambda_c tune themselves in after_step, like SAC's
-     temperature or GECO: lambda <- max(0, lambda + eta * mean(signed constraint)),
-     with signed constraint m - r_i (floor) and g_i - g_max (growth). Signed, not
-     hinged: while slots clear the floor with room to spare the value is negative
-     and lambda shrinks back toward 0. (A hinge is never negative, so lambda
-     could only ratchet up.)
+     temperature or GECO.
+     growth (signed): lambda_c <- max(0, lambda_c + eta * mean_i(g_i - g_max)).
+       Negative while slots grow with room to spare, so lambda_c comes back to 0.
+     floor ("leaky", default): lambda_f <- max(0, (1 - leak) * lambda_f + floor_lr * v),
+       v = mean_i max(0, 1 - r_i/m), the average shortfall of the slots BELOW the floor.
+       Why not signed like growth: on Cube most slots sit at 1.4-2x the floor, their
+       negative terms cancelled the weak slots, and lambda_f hit 0 by step 3-4k of 64k
+       while 6-30% of slots were below the floor (cube-sigreg-idm-sur-s0, 2026-12-17).
+       Why the leak: a hinge alone is never negative, so lambda_f could only grow.
+       With the leak it settles at floor_lr * v / leak: 0 once no slot is short, at
+       most floor_lr / leak when every slot is dead. floor_lambda="signed" is the old
+       rule lambda_f <- max(0, lambda_f + eta * mean_i clamp(1 - r_i/m, -1)), kept to
+       reproduce runs made before the change.
 
 What never gets gradients (CLAUDE.md hard rule): m, g_max, sigma_i, the
 spread, and the lambdas. They are buffers or detached values. Only the model's
@@ -124,6 +132,9 @@ class SURTerm(LossTerm):
         m_ema: float = 0.99,
         m_scale: float = 1.0,
         floor: str = "relative",
+        floor_lambda: str = "leaky",
+        floor_lr: float = 0.01,
+        leak: float = 1e-3,
         g_max: float | None = None,
         lambda_init: float = 1.0,
         lambda_lr: float = 0.01,
@@ -140,6 +151,8 @@ class SURTerm(LossTerm):
         self.m_scale = m_scale
         assert floor in ("relative", "absolute"), floor
         self.floor = floor
+        assert floor_lambda in ("leaky", "signed"), floor_lambda
+        self.floor_lambda, self.floor_lr, self.leak = floor_lambda, floor_lr, leak
         self.use_growth = g_max is not None and len(self.horizons) > 1
 
         # thresholds and knobs: buffers, so they are saved with checkpoints but are
@@ -148,7 +161,7 @@ class SURTerm(LossTerm):
         self.register_buffer("g_max", torch.tensor(float(g_max) if g_max is not None else float("inf")))
         self.register_buffer("lambda_f", torch.tensor(float(lambda_init)))
         self.register_buffer("lambda_c", torch.tensor(float(lambda_init) if self.use_growth else 0.0))
-        self._viol = None  # (floor, growth) SIGNED constraint values from the last forward
+        self._viol = None  # (floor signal, growth signal) from the last training forward
         self._calls = 0
         self.gen = torch.Generator().manual_seed(seed)  # own RNG: slot picks don't shift other randomness
 
@@ -239,7 +252,10 @@ class SURTerm(LossTerm):
         if train:
             # relative: each slot counts between -1 (twice its share or more) and +1 (dead),
             # so one very strong slot cannot hide more than one dead slot
-            fs = short.detach().clamp_min(-1).mean() if self.floor == "relative" else short.detach().mean()
+            if self.floor_lambda == "leaky":
+                fs = floor_v.detach().mean()   # only slots below the floor count (see docstring)
+            else:
+                fs = short.detach().clamp_min(-1).mean() if self.floor == "relative" else short.detach().mean()
             self._viol = (fs, grow_s)
 
         logs = {
@@ -283,7 +299,10 @@ class SURTerm(LossTerm):
         if self._viol is None:
             return
         fv, gv = self._viol
-        self.lambda_f.copy_((self.lambda_f + self.lambda_lr * fv).clamp_min(0))
+        if self.floor_lambda == "leaky":
+            self.lambda_f.copy_(((1 - self.leak) * self.lambda_f + self.floor_lr * fv).clamp_min(0))
+        else:
+            self.lambda_f.copy_((self.lambda_f + self.lambda_lr * fv).clamp_min(0))
         if self.use_growth:
             self.lambda_c.copy_((self.lambda_c + self.lambda_lr * gv).clamp_min(0))
 
@@ -304,6 +323,9 @@ def build_sur(cfg: DictConfig) -> list[LossTerm]:
             m_ema=s.m_ema,
             m_scale=s.get("m_scale", 1.0),
             floor=s.get("floor", "relative"),
+            floor_lambda=s.get("floor_lambda", "leaky"),
+            floor_lr=s.get("floor_lr", 0.01),
+            leak=s.get("leak", 1e-3),
             g_max=None if g_max is None else float(g_max),
             lambda_init=s.lambda_init,
             lambda_lr=s.lambda_lr,

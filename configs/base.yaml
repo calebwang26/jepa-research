@@ -93,7 +93,11 @@ sur:                     # brief Section 5; src/jepa_research/regularizers/sur.p
   m_ema: 0.99            # running-average factor for m in noise mode (ours)
   g_max: null            # growth ceiling; null = off until measured from the real simulator (5.5)
   lambda_init: 1.0       # starting weight of floor and growth (ours, GECO-style)
-  lambda_lr: 0.001       # eta in lambda <- max(0, lambda + eta * signal). Signal is in [-1, 1] per slot (relative floor), so lambda moves at most 1 per 1000 steps
+  lambda_lr: 0.001       # eta in lambda <- max(0, lambda + eta * signal): growth always, floor only with floor_lambda=signed. Signal is in [-1, 1] per slot, so lambda moves at most 1 per 1000 steps
+  floor_lambda: leaky    # lambda_f <- max(0, (1 - leak) * lambda_f + floor_lr * mean_i max(0, 1 - r_i/m)) (ours, 2026-12-17).
+                         # "signed" = the old rule; slots above the floor cancelled weak ones and lambda_f hit 0 by step ~4k on Cube
+  floor_lr: 0.01         # settles at floor_lr * shortfall / leak: <= 10, about 0.5-1.4 at Cube's measured shortfall
+  leak: 1.0e-3           # memory of ~1000 steps; lambda_f decays to 0 once no slot is short
   eps: 1.0e-3            # in g = r(k_max) / (r(1) + eps)
   check_every: 500       # steps between nudged-dream vs JVP checks, logged as sur/jvp_gap; 0 = off
 evo:                     # grounded fitness + slot reset; src/jepa_research/regularizers/evo.py
