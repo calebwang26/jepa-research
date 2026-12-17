@@ -1,0 +1,69 @@
+model,layer,metric,target,dim,value
+trained,z,effective_rank,,,114.52769561474162
+trained,z,dead_slots,,,0
+trained,z,median_slot_std,,,1.000041682548759
+trained,cls,effective_rank,,,65.37369874705182
+trained,cls,dead_slots,,,0
+trained,cls,median_slot_std,,,0.1699200330771073
+trained,z,state_explains_z_r2,pos_agent,,0.9855886697769165
+trained,cls,state_explains_z_r2,pos_agent,,0.9915196299552917
+trained,z,probe_r2,pos_agent,0,0.9963063486096425
+trained,z,probe_r2_shuffled,pos_agent,0,-0.006483467719854641
+trained,cls,probe_r2,pos_agent,0,0.9947747043991302
+trained,cls,probe_r2_shuffled,pos_agent,0,-0.0009301076120131757
+trained,z,probe_r2,pos_agent,1,0.9850465980028899
+trained,z,probe_r2_shuffled,pos_agent,1,-0.016917001333407677
+trained,cls,probe_r2,pos_agent,1,0.9901926356009639
+trained,cls,probe_r2_shuffled,pos_agent,1,-0.006810700653905544
+trained,z_pair,probe_r2,pos_agent_velocity,0,0.930463931104286
+trained,z_pair,probe_r2_shuffled,pos_agent_velocity,0,-0.015222494163750655
+trained,z_pair,probe_r2,pos_agent_velocity,1,0.8117645034938747
+trained,z_pair,probe_r2_shuffled,pos_agent_velocity,1,-0.024141957102437273
+trained,z,probe_r2,pos_target,0,0.1027075973587589
+trained,z,probe_r2_shuffled,pos_target,0,-0.00770459391124656
+trained,cls,probe_r2,pos_target,0,0.10612693195115175
+trained,cls,probe_r2_shuffled,pos_target,0,0.0009853728508024684
+trained,z,probe_r2,pos_target,1,-0.03642454424087149
+trained,z,probe_r2_shuffled,pos_target,1,-0.013197065936868979
+trained,cls,probe_r2,pos_target,1,-0.01797997357326442
+trained,cls,probe_r2_shuffled,pos_target,1,-0.0047784810503404
+trained,z,probe_r2,distance_to_target,0,0.07275936818140027
+trained,z,probe_r2_shuffled,distance_to_target,0,-0.009989330018684406
+trained,cls,probe_r2,distance_to_target,0,0.08481065459649373
+trained,cls,probe_r2_shuffled,distance_to_target,0,-0.002893369142159097
+trained,z_pair,probe_r2,distance_to_target_velocity,0,0.2647623312308879
+trained,z_pair,probe_r2_shuffled,distance_to_target_velocity,0,-0.030904224540005742
+random init,z,effective_rank,,,30.402335177601877
+random init,z,dead_slots,,,0
+random init,z,median_slot_std,,,0.00021121721866893567
+random init,cls,effective_rank,,,35.305911315257475
+random init,cls,dead_slots,,,0
+random init,cls,median_slot_std,,,0.0010813046703610698
+random init,z,state_explains_z_r2,pos_agent,,0.920487642288208
+random init,cls,state_explains_z_r2,pos_agent,,0.9176313877105713
+random init,z,probe_r2,pos_agent,0,0.8317792827498872
+random init,z,probe_r2_shuffled,pos_agent,0,-0.002814874108034937
+random init,cls,probe_r2,pos_agent,0,0.8354182817869561
+random init,cls,probe_r2_shuffled,pos_agent,0,-0.003017761623760329
+random init,z,probe_r2,pos_agent,1,0.8523628903601189
+random init,z,probe_r2_shuffled,pos_agent,1,-0.006279785505954871
+random init,cls,probe_r2,pos_agent,1,0.8598840662640104
+random init,cls,probe_r2_shuffled,pos_agent,1,-0.005692788090585266
+random init,z_pair,probe_r2,pos_agent_velocity,0,0.2736396599821823
+random init,z_pair,probe_r2_shuffled,pos_agent_velocity,0,-0.0034036735957836406
+random init,z_pair,probe_r2,pos_agent_velocity,1,0.3669998961768415
+random init,z_pair,probe_r2_shuffled,pos_agent_velocity,1,-0.009151716665589893
+random init,z,probe_r2,pos_target,0,0.0876715054570496
+random init,z,probe_r2_shuffled,pos_target,0,-0.0014493064386105203
+random init,cls,probe_r2,pos_target,0,0.08934121467167111
+random init,cls,probe_r2_shuffled,pos_target,0,-0.0014272406912831936
+random init,z,probe_r2,pos_target,1,-0.026444379958528774
+random init,z,probe_r2_shuffled,pos_target,1,-0.003230141801127573
+random init,cls,probe_r2,pos_target,1,-0.024931850631733754
+random init,cls,probe_r2_shuffled,pos_target,1,-0.003746268412911924
+random init,z,probe_r2,distance_to_target,0,0.06788695608471595
+random init,z,probe_r2_shuffled,distance_to_target,0,-0.003913787116790468
+random init,cls,probe_r2,distance_to_target,0,0.06679867512739401
+random init,cls,probe_r2_shuffled,distance_to_target,0,-0.003166205699006497
+random init,z_pair,probe_r2,distance_to_target_velocity,0,0.14756639441280783
+random init,z_pair,probe_r2_shuffled,distance_to_target_velocity,0,-0.007396078400955464

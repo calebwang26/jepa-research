@@ -11,10 +11,14 @@ dependencies = [
     "matplotlib",                     # plots from the CSV backups
     "pandas",                         # reading CSV logs, building the comparison table
     "scikit-learn",                   # linear / logistic probes
+    "transformers>=4.50,<5",          # published LeWM checkpoints use the 4.x ViT weight names
+    "hdf5plugin",                     # LeWM recordings compress images with Blosc (HDF5 filter 32001)
 ]
 
 [dependency-groups]
-dev = ["pytest"]
+dev = [
+    "pytest",
+]
 
 [build-system]
 requires = ["hatchling"]
