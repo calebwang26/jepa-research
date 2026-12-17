@@ -40,8 +40,17 @@ Our choices where the brief leaves room (all listed in the PR):
     the same mode the planner uses, and in fp32 (bf16 is too coarse for small
     nudges), with PyTorch's plain "math" attention kernel (the fused ones have
     no forward-mode derivative). Train mode is restored afterwards.
-  - m = "noise" mode: m is the model's own 1-step prediction error divided by
-    the spread (brief 5.5), tracked as a running average, never a gradient.
+  - m = "noise" mode: m = m_scale * (1-step prediction error / spread) / sqrt(D),
+    tracked as a running average, never a gradient. Why the sqrt(D): the slots
+    share one budget. For a roughly linear dream with independent slots (what
+    SIGReg pushes toward), spread(F)^2 = sum_i (slot i's effect)^2, so
+    sum_i r_i^2 ~ 1 and a typical slot has r ~ 1/sqrt(D) (0.072 for D = 192).
+    Comparing one slot's effect with the WHOLE error (brief 5.5 as first
+    written; ~0.25 on a trained LeWM) can never be met by all slots at once.
+    Spread evenly, the error is err/sqrt(D) per slot, so the floor says: a slot
+    matters if its effect is at least its equal share of the noise. With
+    m_scale = 1 this is always attainable (equal effects give r = 1/sqrt(D),
+    and err/spread is capped at 1, which matters only before the model has learned anything). Found by the evo worker, 2026-12-17.
   - g_max = null switches the growth term off until it is measured from the
     real simulator (brief 5.5: the dream may not be more chaotic than reality).
   - Known limit: a slot whose effect is EXACTLY zero gets no push, because
@@ -110,6 +119,7 @@ class SURTerm(LossTerm):
         batch_subset: int | None = 32,
         m: float | str = "noise",
         m_ema: float = 0.99,
+        m_scale: float = 1.0,
         g_max: float | None = None,
         lambda_init: float = 1.0,
         lambda_lr: float = 0.01,
@@ -123,6 +133,7 @@ class SURTerm(LossTerm):
         self.n_slots, self.batch_subset = min(n_slots, embed_dim), batch_subset
         self.m_mode = "noise" if m == "noise" else "fixed"
         self.m_ema, self.eps, self.lambda_lr, self.check_every = m_ema, eps, lambda_lr, check_every
+        self.m_scale = m_scale
         self.use_growth = g_max is not None and len(self.horizons) > 1
 
         # thresholds and knobs: buffers, so they are saved with checkpoints but are
@@ -191,7 +202,9 @@ class SURTerm(LossTerm):
             # m from noise: the model's own 1-step error, in the same units (detached)
             m = self.m
             if self.m_mode == "noise":
+                # one slot's equal share of the model's 1-step error (see module docstring)
                 err = (base[0].detach() - fwd.tgt_emb[:b, -1].detach().float()).norm(dim=-1).mean() / scale[0]
+                err = self.m_scale * err.clamp(max=1.0) / self.D**0.5  # clamp: an untrained model can be worse than chance
                 if train:
                     self.m.copy_(err if torch.isnan(self.m) else self.m_ema * self.m + (1 - self.m_ema) * err)
                 elif torch.isnan(self.m):
@@ -274,6 +287,7 @@ def build_sur(cfg: DictConfig) -> list[LossTerm]:
             batch_subset=s.get("batch_subset"),
             m=s.m,
             m_ema=s.m_ema,
+            m_scale=s.get("m_scale", 1.0),
             g_max=None if g_max is None else float(g_max),
             lambda_init=s.lambda_init,
             lambda_lr=s.lambda_lr,
