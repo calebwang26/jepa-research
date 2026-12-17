@@ -245,3 +245,15 @@ def test_video_episodes_are_fixed_and_cover_both_subsets():
     pos = pick_video_episodes({"move_cm": move, "goal_yaw_change_deg": turn})
     m = subset_masks(move, turn)
     assert len(pos) == 6 and m["turn_needed"][pos].sum() == 3 and (m["must_move"] & ~m["turn_needed"])[pos].sum() == 3
+
+
+def test_planner_cache_dir(tmp_path):
+    from jepa_research.cube_planning import planner_cache_dir
+
+    (tmp_path / "cube.h5").write_bytes(b"x")
+    root = Path(planner_cache_dir(tmp_path / "cube.h5"))
+    assert (root / "datasets" / "cube.h5").read_bytes() == b"x"
+    assert planner_cache_dir(tmp_path / "cube.h5") == str(root)  # idempotent
+    (tmp_path / "datasets").mkdir()
+    (tmp_path / "datasets" / "a.h5").write_bytes(b"y")
+    assert planner_cache_dir(tmp_path / "datasets" / "a.h5") == str(tmp_path.resolve())

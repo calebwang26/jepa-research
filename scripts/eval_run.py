@@ -55,7 +55,7 @@ def parse():
     ap.add_argument("--plan-episodes", type=int, default=200)
     ap.add_argument("--plan-seed", type=int, default=42)
     ap.add_argument("--plan-batch", type=int, default=25)
-    ap.add_argument("--cache-dir", help="folder holding cube_single_expert.h5 for the planner (default: the --h5 folder)")
+    ap.add_argument("--cache-dir", help="planner cache: folder with datasets/<name>.h5 (default: made from --h5)")
     return ap.parse_args()
 
 
@@ -156,7 +156,7 @@ def main():
               + f" ({result['seconds']['drift']:.0f}s)", flush=True)
 
     if not args.skip_planning:
-        from jepa_research.cube_planning import run_planning, summarize, write_episodes_csv
+        from jepa_research.cube_planning import planner_cache_dir, run_planning, summarize, write_episodes_csv
 
         if args.hf:
             policy = args.hf
@@ -168,7 +168,7 @@ def main():
         del model
         torch.cuda.empty_cache()
         res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
-                           args.cache_dir or str(h5.parent), dataset_name=h5.stem,
+                           args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
                            log=lambda s: print(s, flush=True))
         write_episodes_csv(res, out / "planning_episodes.csv")
         m.update(summarize(res["success"], res))

@@ -26,7 +26,7 @@ import torch  # noqa: E402
 from omegaconf import OmegaConf  # noqa: E402
 
 from jepa_research import evaluation as ev  # noqa: E402
-from jepa_research.cube_planning import pick_video_episodes, run_planning  # noqa: E402
+from jepa_research.cube_planning import pick_video_episodes, planner_cache_dir, run_planning  # noqa: E402
 
 PHASE1_LIST = ROOT / "results/phase1/cube_planning/episodes_lewm.csv"  # the seed-42 list, in order
 
@@ -98,7 +98,7 @@ def main():
     cfg = OmegaConf.load(run / "config.yaml")
     arm, _ = ev.arm_and_seed(cfg.run_name)
     h5 = Path(str(cfg.data.dataset.name)).expanduser()
-    cache = args.cache_dir or str(h5.parent)
+    cache = args.cache_dir or planner_cache_dir(h5)
     ckpt = Path(args.ckpt) if args.ckpt else ev.pick_checkpoint(run)
     work = Path(args.out) / f"_work_{arm}"
     positions = video_positions()

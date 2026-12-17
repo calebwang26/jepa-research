@@ -30,6 +30,20 @@ MOVE_CM = 4.0
 TURN_DEG = 5.0
 
 
+def planner_cache_dir(h5_path) -> str:
+    """stable-worldmodel's planner reads <cache_dir>/datasets/<name>.h5. Return a cache_dir
+    for an h5 that lives anywhere (a symlink next to it if needed)."""
+    h5 = Path(h5_path).expanduser().resolve()
+    if h5.parent.name == "datasets":
+        return str(h5.parent.parent)
+    root = h5.parent / "_swm_cache"
+    link = root / "datasets" / h5.name
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if not link.exists():
+        link.symlink_to(h5)
+    return str(root)
+
+
 def episode_facts(start_obs, start_yaw, goal_yaw, start_pos, goal_pos) -> dict:
     n = len(start_obs)
     obs = np.asarray(start_obs).reshape(n, -1)
