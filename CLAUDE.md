@@ -4,7 +4,8 @@ Standalone research repo: SUR (Slot-Usefulness Regularization) vs SIGReg in JEPA
 
 ## How to work here
 - Caleb is newer to ML. Explain the *why* behind every step in plain language, intuition before math.
-- Plan first, wait for a yes, then code. One idea per branch/PR; Caleb reads every diff.
+- For a new direction, state the plan in a few lines; once Caleb says go, execute without re-asking. One idea per branch/PR.
+- Caleb directs and does not review diffs. The master agent chat ("JEPA Research Brief") reviews every PR, runs the tests, resolves conflicts and merges to main in stack order. Other chats open PRs and send them to it; they never merge themselves.
 - When unsure about an API, paper claim or link, check instead of guessing.
 - Add every real decision to the decision log at the bottom of `README.md` (dated).
 
