@@ -9,6 +9,7 @@ resume: true             # continue from outputs/<run_name>/checkpoints/resume.p
 # --- the two switches ---------------------------------------------------------
 anti_collapse: sigreg    # none | ema_target | vicreg | sigreg
 aux_loss: none           # none | idm
+# sur.enabled (below) is the third switch: SUR on top of whichever anti_collapse is set
 
 # --- seeds (ours: LeWM uses one seed, 3072, for everything) --------------------
 seed: 0                  # model init + batch order; vary per run (0, 1, 2, ...)
@@ -70,6 +71,18 @@ idm:                     # Strohm et al. 2610.03137: head width 256, alpha_inv =
   hidden: 256
   alpha_inv: 1.0
   alpha_pid: 1.0
+sur:                     # brief Section 5; src/jepa_research/regularizers/sur.py
+  enabled: false
+  horizons: [1, 2]       # dream steps measured; longest = num_preds + 1 (needs real actions)
+  n_slots: 16            # slots sampled per step (of embed_dim), cost control (brief 5.1)
+  batch_subset: 32       # clips per step used for SUR (cost control, ours)
+  m: noise               # floor: "noise" = own 1-step error / spread, running avg (5.5); or a number
+  m_ema: 0.99            # running-average factor for m in noise mode (ours)
+  g_max: null            # growth ceiling; null = off until measured from the real simulator (5.5)
+  lambda_init: 1.0       # starting weight of floor and growth (ours, GECO-style)
+  lambda_lr: 0.01        # eta in lambda <- max(0, lambda + eta * mean violation) (5.4)
+  eps: 1.0e-3            # in g = r(k_max) / (r(1) + eps)
+  check_every: 500       # steps between nudged-dream vs JVP checks, logged as sur/jvp_gap; 0 = off
 
 wandb:
   enabled: false
