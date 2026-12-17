@@ -65,7 +65,7 @@ launch)
     for try in 1 2 3 4 5 6; do
       for sn in $(aws ec2 describe-subnets --filters Name=default-for-az,Values=true --query 'Subnets[].SubnetId' --output text); do
         id=$(aws ec2 run-instances --image-id "$AMI" --instance-type "$INSTANCE" --key-name jepa-research \
-          --security-group-ids $SG --subnet-id "$sn" "${market[@]}" --instance-initiated-shutdown-behavior terminate \
+          --security-group-ids $SG --subnet-id "$sn" ${market[@]+"${market[@]}"} --instance-initiated-shutdown-behavior terminate \
           --block-device-mappings '[{"DeviceName":"/dev/sda1","Ebs":{"VolumeSize":120,"VolumeType":"gp3"}}]' \
           --tag-specifications "ResourceType=instance,Tags=[{Key=Project,Value=jepa-research},{Key=Run,Value=$run},{Key=Name,Value=jepa-$run}]" \
             "ResourceType=volume,Tags=[{Key=Project,Value=jepa-research},{Key=Run,Value=$run}]" \
