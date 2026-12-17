@@ -16,7 +16,10 @@ How one step works:
      "nudging slot i by a typical amount moves the k-step future by r_i of its
      usual spread."
   4. Penalties (hinges, like a ReLU with a bias):
-     floor   mean_i max(0, m - max_k r_i(k))^2         dead weight
+     floor   mean_i max(0, 1 - max_k r_i(k) / m)^2     dead weight (relative form;
+             "absolute" = max(0, m - r)^2 was the first version: with m ~ 0.03 its
+             square is ~1e-5 against a prediction loss of ~0.1, i.e. it did nothing.
+             Measured on Cube 2026-12-17, found by the evo worker.)
      growth  mean_i max(0, r_i(k_max)/(r_i(1)+eps) - g_max)^2   snowballing
      Persistence is allowed, only growth is penalized (brief 5.2).
   5. Their weights lambda_f, lambda_c tune themselves in after_step, like SAC's
@@ -120,6 +123,7 @@ class SURTerm(LossTerm):
         m: float | str = "noise",
         m_ema: float = 0.99,
         m_scale: float = 1.0,
+        floor: str = "relative",
         g_max: float | None = None,
         lambda_init: float = 1.0,
         lambda_lr: float = 0.01,
@@ -134,6 +138,8 @@ class SURTerm(LossTerm):
         self.m_mode = "noise" if m == "noise" else "fixed"
         self.m_ema, self.eps, self.lambda_lr, self.check_every = m_ema, eps, lambda_lr, check_every
         self.m_scale = m_scale
+        assert floor in ("relative", "absolute"), floor
+        self.floor = floor
         self.use_growth = g_max is not None and len(self.horizons) > 1
 
         # thresholds and knobs: buffers, so they are saved with checkpoints but are
@@ -213,7 +219,13 @@ class SURTerm(LossTerm):
             gap = self.jvp_check(model, ctx, act, slots, r, scale, sigma) if train and self._check_now() else None
 
         r_max = r.max(dim=1).values                                     # passes if it matters at ANY horizon
-        floor_v = (m - r_max).clamp_min(0)
+        if self.floor == "relative":
+            # shortfall as a FRACTION of the floor: 1 = dead slot, 0 = at or above the floor.
+            # Scale-free, so the penalty keeps its strength when m is small (see docstring).
+            short = 1 - r_max / torch.as_tensor(m, device=r.device).clamp_min(1e-8)
+        else:
+            short = m - r_max
+        floor_v = short.clamp_min(0)
         loss_floor = floor_v.pow(2).mean()
         growth = r[:, -1] / (r[:, 0] + self.eps)
         if self.use_growth:
@@ -225,7 +237,10 @@ class SURTerm(LossTerm):
         # average, negative = satisfied with room to spare (so lambda can come back down)
         grow_s = (growth.detach() - self.g_max).mean() if self.use_growth else torch.zeros(())
         if train:
-            self._viol = ((m - r_max.detach()).mean(), grow_s)
+            # relative: each slot counts between -1 (twice its share or more) and +1 (dead),
+            # so one very strong slot cannot hide more than one dead slot
+            fs = short.detach().clamp_min(-1).mean() if self.floor == "relative" else short.detach().mean()
+            self._viol = (fs, grow_s)
 
         logs = {
             "loss": self.lambda_f * loss_floor + self.lambda_c * loss_grow,
@@ -288,6 +303,7 @@ def build_sur(cfg: DictConfig) -> list[LossTerm]:
             m=s.m,
             m_ema=s.m_ema,
             m_scale=s.get("m_scale", 1.0),
+            floor=s.get("floor", "relative"),
             g_max=None if g_max is None else float(g_max),
             lambda_init=s.lambda_init,
             lambda_lr=s.lambda_lr,
