@@ -26,5 +26,8 @@ data:
 loader:
   num_workers: 4         # g5.xlarge has 4 vCPUs (LeWM's default is 6)
 
+surprise:
+  columns: [privileged_block_0_pos, privileged_block_0_quat]  # the cube's real pose (weights only)
+
 sur:
   g_max: 1.19            # 95th pct of REAL growth r(2)/r(1), measured in MuJoCo: results/phase3/gmax

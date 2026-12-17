@@ -75,6 +75,12 @@ idm:                     # Strohm et al. 2610.03137: head width 256, alpha_inv =
   hidden: 256
   alpha_inv: 1.0
   alpha_pid: 1.0
+surprise:                # I02 "real surprise": weight clips by how much the world really changed (ours)
+  enabled: false         # docs/ideas/I02-reality-surprise.md; src/jepa_research/surprise.py
+  columns: []            # state columns measuring real change (used ONLY for weights), set per env
+  boost: 4.0             # weight = 1 + boost * min(score / q, 1): static clips 1, eventful clips 1 + boost
+  ref_quantile: 0.9      # q = this quantile of clip scores
+
 sur:                     # brief Section 5; src/jepa_research/regularizers/sur.py
   enabled: false
   horizons: [1, 2]       # dream steps measured; longest = num_preds + 1 (needs real actions)

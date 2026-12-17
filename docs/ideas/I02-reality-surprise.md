@@ -1,6 +1,6 @@
 # I02 · Learn harder from *real* surprise
 
-**Source:** 🧠 neuromodulation: dopamine / norepinephrine raise plasticity at surprising events · **Targets:** partial collapse, grounding · **Lit verdict:** Partly done · **Status:** ⭐ candidate
+**Source:** 🧠 neuromodulation: dopamine / norepinephrine raise plasticity at surprising events · **Targets:** partial collapse, grounding · **Lit verdict:** Partly done · **Status:** 🔧 built as an off-by-default switch (`surprise.enabled`), CPU-tested; awaiting a GPU arm
 
 ## Intuition
 You remember the moment the glass slipped, not the 10,000 uneventful seconds before it. In Cube, most frames show only the arm moving; the moments where the cube actually moves are rare. They're exactly what the encoder learns to ignore. So weight each training clip by **how much really changed in the world**.
@@ -25,3 +25,11 @@ The key: measure "surprise" from **reality**, not from the model's own error. Ex
 ## Connections
 - [I07](I07-look-where-you-act.md) uses the same "where did reality change" signal to decide *where to look*.
 - An alternative to [I03](I03-sensor-grounding.md)'s heads: it grounds *what to learn from*, not *what to predict*.
+
+## Implementation (2026-12-17, `src/jepa_research/surprise.py`)
+- **Score.** Per env step, the change in the cube's real pose (`privileged_block_0_pos`, `_quat`). Each column is scaled by the spread of its per-step changes, so position and rotation are comparable. Quaternion sign flips don't count; neither do jumps across episode boundaries. A clip's score is the summed change over the 20 env steps it spans.
+- **Weight.** `1 + boost * min(score / q90, 1)`: static clips weigh 1, eventful clips weigh up to 1 + boost (default 4).
+- **Where it applies.** Only the prediction loss, with weights renormalized to mean 1 per batch, so the lr scale is unchanged. SIGReg and other terms stay unweighted. `pred_loss` is still logged unweighted, so every arm reports the same metric.
+- **State columns** are used for the weights only, never as input or target. This is the clean, upper-bound version. A deployable version would need a non-privileged change signal, e.g. pixel change away from the arm.
+- **Run it:** `configs/cube.yaml surprise.enabled=true` (run name gets `-rs`).
+- **Watch the startup line** `[surprise] … % with any change`. If the cube moves in most clips (expert data picks it up a lot), the reweighting has little to work with.

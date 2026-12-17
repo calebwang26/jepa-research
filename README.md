@@ -143,4 +143,10 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - Caleb made the former training-harness chat the creative agent. Its job: ideas against partial collapse and for grounding, drawn from the brain and from other model families, each checked against the literature before testing.
   - First sweep: 11 ideas. Open or partly done: neurogenesis (slot recycling), weighting by real surprise, a foveal "look where you act" view, blur-to-sharp curriculum, grounding on real planning success. The rest are already done or folded into SUR.
   - Kept in the repo because the Notion workspace hit its free block limit.
+- **2026-12-17** I02 "real surprise" switch (`surprise.enabled`, off by default, `src/jepa_research/surprise.py`):
+  - Each clip's prediction loss is weighted by how much the cube really moved: `1 + 4 * min(score / 90th percentile, 1)`, renormalized to mean 1 per batch. The cube's pose comes from the simulator's record and is used for weights only.
+  - Why reality and not the model's own error (Curious Replay): a model that ignores the cube is never surprised by the cube.
+  - SIGReg is unweighted. `pred_loss` is still logged unweighted, for comparability.
+  - Tests (`tests/test_surprise.py`): episode boundaries, quaternion sign, the weight formula, item/weight alignment through both readers, off by default, and that the trained loss really is the weighted one. Four planted bugs were each caught.
+  - Proposed arm: `sigreg + rs` (and `sigreg + idm + rs`), on the same protocol as the baselines.
 

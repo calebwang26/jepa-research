@@ -52,7 +52,8 @@ def load_config(args: list[str]) -> DictConfig:
             cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist([a]))
     if not cfg.get("run_name"):
         sur = "-sur" if cfg.get("sur") and cfg.sur.get("enabled") else ""
-        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{cfg.aux_loss}{sur}-s{cfg.seed}"
+        rs = "-rs" if cfg.get("surprise") and cfg.surprise.get("enabled") else ""
+        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{cfg.aux_loss}{sur}{rs}-s{cfg.seed}"
     return cfg
 
 
@@ -122,10 +123,23 @@ def jepa_forward(model, batch: dict, cfg: DictConfig, ema: EMATarget | None = No
     return fwd, pred_loss
 
 
+def compute_pred_loss(fwd: Forward, pred_loss: torch.Tensor, batch: dict):
+    """The prediction loss used for training, plus extra logs. With surprise
+    weights (I02, surprise.py) each clip counts by how much the world really
+    changed; `pred_loss` stays the plain average so every arm logs the same metric."""
+    if "clip_weight" not in batch:
+        return pred_loss, {}
+    from .surprise import weighted_pred_loss
+
+    w = weighted_pred_loss(fwd.pred_emb, fwd.tgt_emb, batch["clip_weight"])
+    return w, {"surprise/pred_loss_weighted": w.detach(), "surprise/batch_weight_mean": batch["clip_weight"].float().mean()}
+
+
 def compute_losses(model, terms: list[LossTerm], batch, cfg, ema=None):
     """Step 3: base prediction loss + every LossTerm. Returns (total, scalars to log)."""
     fwd, pred_loss = jepa_forward(model, batch, cfg, ema)
-    total, logs = pred_loss, {"pred_loss": pred_loss.detach()}
+    train_pred, extra = compute_pred_loss(fwd, pred_loss, batch)
+    total, logs = train_pred, {"pred_loss": pred_loss.detach(), **extra}
     for term in terms:
         res = term(model, fwd)
         total = total + res["loss"]
