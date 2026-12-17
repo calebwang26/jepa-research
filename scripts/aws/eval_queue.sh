@@ -6,7 +6,10 @@
 # A run is finished when <outputs dir>/<run>/DONE exists (the training watcher writes it).
 # For each finished run not yet scored: upload config.yaml + the final weights file,
 # run eval_run.py (and eval_videos.py for seed 0), pull the results, rebuild
-# results/phase3/eval/summary.md, commit and push. Exits when every run is scored.
+# results/phase3/eval/summary.md, commit and push. Exits when every run is scored or failed.
+# A failed run is logged (results/phase3/eval/.failed-<run>, logs/<run>.log) and skipped;
+# delete its .failed- marker to retry it. Run detached so it survives a session restart:
+#   nohup caffeinate -is scripts/aws/eval_queue.sh eval-dev results/phase3/eval/runs.txt <outputs> > queue.log 2>&1 &
 set -uo pipefail
 box=${1:?box}; runs=${2:?runs.txt}; src=${3:?outputs dir}
 export AWS_PROFILE=${AWS_PROFILE:-jepa} AWS_REGION=${AWS_REGION:-us-west-2}
@@ -54,11 +57,11 @@ while true; do
   left=0
   for run in $(cat "$runs"); do
     [ -f "$OUT/$run/metrics.json" ] && continue
+    [ -f "$OUT/.failed-$run" ] && continue
     left=$((left + 1))
     [ -f "$src/$run/DONE" ] || continue
-    if score "$run"; then publish "$run"; else touch "$OUT/.failed-$run"; fi
+    if score "$run"; then publish "$run"; else touch "$OUT/.failed-$run"; log "$run: skipped after failure, continuing"; fi
   done
-  [ "$left" = 0 ] && { log "all runs scored"; exit 0; }
-  ls "$OUT"/.failed-* >/dev/null 2>&1 && { log "a run failed; stopping"; exit 1; }
+  [ "$left" = 0 ] && { log "all runs scored (failed: $(ls "$OUT"/.failed-* 2>/dev/null | sed 's/.*failed-//' | tr '\n' ' '))"; exit 0; }
   sleep 300
 done

@@ -1,0 +1,17 @@
+cube-sigreg-none-s0
+cube-sigreg-none-s1
+cube-sigreg-none-s2
+cube-sigreg-idm-s0
+cube-sigreg-idm-s1
+cube-sigreg-idm-s2
+cube-sigreg-none-sur-s0
+cube-sigreg-none-sur-s1
+cube-sigreg-none-sur-s2
+cube-sigreg-idm-sur-s0
+cube-sigreg-idm-sur-s1
+cube-sigreg-idm-sur-s2
+cube-sigreg-idm-evo-s0
+cube-sigreg-idm-evoveto-s0
+cube-sigreg-idm-sur-evo-s0
+cube-sigreg-idm-rs-s0
+cube-sigreg-idm-evo75-s0
