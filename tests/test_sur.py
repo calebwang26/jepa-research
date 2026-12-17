@@ -214,3 +214,25 @@ def test_validation_does_not_touch_sur_state():
     assert "jvp_gap" not in out
     assert torch.equal(t.m, before[0]) and t._calls == before[3] and t._viol is before[5]
     assert torch.equal(t.gen.get_state(), before[4])
+
+
+def test_noise_floor_is_one_slots_share_and_attainable():
+    # equal, independent slots: every r_i = 1/sqrt(D). The floor must sit below that,
+    # otherwise no model could ever satisfy it (the first version of m did not).
+    D = 64
+    model = LinearDream(torch.eye(D))
+    fwd = toy_fwd(B=1024, D=D)
+    pred = model.predict(fwd.ctx_emb, fwd.ctx_act)
+    fwd.tgt_emb = pred + 0.3 * torch.randn_like(pred)     # a model that predicts well, with some error
+    t = SURTerm(D, [1], n_slots=D, batch_subset=None, m="noise")
+    out = t(model, fwd)
+    assert 0 < t.m < D**-0.5
+    assert out["frac_below_m"] == 0
+    assert out["r_mean"] < t.m * D**0.5                   # the old whole-error threshold: nothing could pass
+
+
+def test_noise_floor_never_exceeds_the_equal_share_even_for_a_bad_model():
+    D = 64
+    t = SURTerm(D, [1], n_slots=D, batch_subset=None, m="noise")
+    t(LinearDream(torch.eye(D)), toy_fwd(B=256, D=D))     # random targets: error > spread
+    assert t.m <= D**-0.5 + 1e-6
