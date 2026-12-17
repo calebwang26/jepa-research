@@ -77,15 +77,18 @@ def state_explains_z(z: np.ndarray, state: np.ndarray, groups: np.ndarray, seed:
 
 
 def add_angle_columns(data: dict, specs: list[str]) -> list[str]:
-    """For each 'key:idx' spec, add sin/cos of that angle column. A probe on the raw
-    angle is unfair: 359° and 1° are neighbours but look far apart as numbers."""
+    """For each 'key:idx[:k]' spec, add sin/cos of k * that angle column. A probe on the raw
+    angle is unfair: 359° and 1° are neighbours but look far apart as numbers.
+    k handles symmetric objects: a cube looks the same every 90°, so its yaw is only
+    defined up to 90° and we probe sin/cos(4 * yaw)."""
     names = []
     for spec in specs:
-        key, idx = spec.split(":")
+        key, idx, *k = spec.split(":")
+        k = int(k[0]) if k else 1
         a = data[key].reshape(len(data["episode"]), -1)[:, int(idx)]
         for fn in ("sin", "cos"):
-            name = f"{key}{idx}_{fn}"
-            data[name] = getattr(np, fn)(a)
+            name = f"{key}{idx}_{fn}" if k == 1 else f"{key}{idx}_{fn}{k}x"
+            data[name] = getattr(np, fn)(k * a)
             names.append(name)
     return names
 
@@ -221,7 +224,7 @@ def main() -> None:
     ap.add_argument("--out", default="results/phase1")
     ap.add_argument("--targets", nargs="*", help="recorded columns to probe (default: all numeric)")
     ap.add_argument("--state-key", nargs="*", help="column(s) that together hold the full true state, for the reverse probe")
-    ap.add_argument("--angle", nargs="*", default=[], help="angle columns as key:idx; probed as sin/cos")
+    ap.add_argument("--angle", nargs="*", default=[], help="angle columns as key:idx[:k]; probed as sin/cos of k*angle (k=4 for a cube's yaw)")
     args = ap.parse_args()
 
     out = Path(args.out) / args.name
