@@ -345,13 +345,13 @@ class Trainer:
         self.batch_in_epoch = s.get("batch_in_epoch", 0)
         for key, state in s.get("term_generators", {}).items():
             i, name = key.split(".", 1)
-            getattr(self.terms[int(i)], name).set_state(state)
+            getattr(self.terms[int(i)], name).set_state(state.cpu())  # map_location moved it to the GPU
         random.setstate(s["rng"]["python"])
         np.random.set_state(s["rng"]["numpy"])
-        torch.set_rng_state(s["rng"]["torch"])
+        torch.set_rng_state(s["rng"]["torch"].cpu())
         if s["rng"]["cuda"] is not None:
-            torch.cuda.set_rng_state_all(s["rng"]["cuda"])
-        self.data.train.generator.set_state(s["rng"]["loader"])
+            torch.cuda.set_rng_state_all([c.cpu() for c in s["rng"]["cuda"]])
+        self.data.train.generator.set_state(s["rng"]["loader"].cpu())
         return True
 
     # -- the loop --------------------------------------------------------------------
