@@ -29,6 +29,10 @@ cd jepa-research
 uv sync            # creates .venv with Python 3.10 (required by LeWM's stack)
 ```
 
+## Related work (Phase 0 check, 2026-12-16)
+
+No paper found that does SUR (per-slot floor on effect on the predicted future + growth ceiling + measured thresholds). Closest: *Sensitivity Shaping* (2606.14585), with a hinge floor on the action Jacobian. Most important: *Strohm et al. 2610.03137* shows LeWM losing small object positions when little of the frame moves, and fixes it with an inverse-dynamics loss. That becomes a baseline SUR must beat. Details: [`docs/related-work.md`](docs/related-work.md).
+
 ## Base code
 
 - LeWorldModel (Maes, Le Lidec, Scieur, LeCun, Balestriero, 2026): [paper](https://arxiv.org/abs/2603.19312), [code](https://github.com/lucas-maes/le-wm), MIT license.
@@ -46,3 +50,4 @@ uv sync            # creates .venv with Python 3.10 (required by LeWM's stack)
 - **2026-12-16** Cue task scoring. LeWM plans toward a goal *image*, which would reveal the correct door and make memory unnecessary. So on the cue task, memory is measured with probes and cue-dependent imagined rollouts, not planner success. Planning success is measured on Two-Room and PushT.
 - **2026-12-16** Logging: wandb for live views of AWS runs, with every metric also written to CSV as a backup that doesn't depend on any outside service.
 - **2026-12-16** Compute: AWS (credits). Training runs go to GPU instances; the Mac (M1 Pro, no CUDA) is for code, tests and small inference jobs.
+- **2026-12-16** Related-work check done (~1 h, not exhaustive): no existing SUR. Brief reference 2608.23526 is mis-described (it's about correcting a learned invariant); the intended paper is unidentified. No novelty claims until a fuller check before any write-up.
