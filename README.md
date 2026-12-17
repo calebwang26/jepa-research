@@ -45,6 +45,8 @@ Each run writes `outputs/<env>-<anti_collapse>-<aux_loss>-s<seed>/`: `train.csv`
 
 The loop is plain PyTorch (`src/jepa_research/train.py`) around LeWM's own model, SIGReg and data code. `tests/test_parity.py` trains the same steps through LeWM's Lightning code and ours and requires identical losses, learning rates and weights. New loss terms (SUR) plug in as a `LossTerm` (`src/jepa_research/regularizers/base.py`).
 
+Fast Cube loading: rewrite the data file once with `uv run python scripts/rechunk_h5.py SRC.h5 DST.h5` (pixels stored one frame per chunk, ~143 GB, ~20 min), then point `data.dataset.name` at DST. The default reader (`data.reader=frames`) reads only the frames a clip uses and normalizes images on the GPU; `tests/test_frame_reader.py` checks it against LeWM's reader item by item.
+
 ## Related work (Phase 0 check, 2026-12-16)
 
 No paper found that does SUR (per-slot floor on effect on the predicted future + growth ceiling + measured thresholds). Closest: *Sensitivity Shaping* (2606.14585), with a hinge floor on the action Jacobian. Most important: *Strohm et al. 2610.03137* shows LeWM losing small object positions when little of the frame moves, and fixes it with an inverse-dynamics loss. That becomes a baseline SUR must beat. Details: [`docs/related-work.md`](docs/related-work.md).
@@ -120,3 +122,13 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - We use the 95th percentile (our choice). The caveat is units: latent slots vs. physical state parts.
 - **2026-12-17** Review process: Caleb directs and doesn't review diffs. The master agent chat reviews each PR, runs the full test suite and merges to main with merge commits, in stack order. PRs #1–#8 were merged this way; main passes all 49 tests.
 - **2026-12-17** SUR λ update fixed. It used the hinged violation, max(0, m − r), which is never negative, so λ could only rise. It now uses the signed constraint, mean(m − r) for the floor and mean(g − g_max) for growth, the way SAC and GECO do. λ now falls when slots clear the floor with room to spare and rises when they don't, clamped at 0.
+- **2026-12-17** Cube data loading was the bottleneck: 1.5–2 s/step, ~5 h/epoch. Profile on g4dn.xlarge (4 vCPU, same CPU count as g5.xlarge):
+  - Pixels sit in Blosc chunks of 100 frames. A clip needs 4 frames, but LeWM's reader decompresses the 20-frame span, i.e. 1–2 whole chunks: 16 ms. CPU image transforms cost another 10 ms.
+  - Loader alone, batch 128: 3.37 s with 0 workers, 1.61 s with 2, 0.96 s with 4. The 2-worker figure matches the slow run, so the GPU isn't the limit.
+  - Fix, all of it ours:
+    - `scripts/rechunk_h5.py` rewrites the file with one-frame chunks. Same bytes, ~40% bigger. 4-frame read: 0.40 ms cold vs 10–16 ms.
+    - `data.reader=frames` (default) reads only the 4 frames a clip uses and leaves pixels uint8. `prepare_pixels` does LeWM's normalize/resize on the GPU.
+    - Cube uses 4 workers (= vCPUs).
+  - Parity: `tests/test_frame_reader.py` requires bit-identical raw pixels and non-pixel columns vs LeWM's reader, and image tensors within 1e-5, on fake files, a rechunked file, through DataLoader workers, and on real Two-Room. Breaking the frame index, the normalization or the antialiasing each fails it.
+  - Two-Room, original chunks, M1: 3.6 → 1.8 ms/clip from the GPU move alone.
+  - On T4 (no fast bf16, so not a g5 prediction), SUR made a step 24% slower.

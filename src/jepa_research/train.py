@@ -30,7 +30,7 @@ import numpy as np
 import torch
 from omegaconf import DictConfig, OmegaConf
 
-from .data import build_data
+from .data import build_data, prepare_pixels
 from .lewm import REPO_ROOT, build_model, model_config
 from .metrics import dead_slots, effective_rank
 from .regularizers import EMATarget, Forward, LossTerm, build_anti_collapse, build_aux, build_sur
@@ -175,7 +175,13 @@ class Trainer:
         return torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.amp)
 
     def to_device(self, batch: dict) -> dict:
-        return {k: v.to(self.device, non_blocking=True) if torch.is_tensor(v) else v for k, v in batch.items()}
+        """Move a batch to the device. uint8 pixels (data.reader=frames) get
+        LeWM's normalize/resize here, on the GPU, instead of in the workers."""
+        out = {k: v.to(self.device, non_blocking=True) if torch.is_tensor(v) else v for k, v in batch.items()}
+        for k in out:
+            if k.startswith("pixels") and torch.is_tensor(out[k]):
+                out[k] = prepare_pixels(out[k], self.cfg.img_size)
+        return out
 
     def train_step(self, batch: dict) -> dict:
         lr = self.opt.param_groups[0]["lr"]  # the lr this step uses

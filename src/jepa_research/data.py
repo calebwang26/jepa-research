@@ -48,7 +48,11 @@ def _resolve_name(name: str) -> str:
 
 def load_dataset(cfg: DictConfig):
     """LeWM's dataset with LeWM's transforms (same code as third_party/le-wm/train.py):
-    ImageNet-normalize + resize the pixels, z-score every other loaded column."""
+    ImageNet-normalize + resize the pixels, z-score every other loaded column.
+
+    data.reader = "frames" (default) wraps it in FrameClips: same clips, but only
+    the frames a clip uses are read, and pixels stay uint8 for prepare_pixels()
+    to normalize on the GPU. data.reader = "swm" is LeWM's path, unchanged."""
     ensure_importable()
     import stable_pretraining as spt
     import stable_worldmodel as swm
@@ -59,12 +63,95 @@ def load_dataset(cfg: DictConfig):
     ds_cfg["num_steps"] = cfg.history_size + cfg.num_preds
     dataset = swm.data.load_dataset(name, transform=None, **ds_cfg)
 
-    transforms = [get_img_preprocessor(source="pixels", target="pixels", img_size=cfg.img_size)]
-    for col in cfg.data.dataset.keys_to_load:
-        if not col.startswith("pixels"):
-            transforms.append(get_column_normalizer(dataset, col, col))
-    dataset.transform = spt.data.transforms.Compose(*transforms)
+    normalizers = [
+        get_column_normalizer(dataset, col, col)
+        for col in cfg.data.dataset.keys_to_load
+        if not col.startswith("pixels")
+    ]
+    reader = cfg.data.get("reader", "frames")
+    if reader == "frames":
+        return FrameClips(dataset, spt.data.transforms.Compose(*normalizers) if normalizers else None)
+    if reader != "swm":
+        raise ValueError(f"data.reader must be 'frames' or 'swm', got {reader!r}")
+    img = get_img_preprocessor(source="pixels", target="pixels", img_size=cfg.img_size)
+    dataset.transform = spt.data.transforms.Compose(img, *normalizers)
     return dataset
+
+
+class FrameClips(torch.utils.data.Dataset):
+    """The same clips as stable-worldmodel's HDF5Dataset, read faster.
+
+    swm reads all `num_steps * frameskip` frames of a clip (20 on Cube) and then
+    keeps every frameskip-th one (4). Pixels are compressed in chunks, so that
+    means decompressing every chunk the 20 frames touch. Here each kept frame is
+    read on its own: with one-frame chunks (scripts/rechunk_h5.py) a clip
+    decompresses exactly 4 frames. Every non-pixel column goes through swm's
+    own code path, so it is identical by construction; tests/test_frame_reader.py
+    checks every column against swm item by item.
+
+    Pixels come out as uint8 (T, C, H, W): 4x less to copy between processes;
+    prepare_pixels() does LeWM's float/normalize/resize on the GPU.
+    """
+
+    def __init__(self, base, transform=None):
+        self.base = base
+        self.transform = transform  # z-score of non-pixel columns (LeWM's)
+        self.clip_indices = base.clip_indices
+        self.frameskip, self.num_steps = base.frameskip, base.num_steps
+        self.pixel_keys = [c for c in base.column_names if c.startswith("pixels") and c not in base._cache]
+
+    def __len__(self) -> int:
+        return len(self.clip_indices)
+
+    def get_dim(self, col: str) -> int:
+        return self.base.get_dim(col)
+
+    def __getitem__(self, idx: int) -> dict:
+        ep, start = self.clip_indices[idx]
+        b = self.base
+        # non-pixel columns: swm's own slice code, with pixels left out
+        keys = b._keys
+        try:
+            b._keys = [c for c in keys if c not in self.pixel_keys]
+            steps = b._load_slice(ep, start, start + b.span)
+        finally:
+            b._keys = keys
+        g = int(b.offsets[ep]) + start
+        rows = [g + k * self.frameskip for k in range(self.num_steps)]
+        for col in self.pixel_keys:
+            d = b.h5_file[col]
+            frames = np.stack([d[r] for r in rows])  # one read per kept frame
+            steps[col] = torch.from_numpy(frames).permute(0, 3, 1, 2)
+        # swm's order: transform per env step, THEN pack actions frameskip-at-a-time
+        if self.transform:
+            steps = self.transform(steps)
+        if "action" in steps:
+            steps["action"] = steps["action"].reshape(self.num_steps, -1)
+        return steps
+
+
+IMAGENET_MEAN = (0.485, 0.456, 0.406)
+IMAGENET_STD = (0.229, 0.224, 0.225)
+
+
+def prepare_pixels(x: torch.Tensor, img_size: int) -> torch.Tensor:
+    """LeWM's image preprocessing, on whatever device x is on.
+
+    Same ops as get_img_preprocessor: uint8 -> float in [0, 1] -> ImageNet
+    normalize -> bilinear antialiased resize of the short side to img_size.
+    x: uint8 (..., C, H, W). Float input is returned unchanged (already done)."""
+    if x.dtype != torch.uint8:
+        return x
+    from torchvision.transforms.v2 import functional as TF
+
+    lead, (c, h, w) = x.shape[:-3], x.shape[-3:]
+    x = x.reshape(-1, c, h, w).float().div_(255.0)
+    mean = torch.tensor(IMAGENET_MEAN, device=x.device).view(1, 3, 1, 1)
+    std = torch.tensor(IMAGENET_STD, device=x.device).view(1, 3, 1, 1)
+    x = (x - mean) / std
+    if min(h, w) != img_size:
+        x = TF.resize(x, img_size, interpolation=TF.InterpolationMode.BILINEAR, antialias=True)
+    return x.reshape(*lead, *x.shape[-3:])
 
 
 def episode_split(clip_episode: np.ndarray, train_frac: float, data_seed: int):
