@@ -8,6 +8,7 @@
 # Exits when every run is finished or crashed.
 #   scripts/aws/watch.sh cube-sigreg-none-s0 cube-sigreg-idm-s0 ...
 set -uo pipefail
+export AWS_PROFILE=${AWS_PROFILE:-jepa} AWS_REGION=${AWS_REGION:-us-west-2}
 REPO=$(git rev-parse --show-toplevel); T="$REPO/scripts/aws/train.sh"; INTERVAL=${INTERVAL:-600}
 while :; do
   open=0
@@ -19,7 +20,18 @@ while :; do
       finished) "$T" finish "$run" >/dev/null 2>&1 && echo "$(date -u +%H:%M) $run DONE" ;;
       crashed)  "$T" pull "$run" >/dev/null 2>&1; touch "$o/CRASHED"; echo "$(date -u +%H:%M) $run CRASHED (box left up)" ;;
       setup)    open=1 ;;
-      nobox)    if true; then echo "$(date -u +%H:%M) $run has no box: relaunching"; ( set -a; . "$REPO/outputs/$run/launch.env"; set +a; "$T" launch "$run" $ARGS >>"$REPO/outputs/$run/launch.log" 2>&1 ) & open=1; fi ;;
+      nobox)
+        # Stale local copy + a leftover disk = we were not watching when the box died. The disk may
+        # hold a finished run, so never retrain over it blindly.
+        keep=$(aws ec2 describe-volumes --filters "Name=tag:Run,Values=$run" Name=status,Values=available --query 'Volumes[0].VolumeId' --output text)
+        r="$o/checkpoints/resume.pt"
+        if [ -n "$keep" ] && [ "$keep" != None ] && { [ ! -f "$r" ] || [ -n "$(find "$r" -mmin +45)" ]; }; then
+          touch "$o/CRASHED"; echo "$(date -u +%H:%M) $run NEEDS RECOVERY from $keep"
+        else
+          echo "$(date -u +%H:%M) $run has no box: relaunching"; open=1
+          # subshell exits before the next pass could start a second launch of the same run
+          ( set -a; . "$o/launch.env"; set +a; "$T" launch "$run" $ARGS ) >>"$o/launch.log" 2>&1
+        fi ;;
     esac
   done
   [ $open = 0 ] && break
