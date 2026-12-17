@@ -19,7 +19,8 @@
 #   (MAX_HOURS) that terminates the box even if nobody calls `finish`.
 #
 # Env: AWS_PROFILE=jepa (default), SNAPSHOT (required for launch), INSTANCE (g5.xlarge),
-#      MAX_HOURS (24), CONFIG (configs/cube.yaml), MARKET (spot|ondemand, default spot).
+#      MAX_HOURS (24), CONFIG (configs/cube.yaml), MARKET (spot|ondemand, default spot),
+#      SETUP_ONLY=1 (box, data and code only, no training: used by scripts/aws/eval.sh).
 set -euo pipefail
 
 export AWS_PROFILE=${AWS_PROFILE:-jepa} AWS_REGION=${AWS_REGION:-us-west-2}
@@ -124,6 +125,7 @@ launch)
   "${SSH[@]}" ubuntu@"$ip" "set -e; cd /scratch/repo && tar xzf ../code.tgz && tar xzf ../lewm.tgz
     curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null 2>&1; export PATH=\$HOME/.local/bin:\$PATH
     UV_CACHE_DIR=/scratch/uvcache uv sync -q
+    [ \"${SETUP_ONLY:-0}\" = 1 ] && { echo setup-only; exit 0; }
     # LD_LIBRARY_PATH unset: the AMI's own CUDA libs otherwise shadow torch's bundled cuDNN (load failure).
     # not via uv run: on a spot reclaim the shutdown sends SIGTERM to every process, the trainer
     # finishes its step, writes resume.pt and exits 143 (= resume me). Exit code lands in train.exit.
@@ -131,6 +133,7 @@ launch)
     nohup bash -c 'cd /scratch/repo && unset LD_LIBRARY_PATH && .venv/bin/python -m jepa_research.train $CONFIG run_name=$run output_dir=/scratch/outputs data.dataset.name=/scratch/cube_single_expert.h5 $*; echo \$? > /scratch/train.exit' > /scratch/train.log 2>&1 &
     echo \$! > /scratch/train.pid
     echo started" </dev/null
+  [ "${SETUP_ONLY:-0}" = 1 ] && { echo "box ready (no training): $id ($ip)"; exit 0; }
   echo "launched $run on $id ($ip). status: scripts/aws/train.sh status $run"
   ;;
 status)

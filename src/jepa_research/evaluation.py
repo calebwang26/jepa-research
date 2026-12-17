@@ -1,0 +1,270 @@
+"""Scoring one trained world model, the same way for every run (scripts/eval_run.py).
+
+Three measurements, each a plain function so tests can check the maths on fake data:
+
+1. Note health and probes. Encode held-out frames, then ask how much of the true
+   state a simple reader can recover from the note (R^2 on held-out episodes).
+   Rotation is the variable LeWM drops on Cube (results/phase1/README.md), so the
+   rotation targets are the ones that matter; cube position is the control.
+2. Dream drift. Start from 3 real notes, then let the predictor imagine k steps
+   ahead on its own (feeding back its own guesses) with the real actions. Compare
+   with the encoder's notes of the real future frames. A world model that is only
+   good one step ahead but drifts fast is useless for planning.
+3. Planning (src/jepa_research/cube_planning.py). Real success in the simulator.
+
+Held-out data = the validation episodes the trainer used (same data_seed, so the
+same episodes for every run).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+import torch
+from omegaconf import DictConfig, OmegaConf
+
+from .data import episode_split, prepare_pixels
+from .lewm import build_model
+
+# ----------------------------------------------------------------------------- checkpoints
+
+
+def pick_checkpoint(run_dir: Path) -> Path:
+    """The latest finished epoch (weights_epoch_N.pt); resume.pt if no epoch is done yet."""
+    ck = Path(run_dir) / "checkpoints"
+    epochs = sorted(ck.glob("weights_epoch_*.pt"), key=lambda p: int(p.stem.split("_")[-1]))
+    if epochs:
+        return epochs[-1]
+    if (ck / "resume.pt").exists():
+        return ck / "resume.pt"
+    raise FileNotFoundError(f"no weights_epoch_*.pt or resume.pt in {ck}")
+
+
+def load_model(source: str | Path, device="cpu") -> tuple[torch.nn.Module, dict]:
+    """Load a world model in eval mode, from any of:
+    - our weights_epoch_N.pt (state_dict; config.json next to it: LeWM's own format)
+    - our resume.pt (training state; the model weights inside it)
+    - a Hugging Face repo id such as quentinll/lewm-cube (published models)
+    Returns (model, info) where info says what was loaded."""
+    p = Path(str(source)).expanduser()
+    if p.suffix == ".pt" and p.exists():
+        cfg = OmegaConf.create(json.loads((p.parent / "config.json").read_text()))
+        model = build_model(cfg)
+        state = torch.load(p, map_location="cpu", weights_only=False)
+        info = {"checkpoint": str(p)}
+        if "model" in state and "opt" in state:  # resume.pt
+            info.update(step=int(state["step"]), epoch=int(state["epoch"]),
+                        batch_in_epoch=int(state.get("batch_in_epoch", 0)), partial=True)
+            state = state["model"]
+        else:
+            m = re.search(r"weights_epoch_(\d+)", p.stem)
+            info.update(epoch=int(m.group(1)) if m else None, partial=False)
+        model.load_state_dict(state)
+    else:
+        from stable_worldmodel.wm.utils import load_pretrained
+
+        model = load_pretrained(str(source))
+        info = {"checkpoint": str(source), "partial": False}
+    model.interpolate_pos_encoding = True
+    return model.to(device).eval().requires_grad_(False), info
+
+
+def export_weights(model: torch.nn.Module, model_cfg: dict, folder: Path) -> Path:
+    """Write weights in LeWM's format (state_dict + config.json) so stable-worldmodel's
+    planner can load a model that only exists as resume.pt."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "config.json").write_text(json.dumps(model_cfg, indent=2))
+    torch.save(model.state_dict(), folder / "weights.pt")
+    return (folder / "weights.pt").resolve()  # absolute: stable-worldmodel resolves relative names under its cache
+
+
+# ----------------------------------------------------------------------------- held-out data
+
+
+def val_episodes(dataset, cfg: DictConfig) -> np.ndarray:
+    """Episode ids (rows of ep_len/ep_offset) of the trainer's validation split."""
+    clip_episode = np.asarray(dataset.clip_indices)[:, 0]
+    _, val_idx, _, _ = episode_split(clip_episode, cfg.data.train_split, cfg.data_seed)
+    return np.unique(clip_episode[val_idx])
+
+
+def drift_clip_indices(dataset, episodes: np.ndarray, n: int, seed: int) -> np.ndarray:
+    """A fixed random subset of the long clips that lie in the given episodes."""
+    ci = np.asarray(dataset.clip_indices)
+    pool = np.flatnonzero(np.isin(ci[:, 0], episodes))
+    rng = np.random.default_rng(seed)
+    return np.sort(rng.choice(pool, size=min(n, len(pool)), replace=False))
+
+
+# ----------------------------------------------------------------------------- dream drift
+
+
+@torch.no_grad()
+def open_loop(model, emb: torch.Tensor, act_emb: torch.Tensor, history: int, k_max: int) -> torch.Tensor:
+    """Imagine k_max steps from the first `history` real notes, feeding back guesses.
+
+    emb: (B, T, D) real notes, act_emb: (B, T, A) embedded real actions, T >= history + k_max.
+    Returns (B, k_max, D): the imagined notes for frames history .. history + k_max - 1.
+    Same indexing as LeWM's rollout and training: the prediction for frame j uses the
+    notes and actions of frames j-history .. j-1."""
+    notes = emb[:, :history]
+    out = []
+    for k in range(k_max):
+        j = history + k
+        pred = model.predict(notes[:, -history:], act_emb[:, j - history : j])[:, -1:]
+        notes = torch.cat([notes, pred], dim=1)
+        out.append(pred)
+    return torch.cat(out, dim=1)
+
+
+class DriftAccumulator:
+    """Running sums for normalized drift: mean squared error at each horizon,
+    divided by the spread of the real notes (their mean squared distance from the
+    average note). 0 = perfect; 1 = no better than always guessing the average note.
+    Also scores 'copy the last real note' as a reference."""
+
+    def __init__(self, k_max: int):
+        self.k_max = k_max
+        self.err = np.zeros(k_max)
+        self.copy = np.zeros(k_max)
+        self.n = 0
+        self.s1, self.s2, self.m = None, 0.0, 0  # for the spread: sum z, sum |z|^2, count
+
+    def add(self, pred: torch.Tensor, real_future: torch.Tensor, last_real: torch.Tensor) -> None:
+        """pred, real_future: (B, k, D); last_real: (B, D)."""
+        pred, real_future, last_real = (x.double().cpu() for x in (pred, real_future, last_real))
+        self.err += (pred - real_future).pow(2).sum(-1).sum(0).numpy()
+        self.copy += (last_real[:, None] - real_future).pow(2).sum(-1).sum(0).numpy()
+        self.n += len(pred)
+        flat = real_future.reshape(-1, real_future.shape[-1])
+        self.s1 = flat.sum(0) if self.s1 is None else self.s1 + flat.sum(0)
+        self.s2 += float(flat.pow(2).sum())
+        self.m += len(flat)
+
+    def spread(self) -> float:
+        mean = self.s1 / self.m
+        return self.s2 / self.m - float(mean.pow(2).sum())
+
+    def result(self) -> dict:
+        s = self.spread()
+        return {"model": self.err / self.n / s, "copy_last": self.copy / self.n / s, "spread": s, "n_clips": self.n}
+
+
+@torch.no_grad()
+def measure_drift(model, loader, history: int, k_max: int, img_size: int, device) -> dict:
+    acc = DriftAccumulator(k_max)
+    for batch in loader:
+        px = batch["pixels"].to(device)
+        px = prepare_pixels(px, img_size) if px.dtype == torch.uint8 else px
+        act = torch.nan_to_num(batch["action"].to(device).float(), 0.0)  # NaN at episode ends, as in training
+        info = model.encode({"pixels": px, "action": act})
+        emb, act_emb = info["emb"], info["act_emb"]
+        pred = open_loop(model, emb, act_emb, history, k_max)
+        acc.add(pred, emb[:, history : history + k_max], emb[:, history - 1])
+    return acc.result()
+
+
+# ----------------------------------------------------------------------------- probes
+
+
+def fold(angle, period):
+    """Distance to the nearest multiple of `period`, in [0, period/2]."""
+    a = np.mod(angle, period)
+    return np.minimum(a, period - a)
+
+
+def probe_targets(obs: np.ndarray, cube_pos: np.ndarray, cube_yaw: np.ndarray) -> dict:
+    """The Phase 1 Cube targets (scripts/cube_rotation_check.py), with fair symmetries:
+    a two-finger gripper looks the same every 180 deg (x2), a cube every 90 deg (x4)."""
+    n = len(obs)
+    obs = obs.reshape(n, -1)
+    ey = np.arctan2(obs[:, 16], obs[:, 15])  # gripper yaw
+    by = cube_yaw.reshape(-1)
+    pos = cube_pos.reshape(n, -1)
+    return {
+        "cube_pos_x": pos[:, 0], "cube_pos_y": pos[:, 1], "cube_pos_z": pos[:, 2],
+        "gripper_open": obs[:, 17],
+        "gripper_yaw_cos2x": np.cos(2 * ey), "gripper_yaw_sin2x": np.sin(2 * ey),
+        "cube_yaw_cos4x": np.cos(4 * by), "cube_yaw_sin4x": np.sin(4 * by),
+        "rel_yaw_cos4x": np.cos(4 * (ey - by)), "rel_yaw_sin4x": np.sin(4 * (ey - by)),
+    }
+
+
+ROTATION_TARGETS = ("gripper_yaw_cos2x", "gripper_yaw_sin2x", "cube_yaw_cos4x", "cube_yaw_sin4x",
+                    "rel_yaw_cos4x", "rel_yaw_sin4x")
+
+
+def run_probes(z: np.ndarray, targets: dict, episodes: np.ndarray, readers=("linear", "knn", "trees")) -> dict:
+    """R^2 on held-out episodes (80/20 split by episode, random_state 0, as in Phase 1).
+    linear: ridge on standardized notes; knn: 10 neighbours on the top 32 principal
+    components; trees: boosted trees on the notes."""
+    from sklearn.decomposition import PCA
+    from sklearn.ensemble import HistGradientBoostingRegressor
+    from sklearn.linear_model import RidgeCV
+    from sklearn.metrics import r2_score
+    from sklearn.model_selection import GroupShuffleSplit
+    from sklearn.neighbors import KNeighborsRegressor
+    from sklearn.preprocessing import StandardScaler
+
+    tr, te = next(GroupShuffleSplit(1, test_size=0.2, random_state=0).split(z, groups=episodes))
+    X = StandardScaler().fit(z[tr]).transform(z)
+    P = PCA(min(32, X.shape[1], len(tr)), random_state=0).fit(X[tr]).transform(X) if "knn" in readers else None
+    out = {}
+    for name, y in targets.items():
+        if "linear" in readers:
+            out[f"probe/{name}/linear"] = r2_score(y[te], RidgeCV(alphas=np.logspace(-3, 3, 13)).fit(X[tr], y[tr]).predict(X[te]))
+        if "knn" in readers:
+            k = min(10, len(tr))
+            out[f"probe/{name}/knn"] = r2_score(y[te], KNeighborsRegressor(k, weights="distance").fit(P[tr], y[tr]).predict(P[te]))
+        if "trees" in readers:
+            m = HistGradientBoostingRegressor(max_iter=300, random_state=0).fit(X[tr], y[tr])
+            out[f"probe/{name}/trees"] = r2_score(y[te], m.predict(X[te]))
+    for reader in readers:
+        vals = [out[f"probe/{t}/{reader}"] for t in ROTATION_TARGETS if f"probe/{t}/{reader}" in out]
+        if vals:
+            out[f"probe/rotation_mean/{reader}"] = float(np.mean(vals))
+    return {k: float(v) for k, v in out.items()}
+
+
+@torch.no_grad()
+def encode_frames_h5(model, h5_path, episodes, stride: int, img_size: int, device, batch: int = 256,
+                     columns=("observation", "privileged_block_0_pos", "privileged_block_0_yaw")) -> dict:
+    """Notes for every `stride`-th frame of the given episodes, plus true state columns."""
+    import h5py
+    import hdf5plugin  # noqa: F401
+
+    zs, eps, cols = [], [], {c: [] for c in columns}
+    with h5py.File(Path(h5_path).expanduser(), "r") as f:
+        lens, offs = f["ep_len"][:], f["ep_offset"][:]
+        rows = np.concatenate([offs[e] + np.arange(0, lens[e], stride) for e in episodes])
+        eps = np.concatenate([np.full(len(np.arange(0, lens[e], stride)), e) for e in episodes])
+        for c in columns:
+            cols[c] = f[c][:][rows]  # small columns: read whole, then index
+        px = f["pixels"]
+        for i in range(0, len(rows), batch):
+            x = torch.from_numpy(px[rows[i : i + batch]]).to(device).permute(0, 3, 1, 2)
+            x = prepare_pixels(x, img_size)
+            out = model.encode({"pixels": x[:, None]})
+            zs.append(out["emb"][:, 0].float().cpu())
+    return {"z": torch.cat(zs).numpy(), "episode": eps, **cols}
+
+
+def note_health(z: np.ndarray) -> dict:
+    from .metrics import dead_slots, effective_rank
+
+    t = torch.from_numpy(np.asarray(z))
+    d = dead_slots(t)
+    return {"health/effective_rank": effective_rank(t), "health/dead_slots": int(d["n_dead"]),
+            "health/median_slot_std": float(d["median_std"])}
+
+
+# ----------------------------------------------------------------------------- run naming
+
+
+def arm_and_seed(run_name: str) -> tuple[str, int | None]:
+    """cube-sigreg-idm-rs-s2 -> ('cube-sigreg-idm-rs', 2)."""
+    m = re.match(r"^(.*)-s(\d+)$", run_name)
+    return (m.group(1), int(m.group(2))) if m else (run_name, None)
