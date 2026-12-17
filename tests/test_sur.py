@@ -259,3 +259,48 @@ def test_relative_lambda_signal_is_bounded_per_slot():
     t = SURTerm(D, [1], n_slots=D, batch_subset=None, m=0.05, floor="relative")
     t.train(); t(LinearDream(W), toy_fwd(B=256, D=D))
     assert -1.0 <= t._viol[0].item() <= 1.0
+
+
+# --- lambda_f: leaky hinge (2026-12-17), so strong slots can't hide weak ones -----------
+
+
+def few_dead(D=8):
+    # like Cube: a minority of weak slots among slots far above the floor
+    W = torch.eye(D) * 5.0
+    W[:2, :2] *= 1e-3                                       # 2 of 8 nearly dead
+    return LinearDream(W)
+
+
+def test_strong_slots_cannot_hide_weak_ones():
+    D, fwd = 8, toy_fwd(B=256, D=8)
+    r_strong = SURTerm(D, [1], n_slots=D, batch_subset=None, m=0.0)(few_dead(D), fwd)["r_mean"].item() * 2
+    lams = {}
+    for rule in ("signed", "leaky"):
+        t = SURTerm(D, [1], n_slots=D, batch_subset=None, m=r_strong / 3, floor_lambda=rule,
+                    lambda_lr=0.01, floor_lr=0.01, leak=1e-3)
+        t.train()
+        for s in range(200):
+            t(few_dead(D), fwd)
+            t.after_step(s)
+        lams[rule] = t.lambda_f.item()
+    assert lams["signed"] < 0.05  # 6 strong slots (-1 each) outvote 2 dead ones (+1 each): weight goes to 0
+    assert lams["leaky"] > 1.0    # the dead slots keep the weight up
+
+
+def test_leaky_lambda_is_bounded_and_settles():
+    t = SURTerm(6, [1], n_slots=6, batch_subset=None, m=0.1, floor_lr=0.01, leak=1e-2)
+    for v, expect in ((1.0, 1.0), (0.3, 0.3), (0.0, 0.0)):  # settles at floor_lr * v / leak
+        for s in range(3000):
+            t._viol = (torch.tensor(v), torch.tensor(0.0))
+            t.after_step(s)
+            assert t.lambda_f <= 1.0 + 1e-5                  # never above floor_lr / leak
+        assert abs(t.lambda_f.item() - expect) < 1e-3
+
+
+def test_signed_floor_rule_is_still_available():
+    cfg = load_config([str(__import__("pathlib").Path(__file__).parents[1] / "configs" / "smoke.yaml"),
+                       "sur.enabled=true", "sur.floor_lambda=signed"])
+    assert build_sur(cfg)[0].floor_lambda == "signed"
+    t = SURTerm(6, [1], n_slots=6, batch_subset=None, m=0.01, floor_lambda="signed", lambda_lr=0.1)
+    t.train(); t(LinearDream(torch.eye(6)), toy_fwd())
+    assert t._viol[0].item() < 0                            # signed: healthy slots give a negative signal
