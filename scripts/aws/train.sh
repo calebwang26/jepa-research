@@ -125,7 +125,7 @@ launch)
     curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null 2>&1; export PATH=\$HOME/.local/bin:\$PATH
     UV_CACHE_DIR=/scratch/uvcache uv sync -q
     # LD_LIBRARY_PATH unset: the AMI's own CUDA libs otherwise shadow torch's bundled cuDNN (load failure).
-    # not via `uv run`: on a spot reclaim the shutdown sends SIGTERM to every process, the trainer
+    # not via uv run: on a spot reclaim the shutdown sends SIGTERM to every process, the trainer
     # finishes its step, writes resume.pt and exits 143 (= resume me). Exit code lands in train.exit.
     rm -f /scratch/train.exit
     nohup bash -c 'cd /scratch/repo && unset LD_LIBRARY_PATH && .venv/bin/python -m jepa_research.train $CONFIG run_name=$run output_dir=/scratch/outputs data.dataset.name=/scratch/cube_single_expert.h5 $*; echo \$? > /scratch/train.exit' > /scratch/train.log 2>&1 &
