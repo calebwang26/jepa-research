@@ -19,8 +19,12 @@ How one step works:
      floor   mean_i max(0, m - max_k r_i(k))^2         dead weight
      growth  mean_i max(0, r_i(k_max)/(r_i(1)+eps) - g_max)^2   snowballing
      Persistence is allowed, only growth is penalized (brief 5.2).
-  5. Their weights lambda_f, lambda_c tune themselves (gradient ascent on the
-     average violation, in after_step), like SAC's temperature or GECO.
+  5. Their weights lambda_f, lambda_c tune themselves in after_step, like SAC's
+     temperature or GECO: lambda <- max(0, lambda + eta * mean(signed constraint)),
+     with signed constraint m - r_i (floor) and g_i - g_max (growth). Signed, not
+     hinged: while slots clear the floor with room to spare the value is negative
+     and lambda shrinks back toward 0. (A hinge is never negative, so lambda
+     could only ratchet up.)
 
 What never gets gradients (CLAUDE.md hard rule): m, g_max, sigma_i, the
 spread, and the lambdas. They are buffers or detached values. Only the model's
@@ -127,7 +131,7 @@ class SURTerm(LossTerm):
         self.register_buffer("g_max", torch.tensor(float(g_max) if g_max is not None else float("inf")))
         self.register_buffer("lambda_f", torch.tensor(float(lambda_init)))
         self.register_buffer("lambda_c", torch.tensor(float(lambda_init) if self.use_growth else 0.0))
-        self._viol = None  # (floor, growth) mean violations from the last forward
+        self._viol = None  # (floor, growth) SIGNED constraint values from the last forward
         self._calls = 0
         self.gen = torch.Generator().manual_seed(seed)  # own RNG: slot picks don't shift other randomness
 
@@ -195,7 +199,10 @@ class SURTerm(LossTerm):
             loss_grow = grow_v.pow(2).mean()
         else:
             grow_v = loss_grow = torch.zeros((), device=r.device)
-        self._viol = (floor_v.detach().mean(), grow_v.detach().mean())
+        # signed constraint values for the lambda update: positive = violated on
+        # average, negative = satisfied with room to spare (so lambda can come back down)
+        grow_s = (growth.detach() - self.g_max).mean() if self.use_growth else torch.zeros(())
+        self._viol = ((self.m - r_max.detach()).mean(), grow_s)
 
         logs = {
             "loss": self.lambda_f * loss_floor + self.lambda_c * loss_grow,
