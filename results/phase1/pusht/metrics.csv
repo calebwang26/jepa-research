@@ -1,0 +1,161 @@
+model,layer,metric,target,dim,value
+trained,z,effective_rank,,,116.4223719069451
+trained,z,dead_slots,,,0
+trained,z,median_slot_std,,,1.0037508663474324
+trained,cls,effective_rank,,,88.95299613018436
+trained,cls,dead_slots,,,0
+trained,cls,median_slot_std,,,0.8972677205977659
+trained,z,state_explains_z_r2,state,,0.5636466145515442
+trained,cls,state_explains_z_r2,state,,0.7070581912994385
+trained,z,probe_r2,state,0,0.957099901927557
+trained,z,probe_r2_shuffled,state,0,-0.009529497193317527
+trained,cls,probe_r2,state,0,0.9604602402672318
+trained,cls,probe_r2_shuffled,state,0,-0.006830024726344863
+trained,z,probe_r2,state,1,0.9432104828660484
+trained,z,probe_r2_shuffled,state,1,-0.011478222542956384
+trained,cls,probe_r2,state,1,0.9525651742383036
+trained,cls,probe_r2_shuffled,state,1,-0.00819974754103403
+trained,z,probe_r2,state,2,0.9804460882672186
+trained,z,probe_r2_shuffled,state,2,-0.008805690251884712
+trained,cls,probe_r2,state,2,0.9868372967493484
+trained,cls,probe_r2_shuffled,state,2,-0.007319500668319989
+trained,z,probe_r2,state,3,0.9736743220609397
+trained,z,probe_r2_shuffled,state,3,-0.010230180200994976
+trained,cls,probe_r2,state,3,0.9868768208471795
+trained,cls,probe_r2_shuffled,state,3,-0.004161043773204476
+trained,z,probe_r2,state,4,0.8119210938126903
+trained,z,probe_r2_shuffled,state,4,-0.013439656185801896
+trained,cls,probe_r2,state,4,0.8639664384690089
+trained,cls,probe_r2_shuffled,state,4,-0.007008146166173734
+trained,z,probe_r2,state,5,0.16895494835440872
+trained,z,probe_r2_shuffled,state,5,-0.011487007696527884
+trained,cls,probe_r2,state,5,0.17275103075610954
+trained,cls,probe_r2_shuffled,state,5,-0.007631435247733354
+trained,z,probe_r2,state,6,0.21499852905421113
+trained,z,probe_r2_shuffled,state,6,-0.009390288798935886
+trained,cls,probe_r2,state,6,0.2188364441230516
+trained,cls,probe_r2_shuffled,state,6,-0.009661209316587094
+trained,z_pair,probe_r2,state_velocity,0,0.8738047442412264
+trained,z_pair,probe_r2_shuffled,state_velocity,0,-0.0182192476586982
+trained,z_pair,probe_r2,state_velocity,1,0.8486199739221598
+trained,z_pair,probe_r2_shuffled,state_velocity,1,-0.015128866299551902
+trained,z_pair,probe_r2,state_velocity,2,0.8470112932335463
+trained,z_pair,probe_r2_shuffled,state_velocity,2,-0.013066098608667698
+trained,z_pair,probe_r2,state_velocity,3,0.8682704133369922
+trained,z_pair,probe_r2_shuffled,state_velocity,3,-0.0083083668284607
+trained,z_pair,probe_r2,state_velocity,4,0.29688652395891957
+trained,z_pair,probe_r2_shuffled,state_velocity,4,-0.01936311479110464
+trained,z_pair,probe_r2,state_velocity,5,0.18728809142030067
+trained,z_pair,probe_r2_shuffled,state_velocity,5,-0.021761164350103224
+trained,z_pair,probe_r2,state_velocity,6,0.17052972375621367
+trained,z_pair,probe_r2_shuffled,state_velocity,6,-0.014294968155754706
+trained,z_pair,probe_r2,state_from2notes,0,0.9649591696058075
+trained,z_pair,probe_r2_shuffled,state_from2notes,0,-0.022417270881107898
+trained,z_pair,probe_r2,state_from2notes,1,0.9520048567648034
+trained,z_pair,probe_r2_shuffled,state_from2notes,1,-0.015420059479174686
+trained,z_pair,probe_r2,state_from2notes,2,0.9809151288955482
+trained,z_pair,probe_r2_shuffled,state_from2notes,2,-0.024701731080342793
+trained,z_pair,probe_r2,state_from2notes,3,0.9769104102783545
+trained,z_pair,probe_r2_shuffled,state_from2notes,3,-0.008552192167255335
+trained,z_pair,probe_r2,state_from2notes,4,0.8112322010103119
+trained,z_pair,probe_r2_shuffled,state_from2notes,4,-0.01631902945116437
+trained,z_pair,probe_r2,state_from2notes,5,0.624966216125616
+trained,z_pair,probe_r2_shuffled,state_from2notes,5,-0.019558410152492156
+trained,z_pair,probe_r2,state_from2notes,6,0.5812144724928658
+trained,z_pair,probe_r2_shuffled,state_from2notes,6,-0.016439967993743254
+trained,z,probe_r2,state4_sin,0,0.8962156609929544
+trained,z,probe_r2_shuffled,state4_sin,0,-0.01410505669519102
+trained,cls,probe_r2,state4_sin,0,0.9580066406681229
+trained,cls,probe_r2_shuffled,state4_sin,0,-0.011121906617417743
+trained,z_pair,probe_r2,state4_sin_velocity,0,0.666924472459691
+trained,z_pair,probe_r2_shuffled,state4_sin_velocity,0,-0.022503090852446173
+trained,z_pair,probe_r2,state4_sin_from2notes,0,0.9044252470144579
+trained,z_pair,probe_r2_shuffled,state4_sin_from2notes,0,-0.01903640254896466
+trained,z,probe_r2,state4_cos,0,0.9193939688715687
+trained,z,probe_r2_shuffled,state4_cos,0,-0.004530692797398039
+trained,cls,probe_r2,state4_cos,0,0.9503153461511487
+trained,cls,probe_r2_shuffled,state4_cos,0,-0.0030668139828424756
+trained,z_pair,probe_r2,state4_cos_velocity,0,0.6934542088021468
+trained,z_pair,probe_r2_shuffled,state4_cos_velocity,0,-0.017008709045423176
+trained,z_pair,probe_r2,state4_cos_from2notes,0,0.9224412405884378
+trained,z_pair,probe_r2_shuffled,state4_cos_from2notes,0,-0.01579750488488063
+random init,z,effective_rank,,,70.84812380470818
+random init,z,dead_slots,,,0
+random init,z,median_slot_std,,,0.001326360777709955
+random init,cls,effective_rank,,,85.04523360063983
+random init,cls,dead_slots,,,0
+random init,cls,median_slot_std,,,0.006280889993619132
+random init,z,state_explains_z_r2,state,,0.20157091319561005
+random init,cls,state_explains_z_r2,state,,0.1752595603466034
+random init,z,probe_r2,state,0,0.22848849907611135
+random init,z,probe_r2_shuffled,state,0,-0.004290514907920873
+random init,cls,probe_r2,state,0,0.227421045744997
+random init,cls,probe_r2_shuffled,state,0,-0.004470663847978784
+random init,z,probe_r2,state,1,0.20677649598991932
+random init,z,probe_r2_shuffled,state,1,-0.008619011865415915
+random init,cls,probe_r2,state,1,0.21286004592447305
+random init,cls,probe_r2_shuffled,state,1,-0.009065554535639953
+random init,z,probe_r2,state,2,0.14295175909843227
+random init,z,probe_r2_shuffled,state,2,-0.007371733878212883
+random init,cls,probe_r2,state,2,0.17867189131293937
+random init,cls,probe_r2_shuffled,state,2,-0.008008884894957768
+random init,z,probe_r2,state,3,0.21703586319834223
+random init,z,probe_r2_shuffled,state,3,-0.006153979934564013
+random init,cls,probe_r2,state,3,0.20512684505053347
+random init,cls,probe_r2_shuffled,state,3,-0.00888202959358586
+random init,z,probe_r2,state,4,0.1717471161911056
+random init,z,probe_r2_shuffled,state,4,-0.005559384762763964
+random init,cls,probe_r2,state,4,0.19361830799541224
+random init,cls,probe_r2_shuffled,state,4,-0.007033914721475298
+random init,z,probe_r2,state,5,0.009087259217352761
+random init,z,probe_r2_shuffled,state,5,-0.0019051562760052931
+random init,cls,probe_r2,state,5,0.009044317189524809
+random init,cls,probe_r2_shuffled,state,5,-0.0013028137932877826
+random init,z,probe_r2,state,6,0.011553268625694724
+random init,z,probe_r2_shuffled,state,6,-0.0024319769943264014
+random init,cls,probe_r2,state,6,0.013807580277100606
+random init,cls,probe_r2_shuffled,state,6,-0.0027837168015396596
+random init,z_pair,probe_r2,state_velocity,0,0.017713325294591464
+random init,z_pair,probe_r2_shuffled,state_velocity,0,-0.009888924600292892
+random init,z_pair,probe_r2,state_velocity,1,0.015273128537538594
+random init,z_pair,probe_r2_shuffled,state_velocity,1,-0.010533643758652067
+random init,z_pair,probe_r2,state_velocity,2,0.09733189501703055
+random init,z_pair,probe_r2_shuffled,state_velocity,2,-0.01335021852972007
+random init,z_pair,probe_r2,state_velocity,3,0.09840273430313151
+random init,z_pair,probe_r2_shuffled,state_velocity,3,-0.020800999035805567
+random init,z_pair,probe_r2,state_velocity,4,0.006318757086595461
+random init,z_pair,probe_r2_shuffled,state_velocity,4,-0.024076945940804118
+random init,z_pair,probe_r2,state_velocity,5,-0.0006766933413184795
+random init,z_pair,probe_r2_shuffled,state_velocity,5,-0.013383751096704755
+random init,z_pair,probe_r2,state_velocity,6,-0.006241225190154909
+random init,z_pair,probe_r2_shuffled,state_velocity,6,-0.007686447715956168
+random init,z_pair,probe_r2,state_from2notes,0,0.2592003271745339
+random init,z_pair,probe_r2_shuffled,state_from2notes,0,-0.008038226954325545
+random init,z_pair,probe_r2,state_from2notes,1,0.22646946800752332
+random init,z_pair,probe_r2_shuffled,state_from2notes,1,-0.012617848686294897
+random init,z_pair,probe_r2,state_from2notes,2,0.14305954445809277
+random init,z_pair,probe_r2_shuffled,state_from2notes,2,-0.0064973606385665406
+random init,z_pair,probe_r2,state_from2notes,3,0.22395966798726807
+random init,z_pair,probe_r2_shuffled,state_from2notes,3,-0.0090740896896635
+random init,z_pair,probe_r2,state_from2notes,4,0.16121372802186007
+random init,z_pair,probe_r2_shuffled,state_from2notes,4,-0.018782609584478527
+random init,z_pair,probe_r2,state_from2notes,5,0.015401848034664045
+random init,z_pair,probe_r2_shuffled,state_from2notes,5,-0.013529149847264277
+random init,z_pair,probe_r2,state_from2notes,6,-0.0006574655523434725
+random init,z_pair,probe_r2_shuffled,state_from2notes,6,-0.005257672245801093
+random init,z,probe_r2,state4_sin,0,0.10680863204734115
+random init,z,probe_r2_shuffled,state4_sin,0,-0.0077665865251561605
+random init,cls,probe_r2,state4_sin,0,0.11210940721561269
+random init,cls,probe_r2_shuffled,state4_sin,0,-0.008170986860107865
+random init,z_pair,probe_r2,state4_sin_velocity,0,0.03718405966346594
+random init,z_pair,probe_r2_shuffled,state4_sin_velocity,0,-0.01622156325625368
+random init,z_pair,probe_r2,state4_sin_from2notes,0,0.09101676180396079
+random init,z_pair,probe_r2_shuffled,state4_sin_from2notes,0,-0.018357473398226132
+random init,z,probe_r2,state4_cos,0,0.062163471097293366
+random init,z,probe_r2_shuffled,state4_cos,0,-0.0033901819018951063
+random init,cls,probe_r2,state4_cos,0,0.0722669767921641
+random init,cls,probe_r2_shuffled,state4_cos,0,-0.004553011701939447
+random init,z_pair,probe_r2,state4_cos_velocity,0,0.01828777619109867
+random init,z_pair,probe_r2_shuffled,state4_cos_velocity,0,-0.014640700474775281
+random init,z_pair,probe_r2,state4_cos_from2notes,0,0.06774265297881499
+random init,z_pair,probe_r2_shuffled,state4_cos_from2notes,0,-0.013730423716243889

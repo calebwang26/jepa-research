@@ -155,24 +155,33 @@ def plot_spectrum_and_std(latents: dict, out: Path) -> None:
 
 
 def plot_probes(rows: list, out: Path) -> None:
+    """Horizontal bars (target names stay readable), trained vs untrained."""
     probes = [r for r in rows if r[2] == "probe_r2" and r[1] in ("z", "z_pair")]
-    targets = sorted({(r[3], r[4]) for r in probes})
+    targets = sorted({(r[3], int(r[4])) for r in probes}, reverse=True)
     if not targets:
         return
-    names = [f"{k}[{j}]" for k, j in targets]
-    x = np.arange(len(targets))
-    w = 0.38
-    fig, ax = plt.subplots(figsize=(max(6, 0.9 * len(targets) + 2), 4))
-    for off, (label, color) in zip((-w / 2, w / 2), (("trained", C_TRAINED), ("random init", C_RANDOM))):
-        vals = [next((r[5] for r in probes if r[0] == label and (r[3], r[4]) == t), np.nan) for t in targets]
-        ax.bar(x + off, np.clip(vals, 0, None), width=w - 0.04, color=color, label=label)
-    ax.set_xticks(x, names, rotation=30, ha="right")
-    ax.set_ylim(0, 1.05)
-    _style(ax, "Linear probe R² on held-out episodes (1 = fully readable, 0 = not at all)", "", "R² (negative shown as 0)")
-    ax.legend(frameon=False)
+    y = np.arange(len(targets))
+    h = 0.38
+    fig, ax = plt.subplots(figsize=(8, 0.32 * len(targets) + 1.5))
+    for off, (label, color) in zip((h / 2, -h / 2), (("trained", C_TRAINED), ("random init", C_RANDOM))):
+        vals = [next((float(r[5]) for r in probes if r[0] == label and (r[3], int(r[4])) == t), np.nan) for t in targets]
+        ax.barh(y + off, np.clip(vals, 0, None), height=h - 0.04, color=color, label=label)
+    ax.set_yticks(y, [f"{k}[{j}]" for k, j in targets])
+    ax.set_xlim(0, 1.0)
+    _style(ax, "Linear probe R² on held-out episodes", "R² (1 = fully readable, 0 = not at all; negative shown as 0)", "")
+    ax.grid(axis="x", color="#e6e6e6", linewidth=0.8)
+    ax.grid(axis="y", visible=False)
+    ax.legend(frameon=False, loc="lower right")
     fig.tight_layout()
     fig.savefig(out / "probes.png", dpi=150)
     plt.close(fig)
+
+
+def replot(out: Path) -> None:
+    """Redraw probes.png from an existing metrics.csv."""
+    with open(out / "metrics.csv") as f:
+        rows = [tuple(r) for r in list(csv.reader(f))[1:]]
+    plot_probes(rows, out)
 
 
 def write_summary(rows: list, out: Path, meta: dict) -> None:

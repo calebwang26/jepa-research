@@ -13,3 +13,27 @@ The scene contains only the agent (a red dot), the walls and the door. **The tar
 - **Layer under the note (CLS token):** rank 65 vs 115 for z, but the same probe scores and 99.2% explained by position. The projector spreads the same information over more directions. That's not hidden collapse.
 
 **Verdict for Two-Room: NO-GO.** This world has one moving thing, so there's nothing small to lose and no long-range dependency. That fits Strohm et al. (2610.03137): LeWM's trouble shows up with several small objects and a mostly still frame. Two-Room stays useful as an easy control environment.
+
+## PushT (`quentinll/lewm-pusht`): mostly healthy, weaker on fast-changing details
+
+Column meanings are inferred, not documented. `state` = [agent x, agent y, block x, block y, block angle, agent vx, agent vy]. `proprio` = state[0,1,5,6] (their probe scores are identical). Run on AWS (g5.xlarge, ~15 min of compute in total).
+
+| What | From one note | From two notes in a row |
+|---|---|---|
+| Agent position | R² 0.96 / 0.94 | 0.97 / 0.95 |
+| Block position | 0.98 / 0.97 | 0.98 / 0.98 |
+| Block angle (sin / cos) | 0.90 / 0.92 | 0.90 / 0.92 |
+| Agent velocity | 0.17 / 0.22 (one image can't show speed) | **0.63 / 0.58** |
+| Block rotation over one step (Δsin / Δcos) | | **0.67 / 0.69** |
+| Agent movement over one step (Δx / Δy) | | 0.87 / 0.85 |
+
+- **No collapse:** effective rank 116/192, zero dead slots. An untrained network scores ≤ 0.26 on everything, so what's there is learned.
+- **Where it's weaker:** quantities that change fast or are subtle, namely the agent's velocity (~0.6) and the block's rotation (~0.68). Positions are near-perfect.
+- **Hint of loss between layers (P4-style):** the block angle is more readable from the layer *under* the note (CLS: 0.958 / 0.950) than from the note the planner uses (z: 0.896 / 0.919). The projector throws away a little angle information.
+- **How much of the note is about the physical state:** 56% (CLS layer: 71%), from a nearest-neighbour fit on the standardized 7-number state. **Treat this as a lower bound, not a finding.** Nearest-neighbour fits get worse in 7 dimensions with ~10k frames; Two-Room scored 98.6% with only 2 dimensions. It needs a stronger estimator before we conclude anything.
+
+**Verdict for PushT: borderline, not a clear GO.** By the brief's rule (probes fail meaningfully, or rank clearly below the latent size), the standard PushT model passes. The weak spots (velocities, rotation, angle lost by the projector) are real but modest. Consistent with the paper: this model already succeeds 98% of the time on PushT.
+
+## Phase 1 (pretrained) conclusion
+
+The published models on their own benchmarks show **no large headroom**. That's what we expected from Strohm et al.: LeWM's failure shows up when **little of the frame moves and objects are small** (SLIM-style). Long-horizon memory can't be tested on these models at all (3-note window). So the GO/NO-GO decision now depends on two environments we have to build and train on: **SLIM-style** and the **cue task**.
