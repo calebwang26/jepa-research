@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+
+# Secrets (never commit)
+.env
+*.pem
+.netrc
+
+# Training outputs: raw logs, checkpoints, datasets (kept on S3 / locally, not in git)
+results/raw/
+outputs/
+wandb/
+checkpoints/
+*.ckpt
+*.h5
+*.tar.zst
+
+# OS
+.DS_Store
