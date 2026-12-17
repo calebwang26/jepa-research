@@ -33,3 +33,12 @@ The key: measure "surprise" from **reality**, not from the model's own error. Ex
 - **State columns** are used for the weights only, never as input or target. This is the clean, upper-bound version. A deployable version would need a non-privileged change signal, e.g. pixel change away from the arm.
 - **Run it:** `configs/cube.yaml surprise.enabled=true` (run name gets `-rs`).
 - **Watch the startup line** `[surprise] … % with any change`. If the cube moves in most clips (expert data picks it up a lot), the reweighting has little to work with.
+
+## Pre-check on the real Cube file (2026-12-17)
+Run by the master chat on a training box with `cube_change_check.py`, which reads only the cube's pose columns.
+- **Volume:** 1,820,000 clips.
+- **Path length per clip:** q50 7.4 cm, q90 35 cm. The cube moves > 1 cm in **61.6%** of clips. Expert data handles the cube most of the time.
+- **Rotation per clip:** q50 4.6°, q90 17.2°, q99 67°. It turns > 20° in only **8.2%** of clips.
+- **Position + rotation weights:** about 26% of clips stay at weight 1, but the moving clips are barely told apart (the top 10% hold only 20% of the weight). The expected effect is small.
+
+**Decision:** for Cube, weight by **rotation only** (`surprise.columns: [privileged_block_0_quat]`). Rotation is the rare event, and it's exactly what LeWM drops: Phase 1 found rotation-needing goals fail most often. The position + rotation version remains available as a config option.

@@ -151,3 +151,8 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - Proposed arm: `sigreg + rs` (and `sigreg + idm + rs`), on the same protocol as the baselines.
 
 - **2026-12-17** SUR's floor `m` corrected before any SUR training (found by the evo worker, checked by the master). The first version compared ONE slot's effect with the model's WHOLE prediction error (about 0.25 of the spread on a trained LeWM). But the slots share one budget: for independent slots the squared effects add up to about 1, so a typical slot's effect is 1/√192 ≈ 0.072. No model could ever put all 192 slots above 0.25; the penalty weight would have climbed forever and pushed the dream toward jitter. New floor: `m = m_scale × (error / spread) / √D`, i.e. a slot matters if its effect is at least its *equal share* of the noise. `m_scale = 1` (ours) is always reachable. Toy check: 192 slots, three weight scales, mean effect 0.072 and squared effects summing to 1.00 every time.
+- **2026-12-17** I02 pre-check on the full Cube file:
+  - The cube's position changes > 1 cm in 61.6% of clips, so path-length weights barely separate clips.
+  - It turns > 20° in only 8.2% of clips, and rotation is what LeWM drops.
+  - So the Cube setting weights by **rotation only**. The switch stays off by default.
+

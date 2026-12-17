@@ -27,7 +27,11 @@ loader:
   num_workers: 4         # g5.xlarge has 4 vCPUs (LeWM's default is 6)
 
 surprise:
-  columns: [privileged_block_0_pos, privileged_block_0_quat]  # the cube's real pose (weights only)
+  # Rotation only (weights only, never input/target). Pre-check on the full file: the cube's
+  # position changes in ~62% of clips (expert data), so path-length weights barely separate
+  # clips; turns > 20 deg happen in 8% of clips, and rotation is what LeWM drops (Phase 1).
+  # Position + rotation variant: [privileged_block_0_pos, privileged_block_0_quat].
+  columns: [privileged_block_0_quat]
 
 sur:
   g_max: 1.19            # 95th pct of REAL growth r(2)/r(1), measured in MuJoCo: results/phase3/gmax
