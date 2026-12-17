@@ -1,0 +1,78 @@
+# Defaults for every run. LeWM's own values (third_party/le-wm/config/train/lewm.yaml)
+# unless a comment says otherwise. Other config files and key=value arguments override this.
+
+env_name: ???            # set by the environment config (e.g. cube), used in the run name
+run_name: null           # default: <env_name>-<anti_collapse>-<aux_loss>-s<seed>
+output_dir: outputs      # gitignored; runs go to outputs/<run_name>/
+resume: true             # continue from outputs/<run_name>/checkpoints/resume.pt if it exists
+
+# --- the two switches ---------------------------------------------------------
+anti_collapse: sigreg    # none | ema_target | vicreg | sigreg
+aux_loss: none           # none | idm
+
+# --- seeds (ours: LeWM uses one seed, 3072, for everything) --------------------
+seed: 0                  # model init + batch order; vary per run (0, 1, 2, ...)
+data_seed: 0             # which episodes are train vs val; SAME for every run
+deterministic: false     # true = bit-identical GPU reruns, slower
+
+# --- model: LeWM's architecture file, with these values filled in ---------------
+img_size: 224
+embed_dim: 192
+history_size: 3          # notes the predictor sees
+num_preds: 1             # clip = history_size + num_preds frames
+model: {}                # optional overrides on top of le-wm/config/train/model/lewm.yaml
+
+# --- data ----------------------------------------------------------------------
+data:
+  dataset: {}            # passed to stable_worldmodel.data.load_dataset (set by env config)
+  train_split: 0.9       # fraction of EPISODES used for training (ours: LeWM splits clips)
+  val_clips: 8192        # fixed random subset of val clips scored each epoch (ours)
+
+loader:
+  batch_size: 128
+  num_workers: 6
+  persistent_workers: true
+  prefetch_factor: 3
+  pin_memory: true
+
+# --- optimization (LeWM + stable_pretraining defaults; see tests/test_parity.py) -
+optimizer:
+  lr: 5.0e-5
+  weight_decay: 1.0e-3   # AdamW, applied to all parameters (stable_pretraining default)
+schedule:
+  warmup_frac: 0.01      # linear warmup over 1% of steps, then cosine to 0, stepped per batch
+
+trainer:
+  epochs: 100            # LeWM's code default; to be fixed after timing one Cube epoch
+  max_steps: null        # optional hard cap (tests, timing runs)
+  precision: bf16        # bf16 autocast for the forward pass, fp32 weights; or fp32
+  grad_clip: 1.0         # clip the total gradient norm
+  device: auto           # cuda > mps > cpu
+  log_every: 50          # steps between train.csv rows
+
+checkpoint:
+  every_epochs: 1
+  keep_last: 3           # older weights_epoch_N.pt files are deleted; resume.pt always kept
+
+# --- settings of each switch -----------------------------------------------------
+sigreg:                  # LeWM
+  weight: 0.09
+  knots: 17
+  num_proj: 1024
+vicreg:                  # VICReg's (25, 25, 1) ratios, rescaled so prediction loss has weight 1 (ours)
+  var_weight: 1.0
+  cov_weight: 0.04
+  std_target: 1.0
+ema:                     # BYOL / I-JEPA style momentum schedule
+  momentum_start: 0.996
+  momentum_end: 1.0
+idm:                     # Strohm et al. 2610.03137: head width 256, alpha_inv = alpha_pid = 1
+  hidden: 256
+  alpha_inv: 1.0
+  alpha_pid: 1.0
+
+wandb:
+  enabled: false
+  project: jepa-research
+  entity: null           # null = use the WANDB_ENTITY env var. API key: WANDB_API_KEY or ~/.netrc, never here
+  mode: online
