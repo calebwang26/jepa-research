@@ -34,7 +34,7 @@ score() {  # $1 = run name
     scp -q "${K[@]}" "$d/checkpoints/config.json" "$w" "$H:/scratch/outputs/$run/checkpoints/" || return 1
   local video=""
   [[ $run == *-s0 ]] && video="&& .venv/bin/python scripts/eval_videos.py --run /scratch/outputs/$run"
-  r "cd /scratch/repo && rm -f /scratch/jobs/$run.exit && (nohup bash -c 'unset LD_LIBRARY_PATH; .venv/bin/python scripts/eval_run.py --run /scratch/outputs/$run $video; echo \$? > /scratch/jobs/$run.exit' > /scratch/jobs/$run.log 2>&1 &)" || return 1
+  r "cd /scratch/repo && rm -f /scratch/jobs/$run.exit && (nohup bash -c 'unset LD_LIBRARY_PATH; .venv/bin/python scripts/eval_run.py --run /scratch/outputs/$run --skip-planning && .venv/bin/python scripts/eval_run.py --run /scratch/outputs/$run --skip-probes --skip-drift $video; echo \$? > /scratch/jobs/$run.exit' > /scratch/jobs/$run.log 2>&1 &)" || return 1
   log "$run: evaluating"
   until r "test -f /scratch/jobs/$run.exit"; do sleep 60; done
   local code; code=$(r "cat /scratch/jobs/$run.exit")

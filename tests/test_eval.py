@@ -221,6 +221,11 @@ def test_eval_run_end_to_end(smoke_cfg, tmp_path):
                           "--drift-clips", "16", "--drift-k", "3", "--drift-batch", "8", "--device", "cpu"],
                          capture_output=True, text=True, cwd=REPO_ROOT)
     assert res.returncode == 0, res.stderr[-3000:]
+    # a second call that adds nothing must keep the first call's results (parts run as separate processes)
+    res2 = subprocess.run([sys.executable, str(REPO_ROOT / "scripts/eval_run.py"), "--run", str(run), "--out", str(out),
+                           "--skip-planning", "--skip-probes", "--skip-drift", "--device", "cpu"],
+                          capture_output=True, text=True, cwd=REPO_ROOT)
+    assert res2.returncode == 0, res2.stderr[-3000:]
     r = json.loads((out / "cube-sigreg-none-s3" / "metrics.json").read_text())
     assert (r["arm"], r["seed"], r["epoch"], r["partial"]) == ("cube-sigreg-none", 3, 1, False)
     m = r["metrics"]

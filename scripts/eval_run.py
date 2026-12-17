@@ -90,6 +90,11 @@ def main():
     # a published model is its own arm (the --config's default run_name says nothing about it)
     arm, seed = ev.arm_and_seed(cfg.get("run_name") or name) if args.run else (f"published {args.hf}", None)
     result = {"name": name, "arm": arm, "seed": seed, **info, "metrics": {}, "seconds": {}}
+    old = out / "metrics.json"
+    if old.exists():  # parts run in separate calls (planning needs its own process's memory): merge
+        prev = json.loads(old.read_text())
+        if prev.get("checkpoint") == info["checkpoint"]:
+            result = {**prev, **result, "metrics": prev.get("metrics", {}), "seconds": prev.get("seconds", {})}
     if info.get("partial"):
         print(f"[eval] NOTE: {source} is a mid-epoch checkpoint (epoch {info['epoch']}, step {info['step']})", flush=True)
     m = result["metrics"]
