@@ -89,10 +89,11 @@ sur:                     # brief Section 5; src/jepa_research/regularizers/sur.p
   m: noise               # floor: "noise" = m_scale * (own 1-step error / spread) / sqrt(embed_dim),
                          # one slot's equal share of the noise, running avg; or a fixed number
   m_scale: 1.0           # 1 = exactly the equal share (ours; always attainable)
+  floor: relative        # penalty on the shortfall as a fraction of m: max(0, 1 - r/m)^2. "absolute" = (m - r)^2 (first version, far too weak)
   m_ema: 0.99            # running-average factor for m in noise mode (ours)
   g_max: null            # growth ceiling; null = off until measured from the real simulator (5.5)
   lambda_init: 1.0       # starting weight of floor and growth (ours, GECO-style)
-  lambda_lr: 0.01        # eta in lambda <- max(0, lambda + eta * mean violation) (5.4)
+  lambda_lr: 0.001       # eta in lambda <- max(0, lambda + eta * signal). Signal is in [-1, 1] per slot (relative floor), so lambda moves at most 1 per 1000 steps
   eps: 1.0e-3            # in g = r(k_max) / (r(1) + eps)
   check_every: 500       # steps between nudged-dream vs JVP checks, logged as sur/jvp_gap; 0 = off
 evo:                     # grounded fitness + slot reset; src/jepa_research/regularizers/evo.py

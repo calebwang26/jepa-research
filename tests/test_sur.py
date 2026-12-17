@@ -236,3 +236,26 @@ def test_noise_floor_never_exceeds_the_equal_share_even_for_a_bad_model():
     t = SURTerm(D, [1], n_slots=D, batch_subset=None, m="noise")
     t(LinearDream(torch.eye(D)), toy_fwd(B=256, D=D))     # random targets: error > spread
     assert t.m <= D**-0.5 + 1e-6
+
+
+def test_relative_floor_strength_does_not_depend_on_the_size_of_m():
+    # same model, a slot at half its floor: the penalty must be 0.25 whether m is big or tiny
+    D = 8
+    fwd = toy_fwd(B=512, D=D)
+    model = LinearDream(torch.eye(D))
+    t0 = SURTerm(D, [1], n_slots=D, batch_subset=None, m=0.0)
+    r = t0(model, fwd)["r_mean"].item()
+    for floor, expect_same in (("relative", True), ("absolute", False)):
+        out = SURTerm(D, [1], n_slots=D, batch_subset=None, m=2 * r, floor=floor, lambda_init=1.0)(model, fwd)
+        if expect_same:
+            assert abs(out["floor"].item() - 0.25) < 0.05
+        else:
+            assert out["floor"].item() < 0.25 * (2 * r) ** 2 * 1.5   # shrinks with m^2
+
+
+def test_relative_lambda_signal_is_bounded_per_slot():
+    D = 8
+    W = torch.eye(D); W[0, 0] = 50.0                       # one huge slot
+    t = SURTerm(D, [1], n_slots=D, batch_subset=None, m=0.05, floor="relative")
+    t.train(); t(LinearDream(W), toy_fwd(B=256, D=D))
+    assert -1.0 <= t._viol[0].item() <= 1.0
