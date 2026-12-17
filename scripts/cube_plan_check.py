@@ -76,15 +76,21 @@ def main():
         if col != "action":
             process[f"goal_{col}"] = process[col]
 
+    model = None
     if args.policy != "random":
         model = swm.wm.utils.load_pretrained(args.policy).to("cuda").eval()
         model.requires_grad_(False)
         model.interpolate_pos_encoding = True
+
+    def make_policy():
+        # A fresh planner per batch: the policy keeps internal state (planned-action
+        # queue, frame history), and reusing it across batches lowered success
+        # (68% -> 54% on the same 50 episodes).
+        if model is None:
+            return swm.policy.RandomPolicy()
         solver = hydra.utils.instantiate(cfg.solver, model=model)
-        policy = swm.policy.WorldModelPolicy(solver=solver, config=swm.PlanConfig(**cfg.plan_config),
-                                             process=process, transform=transform)
-    else:
-        policy = swm.policy.RandomPolicy()
+        return swm.policy.WorldModelPolicy(solver=solver, config=swm.PlanConfig(**cfg.plan_config),
+                                           process=process, transform=transform)
 
     # Same start-state sampling as eval.py.
     ep_col = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
@@ -99,15 +105,15 @@ def main():
     goal = dataset.get_row_data(idx + cfg.eval.goal_offset_steps)
 
     # Run in batches: each episode is a separate simulator process, and 200 at once
-    # exhausted the 16 GB machine.
-    world = swm.World(**cfg.world, image_shape=(224, 224))
-    world.set_policy(policy)
+    # exhausted the 16 GB machine. Each batch gets a fresh World and policy.
     out = Path(args.out)
     (out / "videos").mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     succ = []
     for b in range(0, len(idx), args.batch):
         sl = slice(b, b + args.batch)
+        world = swm.World(**cfg.world, image_shape=(224, 224))
+        world.set_policy(make_policy())
         metrics = world.evaluate(
             dataset=dataset, start_steps=start["step_idx"][sl].tolist(), goal_offset=cfg.eval.goal_offset_steps,
             eval_budget=cfg.eval.eval_budget, episodes_idx=start[ep_col][sl].tolist(),
@@ -115,6 +121,8 @@ def main():
             video=(out / "videos" / f"batch{b // args.batch}") if args.policy != "random" and b == 0 else None,
         )
         succ += list(np.asarray(metrics["episode_successes"]).astype(bool))
+        getattr(world, "close", lambda: None)()
+        del world
         print(f"  batch {b // args.batch}: running success {np.mean(succ):.3f} ({len(succ)} episodes, {time.time() - t0:.0f}s)", flush=True)
     secs = time.time() - t0
     succ = np.array(succ)
