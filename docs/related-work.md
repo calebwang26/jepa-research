@@ -55,3 +55,38 @@ All 13 links resolve. Checked against abstracts only.
 | 2608.20516 Graph-JEPA category-conditional collapse | Rabby et al. | ✅ |
 | 2105.04906 VICReg · 2302.12902 ReDo · 1812.05905 SAC · 1810.00597 GECO | as claimed | ✅ |
 | 2301.04104 DreamerV3 (free bits) | DreamerV3, Hafner et al. | ✅ Free bits is in the paper body, not the abstract (not re-checked here) |
+
+## E. Follow-up check, 2026-12-17: per-slot usefulness, grounding, and dormant-slot reset in JEPA
+
+**Question (Caleb):** has anyone done SUR, or a "grounded" version of it in JEPA world models? A grounded version judges each slot's usefulness against a real signal and resets slots that fail ("survival of the fittest").
+**Scope:** about an hour. Six JEPA-world-model papers read at the method level (loss equations), plus searches on dormant-unit reset and sensitivity floors. **Not exhaustive.**
+
+**Verdict: nothing found that measures usefulness per slot.** None of the papers below has any of these:
+- a per-slot (per-dimension) effect measurement;
+- a JVP/Jacobian floor on the effect of latent slots;
+- a ceiling on effect growth along the rollout;
+- thresholds measured from the model's error or the simulator;
+- self-tuning (Lagrange) weights;
+- dormant-slot reset in a world-model encoder.
+
+Every one uses fixed, hand-swept weights. **But grounding LeWM in an external signal is now a crowded area.** At least six 2026 papers add one to LeWM, all on OGBench Cube:
+
+| Paper | External signal | Cube success (theirs vs their LeWM) |
+|---|---|---|
+| PSG-JEPA, Yan et al. ([2608.06799](https://arxiv.org/abs/2608.06799)) | true robot state + joint-angle changes, multi-horizon | 95.0 vs 80.7 at 5 epochs (different planner, GC-IDM). Their IDM baseline: 82.8 |
+| PhyLatent, Zeng et al. ([2608.05720](https://arxiv.org/abs/2608.05720)) | privileged state, counterfactual actions (a hinge on predicted separation, **not** per slot), denoising | 81.7 vs 69.7 (SMWM: 83.7) |
+| CF-JEPA, Byrd, Wright, Ha ([2610.00727](https://arxiv.org/abs/2610.00727)) | IDM on a fixed 128-dim "controllable" part, adversarial IDM on the other 64 | 0.81 vs 0.74 (SMWM 0.84). The closest to "fitness per part of the latent," but a fixed split |
+| Delta-JEPA, Zhang et al. ([2606.31232](https://arxiv.org/abs/2606.31232)) | action decoded from latent *differences* | 79.3 vs 64.1 |
+| AVL-JEPA, Qiao et al. ([2610.03587](https://arxiv.org/abs/2610.03587)) | action regression on transition responses + noise invariance | 78.2 vs 73.2 |
+| MGC, Chen et al. ([2611.06901](https://arxiv.org/abs/2611.06901)) | optical flow (contrastive) | 76 vs 74 (SMWM 84) |
+
+**Notes:**
+- **SMWM** (Ivashkov et al.), IDM on the full latent without SIGReg, is a strong baseline that keeps appearing (Cube ~84). **Not yet read.** We should consider it as a second IDM-style baseline.
+- **Sensitivity floors:** still only Sensitivity Shaping (A1). That floor is on the **action** Jacobian (margin 8, Hutchinson probes, weight 0.4), not per latent slot.
+- **Dormant-unit reset** (ReDo and follow-ups: [2302.12902](https://arxiv.org/abs/2302.12902), DrM [2310.19668](https://arxiv.org/abs/2310.19668), SingularClip [2608.18319](https://arxiv.org/abs/2608.18319)) is still model-free RL only. Nothing found in JEPA or world-model encoders.
+- **"Content–Geometry Tradeoff"** ([agenticlearning.ai](https://agenticlearning.ai/content-geometry-tradeoff/)) has a *variance* floor on random projections plus a per-dimension gate in the predictor. It's related, but it's variance, not effect on the prediction.
+
+**Implications:**
+1. "Add an external signal to LeWM" is not new on its own. Our contribution has to be the **per-slot mechanism**: measuring each slot's effect, floor and growth ceiling, grounded per-slot fitness, and reset of unfit slots. A grounded fitness signal is only a means.
+2. Cube numbers vary by paper protocol: LeWM is reported at 64–89. Compare only on our own protocol (already our rule).
+3. Phase 3/4 targets to beat on Cube, on our protocol: `sigreg + idm` (required). SMWM is worth adding if cheap.
