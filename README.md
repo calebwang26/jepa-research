@@ -111,3 +111,10 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - Penalties are averaged over the sampled slots, not summed. λ_f and λ_c start at 1 and rise by 0.01 × the mean violation per step, never going below 0.
   - Known limit: a slot whose effect is *exactly* zero gets no gradient (‖x‖ has no slope at 0). Nearly dead slots do get pushed (tested).
   - m, g_max and both λ are buffers. A test checks that training never moves them.
+- **2026-12-17** SUR's growth ceiling for Cube: **g_max = 1.19**, measured from the real MuJoCo simulator (`scripts/measure_gmax.py`, `results/phase3/gmax/`). Method:
+  - Record 30 runs of OGBench's scripted expert, with action noise 0.1.
+  - Every 25 steps, save the full simulator state. That includes the IK solver's own copy, because the env's `set_state` alone isn't enough.
+  - Nudge one of 21 state parts by 1% or 5% of its spread, replay the same actions, and compute g = r(2)/r(1) with SUR's own formula.
+  - Replays of the same state are bit-identical.
+  - Results: median g = 1.0 (nudges persist, they don't grow). The 95th percentile is 1.19 at 1% and 1.17 at 5%. The rare big growth comes from a cube's vertical velocity (falling).
+  - We use the 95th percentile (our choice). The caveat is units: latent slots vs. physical state parts.

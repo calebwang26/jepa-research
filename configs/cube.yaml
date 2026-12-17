@@ -20,3 +20,6 @@ data:
     keys_to_cache: [action, observation]
     keys_to_merge:
       proprio: proprio
+
+sur:
+  g_max: 1.19            # 95th pct of REAL growth r(2)/r(1), measured in MuJoCo: results/phase3/gmax
