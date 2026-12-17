@@ -105,7 +105,7 @@ evo:                     # grounded fitness + slot reset; src/jepa_research/regu
   min_skill: 0.2         # no selection until the judge explains this much action variance (R^2)
   patience: 2000         # steps in a row below the threshold before a slot may be reset
   interval: 500          # steps between reset rounds
-  max_resets: 2          # slots reset per round, at most
+  max_resets: 2          # slots reset per round, at most. 0 = measure only, never reset
   cooldown: 5000         # steps a reborn slot is safe
   stop_frac: 0.7         # no resets after this fraction of training (lr is falling to 0)
   dream_veto: false      # true = don't reset a slot the dream still uses. Use without SUR's floor
