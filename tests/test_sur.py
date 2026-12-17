@@ -136,6 +136,14 @@ def test_lambda_climbs_only_while_violated_and_never_goes_negative():
     assert ok.lambda_f == 0.0
 
 
+def test_lambda_comes_back_down_once_constraint_is_comfortably_met():
+    t = SURTerm(6, [1], n_slots=6, batch_subset=None, m=0.01, lambda_init=1.0, lambda_lr=0.1)
+    for s in range(5):
+        t(LinearDream(torch.eye(6)), toy_fwd())           # every r_i ~ 0.4, far above m
+        t.after_step(s)
+    assert t.lambda_f < 1.0
+
+
 def test_noise_mode_sets_m_from_prediction_error():
     t = SURTerm(6, [1], n_slots=6, batch_subset=None, m="noise")
     fwd = toy_fwd()
