@@ -16,9 +16,11 @@ fi
 export SNAPSHOT MAX_HOURS=${MAX_HOURS:-20} MARKET=${MARKET:-spot}
 if [ $# -gt 0 ]; then
   for n in $(seq 1 60); do
-    out=$(scripts/aws/train.sh launch "$run" "$@" 2>&1); echo "$out" | tail -2
-    case $out in *"launched $run"*|*"already training"*) break ;; esac
-    sleep 60
+    for t in ${TYPES:-g5.xlarge g6e.xlarge g6.xlarge}; do   # cheapest first; a box that exists is reused whatever its type
+      out=$(INSTANCE=$t scripts/aws/train.sh launch "$run" "$@" 2>&1); echo "$(date -u +%H:%M) $t: $(echo "$out" | tail -1)"
+      case $out in *"launched $run"*|*"already training"*) break 2 ;; esac
+    done
+    sleep 30
   done
 fi
 exec scripts/aws/watch.sh "$run"
