@@ -244,8 +244,8 @@ class EvoTerm(LossTerm):
     # ---------------------------------------------------------------- 3. variation
     @torch.no_grad()
     def edit_weights(self, ctx: StepContext) -> list[dict]:
-        if ctx.step % self.interval or ctx.step > self.last_reset_step:
-            return []
+        if not self.max_resets or ctx.step % self.interval or ctx.step > self.last_reset_step:
+            return []  # max_resets=0: measure only (scripts/slot_census.py reads the result)
         condemned = self.condemned()
         if not condemned:
             return []

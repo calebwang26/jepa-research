@@ -10,6 +10,7 @@ from jepa_research.train import Trainer
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from evo_report import drop_replayed, report  # noqa: E402
+from slot_census import census  # noqa: E402
 
 
 def test_replayed_rows_after_a_resume_are_dropped():
@@ -52,3 +53,17 @@ def test_on_a_real_evo_run(smoke_cfg, fake, tmp_path):
     ev = pd.read_csv(tmp_path / "evo_events.csv")
     pd.concat([ev, ev[ev["step"] == 3]]).to_csv(tmp_path / "evo_events.csv", index=False)  # step 3 replayed
     assert "6 resets of 6 different slots, 0 spared" in report(tmp_path)
+
+
+def test_slot_census_in_measure_only_mode(smoke_cfg, fake, tmp_path):
+    # every slot is unfit from the first step (huge bar, no gate), but max_resets=0 never resets
+    cfg = smoke_cfg("aux_loss=idm", "evo.enabled=true", "evo.max_resets=0", "evo.min_skill=-1e9",
+                    "evo.noise_frac=1e6", "evo.n_slots=null", "evo.patience=2", "evo.interval=1",
+                    "evo.stop_frac=1.0", "checkpoint.every_steps=1")
+    Trainer(cfg, data=fake(), run_dir=tmp_path).fit()
+    assert not (tmp_path / "evo_events.csv").exists()
+    text = census(tmp_path)
+    assert "slots measured: 192 of 192" in text
+    assert "below the bar at noise_frac 1000000.0: 192" in text
+    assert "would be reset now (below the bar >= patience 2 steps): 192" in text
+    assert "resets actually done: 0" in text
