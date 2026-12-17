@@ -37,11 +37,12 @@ C_TRAINED, C_RANDOM, INK, INK_2 = "#257de0", "#f47230", "#1a1a1a", "#6b6b6b"
 
 
 def velocity_pairs(data: dict, key: str):
-    """Rows where frame t-1 of the same episode exists: features [z_{t-1}, z_t], target Δkey."""
+    """Rows where frame t-1 of the same episode exists: features [z_{t-1}, z_t],
+    targets Δkey (change over one model step) and key itself at time t."""
     ep, z, y = data["episode"], data["z"].numpy(), data[key].reshape(len(data["episode"]), -1)
     same = ep[1:] == ep[:-1]
     feats = np.concatenate([z[:-1], z[1:]], axis=1)[same]
-    return feats, (y[1:] - y[:-1])[same], ep[1:][same]
+    return feats, (y[1:] - y[:-1])[same], y[1:][same], ep[1:][same]
 
 
 def informative_dims(y: np.ndarray) -> list[int]:
@@ -68,6 +69,9 @@ def state_explains_z(z: np.ndarray, state: np.ndarray, groups: np.ndarray, seed:
     from sklearn.neighbors import KNeighborsRegressor
 
     tr, te = next(GroupShuffleSplit(1, test_size=0.2, random_state=seed).split(z, groups=groups))
+    # Standardize each state column first: otherwise columns in big units (pixels)
+    # swamp columns in small units (radians) in the neighbour distance.
+    state = (state - state[tr].mean(0)) / (state[tr].std(0) + 1e-12)
     knn = KNeighborsRegressor(n_neighbors=10).fit(state[tr], z[tr])
     return float(r2_score(z[te], knn.predict(state[te]), multioutput="variance_weighted"))
 
@@ -109,11 +113,12 @@ def analyse(label: str, data: dict, rows: list, seed: int, targets: list[str], s
                 out = linear_probe(data[layer].numpy(), y, groups, seed=seed)
                 rows.append((label, layer, "probe_r2", key, j, out["test"][0]))
                 rows.append((label, layer, "probe_r2_shuffled", key, j, out["shuffled_control"][0]))
-        feats, dy_all, g = velocity_pairs(data, key)
-        for j in informative_dims(dy_all):
-            out = linear_probe(feats, dy_all[:, j], g, seed=seed)
-            rows.append((label, "z_pair", "probe_r2", f"{key}_velocity", j, out["test"][0]))
-            rows.append((label, "z_pair", "probe_r2_shuffled", f"{key}_velocity", j, out["shuffled_control"][0]))
+        feats, dy_all, y_now, g = velocity_pairs(data, key)
+        for name, target in ((f"{key}_velocity", dy_all), (f"{key}_from2notes", y_now)):
+            for j in informative_dims(target):
+                out = linear_probe(feats, target[:, j], g, seed=seed)
+                rows.append((label, "z_pair", "probe_r2", name, j, out["test"][0]))
+                rows.append((label, "z_pair", "probe_r2_shuffled", name, j, out["shuffled_control"][0]))
 
 
 def _style(ax, title, xlabel, ylabel):
@@ -185,13 +190,14 @@ def write_summary(rows: list, out: Path, meta: dict) -> None:
                      f"{get('random init','z',metric):.3g} |")
     lines += ["", "| target | trained z | trained CLS | random-init z | shuffled control |", "|---|---|---|---|---|"]
     for key, j in sorted({(r[3], r[4]) for r in rows if r[2] == "probe_r2" and r[0] == "trained"}):
-        layer = "z_pair" if key.endswith("_velocity") else "z"
+        layer = "z_pair" if key.endswith(("_velocity", "_from2notes")) else "z"
         v = {(r[0], r[1]): r[5] for r in rows if r[2] == "probe_r2" and (r[3], r[4]) == (key, j)}
         ctl = next(r[5] for r in rows if r[2] == "probe_r2_shuffled" and r[0] == "trained" and r[1] == layer and (r[3], r[4]) == (key, j))
         cls = v.get(("trained", "cls"))
         lines.append(f"| {key}[{j}] | {v[('trained', layer)]:.3f} | {'' if cls is None else f'{cls:.3f}'} | "
                      f"{v[('random init', layer)]:.3f} | {ctl:.3f} |")
-    lines += ["", "Velocity rows use two consecutive notes [z_{t-1}, z_t] (layer `z_pair`)."]
+    lines += ["", "`_velocity` = change over one model step, `_from2notes` = the value itself; both read from "
+              "two consecutive notes [z_{t-1}, z_t] (layer `z_pair`), like the predictor sees."]
     (out / "summary.md").write_text("\n".join(lines) + "\n")
 
 
