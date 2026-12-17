@@ -22,6 +22,7 @@ from __future__ import annotations
 import math
 import os
 import random
+import signal
 import sys
 import time
 from pathlib import Path
@@ -167,6 +168,7 @@ class Trainer:
         )
 
         self.step, self.epoch = 0, 0
+        self.batch_in_epoch = 0  # batches of the current epoch already trained
         self.run_dir = Path(run_dir) if run_dir else REPO_ROOT / cfg.output_dir / cfg.run_name
         self.ckpt_dir = self.run_dir / "checkpoints"
 
@@ -233,13 +235,15 @@ class Trainer:
         return out
 
     # -- checkpoints -----------------------------------------------------------------
-    def save(self) -> None:
+    def save(self, mid_epoch: bool = False) -> None:
         """Two kinds of file in run_dir/checkpoints/:
         weights_epoch_N.pt + config.json  LeWM's own format (state_dict + model config),
                                           so LeWM's eval and stable-worldmodel's
                                           load_pretrained can load it directly.
         resume.pt                         everything needed to continue training exactly
-                                          where it stopped (optimizer, schedule, RNGs).
+                                          where it stopped (optimizer, schedule, RNGs,
+                                          position inside the epoch, loss terms' own
+                                          generators). Also written mid-epoch.
         """
         import json
 
@@ -247,11 +251,12 @@ class Trainer:
         (self.ckpt_dir / "config.json").write_text(
             json.dumps(OmegaConf.to_container(self.model_cfg, resolve=True), indent=2)
         )
-        torch.save(self.model.state_dict(), self.ckpt_dir / f"weights_epoch_{self.epoch}.pt")
-        keep = self.cfg.checkpoint.keep_last
-        old = sorted(self.ckpt_dir.glob("weights_epoch_*.pt"), key=lambda p: int(p.stem.split("_")[-1]))
-        for p in old[:-keep] if keep else []:
-            p.unlink()
+        if not mid_epoch:
+            torch.save(self.model.state_dict(), self.ckpt_dir / f"weights_epoch_{self.epoch}.pt")
+            keep = self.cfg.checkpoint.keep_last
+            old = sorted(self.ckpt_dir.glob("weights_epoch_*.pt"), key=lambda p: int(p.stem.split("_")[-1]))
+            for p in old[:-keep] if keep else []:
+                p.unlink()
 
         state = {
             "model": self.model.state_dict(),
@@ -261,17 +266,36 @@ class Trainer:
             "sched": self.sched.state_dict(),
             "step": self.step,
             "epoch": self.epoch,
+            "batch_in_epoch": self.batch_in_epoch,
+            "term_generators": self._term_generators(),
             "rng": {
                 "python": random.getstate(),
                 "numpy": np.random.get_state(),
                 "torch": torch.get_rng_state(),
                 "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
-                "loader": self.data.train.generator.get_state(),
+                "loader": self.data.train.generator.get_state(),  # seeds workers only
             },
         }
         tmp = self.ckpt_dir / "resume.pt.tmp"
         torch.save(state, tmp)
         tmp.replace(self.ckpt_dir / "resume.pt")  # never leave a half-written file
+        self._last_save = time.time()
+
+    def _term_generators(self) -> dict:
+        """torch.Generators that loss terms keep as plain attributes (e.g. SUR's
+        slot sampler): not in state_dict, so saved here by term index + name."""
+        return {
+            f"{i}.{name}": g.get_state()
+            for i, term in enumerate(self.terms)
+            for name, g in vars(term).items()
+            if isinstance(g, torch.Generator)
+        }
+
+    def _save_due(self) -> bool:
+        c = self.cfg.checkpoint
+        if c.get("every_steps") and self.step % c.every_steps == 0:
+            return True
+        return bool(c.get("every_minutes")) and time.time() - self._last_save >= 60 * c.every_minutes
 
     def try_resume(self) -> bool:
         path = self.ckpt_dir / "resume.pt"
@@ -285,6 +309,10 @@ class Trainer:
         self.opt.load_state_dict(s["opt"])
         self.sched.load_state_dict(s["sched"])
         self.step, self.epoch = s["step"], s["epoch"]
+        self.batch_in_epoch = s.get("batch_in_epoch", 0)
+        for key, state in s.get("term_generators", {}).items():
+            i, name = key.split(".", 1)
+            getattr(self.terms[int(i)], name).set_state(state)
         random.setstate(s["rng"]["python"])
         np.random.set_state(s["rng"]["numpy"])
         torch.set_rng_state(s["rng"]["torch"])
@@ -294,6 +322,16 @@ class Trainer:
         return True
 
     # -- the loop --------------------------------------------------------------------
+    @staticmethod
+    def _catch_sigterm() -> dict:
+        """On SIGTERM (spot reclaim, `kill`) finish the current step, save, exit."""
+        stop = {"now": False, "prev": None}
+        try:
+            stop["prev"] = signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
+        except ValueError:  # not the main thread (e.g. some test runners): no handler
+            pass
+        return stop
+
     def fit(self) -> dict:
         cfg = self.cfg
         resumed = self.try_resume()
@@ -304,14 +342,22 @@ class Trainer:
             + (f", resumed at epoch {self.epoch}" if resumed else ""),
             flush=True,
         )
-        t_start = time.time()
+        t_start = self._last_save = time.time()
+        stop = self._catch_sigterm()
+        sampler = self.data.train.sampler
+        bs = self.data.train.batch_size
+        if self.batch_in_epoch and not hasattr(sampler, "set_epoch"):
+            raise RuntimeError("mid-epoch resume needs the EpochSampler from data.train_loader")
         self.model.train()
         last_val = {}
         while self.step < self.total_steps:
             t_last, since = time.time(), 0
+            if hasattr(sampler, "set_epoch"):  # same order as an uninterrupted run, minus batches done
+                sampler.set_epoch(self.epoch, skip=self.batch_in_epoch * bs)
             for batch in self.data.train:
                 batch = self.to_device(batch)
                 logs = self.train_step(batch)
+                self.batch_in_epoch += 1
                 since += 1
                 if self.step % cfg.trainer.log_every == 0 or self.step == self.total_steps:
                     if self.device.type == "cuda":
@@ -321,9 +367,16 @@ class Trainer:
                     logs["epoch"] = self.epoch
                     log.log("train", self.step, logs)
                     t_last, since = time.time(), 0
+                if stop["now"]:  # spot interruption / kill: save where we are and exit
+                    self.save(mid_epoch=True)
+                    print(f"[train] SIGTERM: saved at step {self.step}, exiting", flush=True)
+                    raise SystemExit(143)
                 if self.step >= self.total_steps:
                     break
+                if self._save_due():
+                    self.save(mid_epoch=True)
             self.epoch += 1
+            self.batch_in_epoch = 0
             last_val = {"epoch": self.epoch, **self.validate()}
             log.log("val", self.step, last_val)
             print(f"[train] epoch {self.epoch} step {self.step}: " + ", ".join(
@@ -332,6 +385,8 @@ class Trainer:
             if self.epoch % cfg.checkpoint.every_epochs == 0 or self.step >= self.total_steps:
                 self.save()
 
+        if stop["prev"] is not None:
+            signal.signal(signal.SIGTERM, stop["prev"])
         summary = {"wall_clock_min": (time.time() - t_start) / 60, "steps": self.step, **last_val}
         if self.device.type == "cuda":
             summary["peak_gpu_mem_gb"] = torch.cuda.max_memory_allocated() / 2**30

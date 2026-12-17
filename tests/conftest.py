@@ -7,7 +7,7 @@ import pytest
 import torch
 from torch.utils.data import DataLoader, Dataset
 
-from jepa_research.data import Data
+from jepa_research.data import Data, train_loader
 from jepa_research.lewm import REPO_ROOT
 from jepa_research.train import load_config
 
@@ -32,10 +32,7 @@ class FakeClips(Dataset):
 
 
 def fake_data(n_train=24, n_val=8, batch_size=4, seed=0, shuffle=True) -> Data:
-    train = DataLoader(
-        FakeClips(n_train, seed), batch_size=batch_size, shuffle=shuffle, drop_last=True,
-        generator=torch.Generator().manual_seed(seed),
-    )
+    train = train_loader(FakeClips(n_train, seed), seed, shuffle=shuffle, batch_size=batch_size)
     val = DataLoader(FakeClips(n_val, seed + 100), batch_size=batch_size)
     return Data(train, val, ACT, n_train // 4, n_val // 4)
 
