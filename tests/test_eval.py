@@ -234,3 +234,14 @@ def test_eval_run_end_to_end(smoke_cfg, tmp_path):
     assert len(val) == data.n_val_episodes == 6
     assert set(r["probe_episodes"]) <= val and len(r["probe_episodes"]) == 6
     assert (out / "cube-sigreg-none-s3" / "drift.csv").exists()
+
+
+def test_video_episodes_are_fixed_and_cover_both_subsets():
+    rows = list(csv.DictReader(open(REPO_ROOT / "results/phase1/cube_planning/episodes_lewm.csv")))
+    move = np.array([float(r["move_cm"]) for r in rows])
+    turn = np.array([float(r["goal_yaw_change_deg"]) for r in rows])
+    from jepa_research.cube_planning import pick_video_episodes
+
+    pos = pick_video_episodes({"move_cm": move, "goal_yaw_change_deg": turn})
+    m = subset_masks(move, turn)
+    assert len(pos) == 6 and m["turn_needed"][pos].sum() == 3 and (m["must_move"] & ~m["turn_needed"])[pos].sum() == 3

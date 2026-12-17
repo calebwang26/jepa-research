@@ -62,9 +62,11 @@ def summarize(success, facts) -> dict:
 
 def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 25,
                  cache_dir: str | None = None, dataset_name: str = "cube_single_expert",
-                 video_dir: Path | None = None, log=print) -> dict:
+                 video_dir: Path | None = None, log=print, only=None) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
-    with config.json next to it. Returns per-episode arrays (success + facts)."""
+    with config.json next to it. Returns per-episode arrays (success + facts).
+    only: positions in the sampled list to run (default all). With `only`, every
+    batch is filmed into video_dir/batch<b>/env_<i>.mp4; otherwise just the first."""
     os.environ.setdefault("MUJOCO_GL", "egl")
     import hdf5plugin  # noqa: F401
     import hydra
@@ -130,15 +132,16 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         Path(video_dir).mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     succ = []
-    for b in range(0, len(idx), batch):
-        sl = slice(b, b + batch)
+    pos = np.arange(len(idx)) if only is None else np.asarray(only, dtype=int)
+    for b in range(0, len(pos), batch):
+        sl = pos[b : b + batch]
         world = swm.World(**cfg.world, image_shape=(224, 224))
         world.set_policy(make_policy())
         metrics = world.evaluate(
             dataset=dataset, start_steps=start["step_idx"][sl].tolist(), goal_offset=cfg.eval.goal_offset_steps,
             eval_budget=cfg.eval.eval_budget, episodes_idx=start[ep_col][sl].tolist(),
             callables=OmegaConf.to_container(cfg.eval.get("callables"), resolve=True),
-            video=(Path(video_dir) / f"batch{b // batch}") if video_dir is not None and b == 0 else None,
+            video=(Path(video_dir) / f"batch{b // batch}") if video_dir is not None and (b == 0 or only is not None) else None,
         )
         succ += list(np.asarray(metrics["episode_successes"]).astype(bool))
         getattr(world, "close", lambda: None)()
@@ -147,8 +150,18 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
 
     facts = episode_facts(start["observation"], start["privileged_block_0_yaw"], goal["privileged_block_0_yaw"],
                           start["privileged_block_0_pos"], goal["privileged_block_0_pos"])
-    return {"row": idx, "episode": np.asarray(start[ep_col]), "start_step": np.asarray(start["step_idx"]),
-            "success": np.array(succ), **facts, "seconds": time.time() - t0}
+    every = {"row": idx, "episode": np.asarray(start[ep_col]), "start_step": np.asarray(start["step_idx"]), **facts}
+    return {**{k: np.asarray(v)[pos] for k, v in every.items()}, "position": pos,
+            "success": np.array(succ), "seconds": time.time() - t0}
+
+
+def pick_video_episodes(facts: dict, n_turn: int = 3, n_move: int = 3) -> list[int]:
+    """Fixed positions in the seed-42 list for videos: the first episodes that need a turn,
+    then the first that need a move but no turn. Same for every arm (data only)."""
+    m = subset_masks(facts["move_cm"], facts["goal_yaw_change_deg"])
+    turn = np.flatnonzero(m["turn_needed"])[:n_turn]
+    move = np.flatnonzero(m["must_move"] & ~m["turn_needed"])[:n_move]
+    return sorted(int(i) for i in np.concatenate([turn, move]))
 
 
 def write_episodes_csv(res: dict, path: Path) -> None:
