@@ -1,0 +1,48 @@
+# jepa-research
+
+Research on **collapse and lossy representations in JEPA-style world models**.
+
+The question: a JEPA world model compresses each frame into a latent (a vector of "slots") and learns to predict future latents. Anti-collapse regularizers like SIGReg keep the slots *spread out*, but nothing forces them to be *useful*. We test **Slot-Usefulness Regularization (SUR)**: every slot must measurably affect the predicted future (a floor), and no slot's effect may grow along the imagined rollout (a ceiling). SIGReg alone is the bar to beat.
+
+Full plan: [`docs/brief.md`](docs/brief.md).
+
+## Status
+
+Phase 0: setup (in progress).
+
+## Layout
+
+```
+docs/brief.md            the experiment brief
+third_party/le-wm        LeWorldModel, official code (MIT), git submodule pinned to 8edfeb3
+src/jepa_research/       our code: envs, regularizers, metrics, training
+configs/                 one YAML per experiment setting
+scripts/                 sweeps & reports
+results/                 tables & plots (raw logs are gitignored)
+```
+
+## Setup
+
+```bash
+git clone --recurse-submodules https://github.com/calebwang26/jepa-research.git
+cd jepa-research
+uv sync            # creates .venv with Python 3.10 (required by LeWM's stack)
+```
+
+## Base code
+
+- LeWorldModel (Maes, Le Lidec, Scieur, LeCun, Balestriero, 2026): [paper](https://arxiv.org/abs/2603.19312), [code](https://github.com/lucas-maes/le-wm), MIT license.
+- LeJEPA / SIGReg (Balestriero & LeCun, 2025): [paper](https://arxiv.org/abs/2511.08544), [code](https://github.com/rbalestr-lab/lejepa).
+
+---
+
+## Decision log
+
+- **2026-12-16** Brief created. GO/NO-GO gate after headroom check; SIGReg is the baseline to beat; thresholds measured, not learned; persistence allowed, amplification penalized.
+- **2026-12-16** Base codebase: official LeWM (`lucas-maes/le-wm`), pinned as a submodule at commit `8edfeb3`. Reason: small, trains on one GPU, ships pretrained checkpoints and datasets for Two-Room / PushT / Reacher / Cube.
+- **2026-12-16** Environments: Two-Room + PushT (from LeWM) + our own cue-memory task built on Two-Room. Reacher and Cube skipped for now (3D physics, slower, not needed for the question yet).
+- **2026-12-16** Train from scratch. SUR is a training rule, so baseline and SUR runs must start from the same random init and data. Pretrained LeWM checkpoints are used only for (a) Phase 1 headroom probes and (b) checking that our retrained baseline matches the published one. Fine-tuning a pretrained model with SUR is an optional later side experiment.
+- **2026-12-16** Memory design. LeWM's encoder sees one frame at a time and its predictor looks back only `history_size: 3` frames (confirmed in `config/train/lewm.yaml`), so a cue shown at step 0 has nowhere to live 50 steps later. Phase 1: lengthen the predictor's look-back window. Phase 4: optionally add a recurrent state.
+- **2026-12-16** Cue task scoring. LeWM plans toward a goal *image*, which would reveal the correct door and make memory unnecessary. So on the cue task, memory is measured with probes and cue-dependent imagined rollouts, not planner success. Planning success is measured on Two-Room and PushT.
+- **2026-12-16** Logging: wandb for live views of AWS runs, with every metric also written to CSV as a backup that doesn't depend on any outside service.
+- **2026-12-16** Compute: AWS (credits). Training runs go to GPU instances; the Mac (M1 Pro, no CUDA) is for code, tests and small inference jobs.
