@@ -395,3 +395,66 @@ def test_full_arm_runs_and_logs(smoke_cfg, fake, tmp_path):
     rows = list(csv.DictReader(open(tmp_path / "train.csv")))
     assert {"evo/fit_mean", "evo/threshold", "evo/judge_skill", "evo/n_resets", "sur/floor", "idm/enc_loss"} <= set(rows[0])
     assert float(rows[-1]["evo/n_resets"]) > 0
+
+
+# --- detached judge (evo.detach_judge): selection instead of IDM's gradient -------------------
+
+DJ = ("evo.enabled=true", "evo.detach_judge=true")             # plain SIGReg, aux_loss=none
+
+
+def test_detached_judge_wiring_and_run_names(smoke_cfg):
+    assert smoke_cfg(*DJ).run_name == "smoke-sigreg-none-evodj-s0"
+    assert smoke_cfg(*DJ, "evo.dream_veto=true").run_name == "smoke-sigreg-none-evodjveto-s0"
+    assert smoke_cfg(*IDM_EVO).run_name == "smoke-sigreg-idm-evo-s0"           # old names unchanged
+    assert smoke_cfg(*IDM_EVO, "evo.dream_veto=true").run_name == "smoke-sigreg-idm-evoveto-s0"
+    with pytest.raises(ValueError, match="action_dim"):
+        build_evo(smoke_cfg(*DJ), 10)                                           # needs the action size
+    (evo,) = build_evo(smoke_cfg(*DJ), 10, action_dim=10)
+    assert evo.isolated_params() and set(map(id, evo.isolated_params())) == set(map(id, evo.parameters()))
+    assert EvoTerm(4, 100).isolated_params() == []
+
+
+def test_encoder_gets_zero_gradient_from_the_detached_judge(smoke_cfg, fake, tmp_path):
+    from jepa_research.train import jepa_forward
+    tr = Trainer(smoke_cfg(*DJ), data=fake(), run_dir=tmp_path)
+    batch = tr.to_device(next(iter(tr.data.train)))
+    fwd, _ = jepa_forward(tr.model, batch, tr.cfg, tr.ema)
+    fwd.terms = {t.name: t for t in tr.terms}
+    out = evo_of(tr)(tr.model, fwd)
+    assert out["loss"] > 0 and out["judge_loss"] == out["loss"].detach()
+    out["loss"].backward()
+    for n, p in tr.model.named_parameters():
+        assert p.grad is None or not p.grad.any(), n
+    assert all(p.grad is not None and p.grad.any() for p in evo_of(tr).judge.parameters())
+
+
+def test_detached_judge_does_not_change_training_until_a_reset(smoke_cfg, fake, tmp_path):
+    """Measuring only: same model weights as plain SIGReg, even with a huge judge gradient
+    (the judge is clipped as its own group, so it can't shrink the model's step)."""
+    plain = Trainer(smoke_cfg("trainer.grad_clip=1e-3"), data=fake(), run_dir=tmp_path / "a")
+    plain.fit()                                                # finish before building the next: building reseeds
+    dj = Trainer(smoke_cfg(*DJ, "evo.max_resets=0", "trainer.grad_clip=1e-3"), data=fake(), run_dir=tmp_path / "b")
+    dj.fit()
+    assert evo_of(dj).fitness.isfinite().any()
+    for p, q in zip(plain.model.parameters(), dj.model.parameters()):
+        assert torch.equal(p, q)
+
+
+def test_detached_judge_resets_fire_on_plain_sigreg(smoke_cfg, fake, tmp_path):
+    tr = Trainer(smoke_cfg(*DJ, *TRIGGER), data=fake(), run_dir=tmp_path)
+    judge = evo_of(tr).judge
+    tr.fit()
+    rows = list(csv.DictReader(open(tmp_path / "train.csv")))
+    assert {"evo/judge_loss", "evo/fit_mean", "evo/n_resets"} <= set(rows[0]) and "idm/enc_loss" not in rows[0]
+    assert float(rows[-1]["evo/n_resets"]) > 0 and float(rows[-1]["evo/loss"]) > 0
+    import sys
+    from jepa_research.lewm import REPO_ROOT
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    from evo_report import report
+    assert "Evo:" in report(tmp_path) and "resets of" in report(tmp_path)   # report reads evo/judge_loss
+    events = list(csv.DictReader(open(tmp_path / "evo_events.csv")))
+    for e in events[-2:]:                                  # the judge stops reading a reborn slot
+        i = int(e["slot"])
+        if int(e["step"]) == tr.step:
+            W = judge.net[0].weight
+            assert (W[:, i] == 0).all() and (W[:, 192 + i] == 0).all()

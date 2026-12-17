@@ -23,6 +23,9 @@ ARMS = {
     "sigreg+idm+evoveto": ["aux_loss=idm", "evo.enabled=true", "evo.min_skill=-1e9", "evo.noise_frac=1e6",
                            "evo.patience=2", "evo.interval=1", "evo.cooldown=3", "evo.stop_frac=1.0",
                            "evo.dream_veto=true", "evo.veto_frac=1.0"],
+    # evo's own judge on plain SIGReg: its weights and AdamW state must resume too
+    "sigreg+evodj": ["evo.enabled=true", "evo.detach_judge=true", "evo.min_skill=-1e9", "evo.noise_frac=1e6",
+                     "evo.patience=2", "evo.interval=1", "evo.cooldown=3", "evo.stop_frac=1.0"],
 }
 
 

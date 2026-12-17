@@ -63,8 +63,10 @@ def load_config(args: list[str]) -> DictConfig:
     if not cfg.get("run_name"):
         sur = "-sur" if cfg.get("sur") and cfg.sur.get("enabled") else ""
         evo = "-evo" if cfg.get("evo") and cfg.evo.get("enabled") else ""
+        if evo and cfg.evo.get("detach_judge"):
+            evo += "dj"  # evo's own judge on stop-gradient notes: -evodj, -evodjveto
         if evo and cfg.evo.get("dream_veto"):
-            evo = "-evoveto"
+            evo += "veto"
         rs = "-rs" if cfg.get("surprise") and cfg.surprise.get("enabled") else ""
         cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{cfg.aux_loss}{sur}{evo}{rs}-s{cfg.seed}"
     return cfg
@@ -184,13 +186,17 @@ class Trainer:
         packed_action = cfg.data.dataset.frameskip * self.data.action_dim
         anti_terms, self.ema = build_anti_collapse(cfg, self.model, self.total_steps)
         terms = anti_terms + build_aux(cfg, packed_action) + build_sur(cfg)
-        terms += build_evo(cfg, self.total_steps)
+        terms += build_evo(cfg, self.total_steps, packed_action)
         self.terms = torch.nn.ModuleList(terms).to(self.device)
         if self.ema is not None:
             self.ema.to(self.device)
 
         # every trainable parameter: the model plus any LossTerm's own (e.g. IDM head)
         self.params = [p for p in [*self.model.parameters(), *self.terms.parameters()] if p.requires_grad]
+        # clipped as their own group, so they can't shrink the model's step (evo's detached judge)
+        iso = {id(p) for t in self.terms for p in t.isolated_params()}
+        self.clip_groups = [g for g in ([p for p in self.params if id(p) not in iso],
+                                        [p for p in self.params if id(p) in iso]) if g]
         self.opt = torch.optim.AdamW(self.params, lr=cfg.optimizer.lr, weight_decay=cfg.optimizer.weight_decay)
         self.sched = torch.optim.lr_scheduler.LambdaLR(
             self.opt, lambda s: lr_factor(s, self.total_steps, cfg.schedule.warmup_frac)
@@ -220,7 +226,8 @@ class Trainer:
         with self.autocast():
             loss, logs = compute_losses(self.model, list(self.terms), batch, self.cfg, self.ema)
         loss.backward()
-        grad_norm = torch.nn.utils.clip_grad_norm_(self.params, self.cfg.trainer.grad_clip)
+        # the first group is everything but isolated params; its norm is the one logged
+        grad_norm = [torch.nn.utils.clip_grad_norm_(g, self.cfg.trainer.grad_clip) for g in self.clip_groups][0]
         self.opt.step()
         self.sched.step()
         self.opt.zero_grad(set_to_none=True)
