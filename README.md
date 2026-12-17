@@ -118,3 +118,4 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - Replays of the same state are bit-identical.
   - Results: median g = 1.0 (nudges persist, they don't grow). The 95th percentile is 1.19 at 1% and 1.17 at 5%. The rare big growth comes from a cube's vertical velocity (falling).
   - We use the 95th percentile (our choice). The caveat is units: latent slots vs. physical state parts.
+- **2026-12-17** Review process: Caleb directs and doesn't review diffs. The master agent chat reviews each PR, runs the full test suite and merges to main with merge commits, in stack order. PRs #1–#8 were merged this way; main passes all 49 tests.
