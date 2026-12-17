@@ -4,11 +4,16 @@ base.py           the plug-in interface (LossTerm, Forward) every extra loss use
 anti_collapse.py  none / ema_target / vicreg / sigreg
 aux.py            none / idm (inverse dynamics, Strohm et al.)
 sur.py            SUR: slot-usefulness floor + growth ceiling (sur.enabled)
+evo.py            evo: per-slot fitness judged by the IDM head + reset of unfit slots (evo.enabled)
 """
 
 from .anti_collapse import EMATarget, build_anti_collapse
 from .aux import build_aux
-from .base import Forward, LossTerm
+from .base import Forward, LossTerm, StepContext
+from .evo import EvoTerm, build_evo
 from .sur import SURTerm, build_sur
 
-__all__ = ["Forward", "LossTerm", "EMATarget", "build_anti_collapse", "build_aux", "SURTerm", "build_sur"]
+__all__ = [
+    "Forward", "LossTerm", "StepContext", "EMATarget", "build_anti_collapse", "build_aux",
+    "SURTerm", "build_sur", "EvoTerm", "build_evo",
+]

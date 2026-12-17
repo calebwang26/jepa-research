@@ -1,0 +1,314 @@
+"""Evo (grounded fitness, selection, reset) on inputs where we know the right answer."""
+
+from __future__ import annotations
+
+import copy
+import csv
+
+import pytest
+import torch
+from torch import nn
+
+from jepa_research.regularizers import EvoTerm, Forward, StepContext, build_evo
+from jepa_research.regularizers.aux import IDMHead, IDMTerm
+from jepa_research.regularizers.evo import slot_entries
+from jepa_research.regularizers.sur import spread
+from jepa_research.train import Trainer
+
+IDM_EVO = ("aux_loss=idm", "evo.enabled=true")
+# judge everything unfit, at once: makes resets fire within a few smoke steps
+TRIGGER = ("evo.min_skill=-1e9", "evo.noise_frac=1e6", "evo.patience=1", "evo.interval=1", "evo.stop_frac=1.0")
+
+
+def linear_head(J_t, J_next):
+    """A judge whose guess is z_t @ J_t + z_next @ J_next: its Jacobian is known exactly."""
+    D, A = J_t.shape
+    head = IDMHead(D, A)
+    head.net = nn.Sequential(nn.Linear(2 * D, A, bias=False))
+    head.net[0].weight.data = torch.cat([J_t, J_next]).T.clone()
+    return head
+
+
+def forward_record(emb, action, head):
+    idm = IDMTerm(emb.size(-1), action.size(-1), 8, 1.0, 1.0)
+    idm.head = head
+    return Forward(emb, None, action, emb[:, :3], None, None, emb[:, 1:], terms={"idm": idm})
+
+
+def trainer(smoke_cfg, fake, tmp_path, *extra):
+    return Trainer(smoke_cfg(*IDM_EVO, *extra), data=fake(), run_dir=tmp_path)
+
+
+def evo_of(tr):
+    return next(t for t in tr.terms if t.name == "evo")
+
+
+def ctx_of(tr, batch, step=1):
+    return StepContext(step, tr.model, {t.name: t for t in tr.terms}, tr.opt, batch, tr.ema)
+
+
+# --- fitness ------------------------------------------------------------------------
+
+
+def test_fitness_matches_closed_form_on_a_linear_judge():
+    D, A, N = 6, 3, 500
+    g = torch.Generator().manual_seed(0)
+    Jt, Jn = torch.randn(D, A, generator=g), torch.randn(D, A, generator=g)
+    Jt[2] = Jn[2] = 0
+    z, zn = torch.randn(N, D, generator=g) * torch.arange(1, D + 1), torch.randn(N, D, generator=g)
+    a = torch.randn(N, A, generator=g)
+    slots = torch.tensor([4, 2, 0, 1])
+    f, err = EvoTerm(D, 100).slot_fitness(linear_head(Jt, Jn), z, zn, a, slots)
+    sigma = torch.cat([z, zn]).std(0, unbiased=False)
+    want = torch.maximum(Jt.norm(dim=1), Jn.norm(dim=1)) * sigma / spread(a)
+    torch.testing.assert_close(f, want[slots], rtol=1e-4, atol=1e-6)
+    assert f[1] == 0
+    want_err = (z @ Jt + zn @ Jn - a).pow(2).sum(1).mean().sqrt() / spread(a)
+    torch.testing.assert_close(err, want_err)
+
+
+def test_slot_that_carries_the_action_as_a_change_is_fit():
+    # a = z_next[0] - z_t[0]: nudging both notes together would cancel to exactly 0
+    D = 4
+    J = torch.zeros(D, 1)
+    J[0] = 1.0
+    z, zn = torch.randn(300, D), torch.randn(300, D)
+    f, err = EvoTerm(D, 100).slot_fitness(linear_head(-J, J), z, zn, (zn - z)[:, :1], torch.arange(D))
+    assert f[0] > 0.5 and (f[1:] == 0).all() and err < 1e-5
+
+
+def test_fitness_matches_finite_difference_on_the_real_tiny_model(smoke_cfg, fake, tmp_path):
+    tr = trainer(smoke_cfg, fake, tmp_path)
+    evo, head = evo_of(tr), next(t for t in tr.terms if t.name == "idm").head.double()
+    batch = tr.to_device(next(iter(tr.data.train)))
+    with torch.no_grad():
+        emb = tr.model.encode(dict(batch))["emb"].double()
+    z, zn, a = emb[:, :-1].flatten(0, 1), emb[:, 1:].flatten(0, 1), batch["action"][:, :-1].flatten(0, 1).double()
+    slots = torch.tensor([0, 7, 100])
+    prev = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        f, _ = evo.slot_fitness(head, z, zn, a, slots)
+    finally:
+        torch.set_default_dtype(prev)
+    sigma, h = torch.cat([z, zn]).std(0, unbiased=False), 1e-5
+    for k, i in enumerate(slots.tolist()):
+        d = torch.zeros_like(z)
+        d[:, i] = sigma[i] * h
+        moved = [(head(z + d, zn) - head(z - d, zn)), (head(z, zn + d) - head(z, zn - d))]
+        fd = max((m / (2 * h)).norm(dim=1).mean() for m in moved) / spread(a)
+        torch.testing.assert_close(f[k], fd, rtol=1e-5, atol=1e-9)
+
+
+def test_trained_judge_separates_planted_useful_and_useless_slots():
+    """The whole selection loop with a really trained head: slots 0-3 carry the
+    action, 4-15 are pure noise. Only noise slots may run out of patience."""
+    torch.manual_seed(0)
+    D, A = 16, 4
+    head = IDMHead(D, A, 64)
+    opt = torch.optim.AdamW(head.parameters(), lr=2e-3)
+    evo = EvoTerm(D, 10_000, n_slots=8, batch_subset=None, patience=200, seed=0)
+    untrained_picks = None
+    for step in range(1200):
+        emb = torch.randn(64, 4, D)
+        act = torch.zeros(64, 4, A)
+        act[:, :3] = (emb[:, 1:, :A] - emb[:, :-1, :A]) / 2**0.5 + 0.3 * torch.randn(64, 3, A)
+        fwd = forward_record(emb, act, head)
+        evo(None, fwd)
+        if step == 10:
+            untrained_picks = evo.unfit_steps.max().item()
+        loss = (head(emb[:, :-1], emb[:, 1:]) - act[:, :3]).pow(2).mean()
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    assert untrained_picks == 0                            # incompetent judge: nobody is on notice
+    assert evo.skill() > 0.5
+    assert evo.fitness[:A].min() > 3 * evo.fitness[A:].max()
+    unfit = set((evo.unfit_steps >= evo.patience).nonzero().flatten().tolist())
+    assert unfit and unfit <= set(range(A, D))
+
+
+# --- selection rules ------------------------------------------------------------------
+
+
+def feed(evo, fitness, err=0.5, steps=1):
+    for _ in range(steps):
+        evo._update(torch.arange(evo.D), fitness.clone(), torch.tensor(err))
+
+
+def test_patience_restarts_when_a_slot_recovers():
+    evo = EvoTerm(4, 100, fitness_ema=0.0, patience=3)
+    low = torch.tensor([1.0, 0.0, 1.0, 1.0])
+    feed(evo, low, steps=2)
+    assert evo.pick() == []
+    feed(evo, torch.ones(4))
+    feed(evo, low, steps=2)
+    assert evo.pick() == []
+    feed(evo, low)
+    assert evo.pick() == [1]
+
+
+def test_cap_takes_the_least_fit_first():
+    evo = EvoTerm(5, 100, patience=1, max_resets=2)
+    feed(evo, torch.tensor([0.03, 1.0, 0.01, 0.02, 1.0]))
+    assert evo.pick() == [2, 3]
+
+
+def test_incompetent_judge_condemns_nobody():
+    evo = EvoTerm(4, 100, patience=1, min_skill=0.2)
+    feed(evo, torch.zeros(4), err=0.95, steps=5)           # R^2 = 0.10
+    assert evo.pick() == []
+
+
+def test_never_measured_slot_is_not_unfit():
+    evo = EvoTerm(4, 100, patience=1)
+    evo._update(torch.tensor([0]), torch.tensor([0.0]), torch.tensor(0.5))
+    assert evo.pick() == [0]
+
+
+def test_state_is_buffers_and_term_has_no_loss_or_parameters():
+    evo = EvoTerm(4, 100, n_slots=4)
+    assert list(evo.parameters()) == []
+    assert {"fitness", "threshold", "judge_err", "unfit_steps", "cooldown_left", "resets"} <= set(dict(evo.named_buffers()))
+    emb = torch.randn(8, 4, 4, requires_grad=True)
+    out = evo(None, forward_record(emb, torch.randn(8, 4, 2), IDMHead(4, 2)))
+    assert out["loss"] == 0 and not any(v.requires_grad for v in out.values())
+
+
+def test_validation_does_not_steer_selection():
+    evo = EvoTerm(4, 100).eval()
+    before = copy.deepcopy(evo.state_dict()), evo.gen.get_state()
+    evo(None, forward_record(torch.randn(8, 4, 4), torch.randn(8, 4, 2), IDMHead(4, 2)))
+    for k, v in evo.state_dict().items():
+        torch.testing.assert_close(v, before[0][k], rtol=0, atol=0, equal_nan=True)
+    assert torch.equal(evo.gen.get_state(), before[1])
+
+
+# --- reset ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("hidden", [192, 96])              # 192: no input layer (LeWM default); 96: input_proj
+def test_reset_changes_exactly_the_slots_entries(hidden, smoke_cfg, fake, tmp_path):
+    tr = trainer(smoke_cfg, fake, tmp_path, f"model.predictor.hidden_dim={hidden}", "evo.interval=1",
+                 "evo.patience=1", "evo.stop_frac=1.0")
+    batch = tr.to_device(next(iter(tr.data.train)))
+    for _ in range(2):
+        tr.train_step(batch)                               # fill AdamW's averages
+    evo, head = evo_of(tr), next(t for t in tr.terms if t.name == "idm").head
+    assert isinstance(tr.model.predictor.transformer.input_proj, nn.Linear) == (hidden != 192)
+    evo.unfit_steps.zero_()
+    evo.unfit_steps[5] = 10                                # exactly one condemned slot
+    evo.fitness[5] = 0.0
+
+    named = {id(p): n for n, p in [*tr.model.named_parameters(), *tr.terms.named_parameters()]}
+    before = {id(p): p.detach().clone() for p in tr.params}
+    state = {id(p): {k: v.clone() for k, v in tr.opt.state[p].items()} for p in tr.params}
+    groups = slot_entries(tr.model, head, 5, evo.D)
+    events = evo.edit_weights(ctx_of(tr, batch))
+    assert [e["slot"] for e in events] == [5]
+
+    touched = {}
+    for p, idx in [e for g in groups.values() for e in g]:
+        touched.setdefault(id(p), torch.zeros_like(p, dtype=torch.bool))[idx] = True
+    assert len(touched) == (7 if hidden == 192 else 6)     # 2 write + 2 guess + judge + 2 (or 1) predictor readers
+    for p in tr.params:
+        mask = touched.get(id(p), torch.zeros_like(p, dtype=torch.bool))
+        assert torch.equal(p[~mask], before[id(p)][~mask]), named[id(p)]
+        for k in ("exp_avg", "exp_avg_sq"):
+            assert torch.equal(tr.opt.state[p][k][~mask], state[id(p)][k][~mask]), named[id(p)]
+            assert (tr.opt.state[p][k][mask] == 0).all(), named[id(p)]
+        assert torch.equal(tr.opt.state[p]["step"], state[id(p)]["step"])
+    for p, idx in groups["read"] + groups["guess"]:
+        assert (p[idx] == 0).all()
+    W, row = groups["write"][0]
+    assert not torch.equal(W[row], before[id(W)][row])
+
+
+def test_reborn_slot_has_typical_spread_and_is_neutral(smoke_cfg, fake, tmp_path):
+    tr = trainer(smoke_cfg, fake, tmp_path, *TRIGGER, "evo.max_resets=1")
+    batch = tr.to_device(next(iter(tr.data.train)))
+    evo, head = evo_of(tr), next(t for t in tr.terms if t.name == "idm").head
+    evo.unfit_steps[5], evo.fitness[5] = 10, 0.0
+    assert len(evo.edit_weights(ctx_of(tr, batch))) == 1
+    tr.model.eval()
+    with torch.no_grad():
+        z = tr.model.encode(dict(batch))["emb"].flatten(0, 1)
+        others = torch.arange(evo.D) != 5
+        assert abs(z[:, 5].mean()) < 1e-3
+        torch.testing.assert_close(z[:, 5].std(), z[:, others].std(0).median(), rtol=0.05, atol=0)
+        nudged = z.clone()
+        nudged[:, 5] += 3.0
+        assert torch.equal(head(z, z), head(nudged, nudged))   # the judge ignores the newborn
+
+
+def test_reborn_slot_can_learn_again(smoke_cfg, fake, tmp_path):
+    """Zeroed readers must still get gradients, or a reset slot stays dead forever."""
+    tr = trainer(smoke_cfg, fake, tmp_path, "evo.patience=1", "evo.interval=1", "evo.stop_frac=1.0",
+                 "optimizer.lr=1e-3", "trainer.epochs=2", "trainer.max_steps=null")
+    batch = tr.to_device(next(iter(tr.data.train)))
+    for _ in range(4):                                         # step 1 has lr 0, and LeWM's block gates start at 0
+        tr.train_step(batch)
+    evo, head = evo_of(tr), next(t for t in tr.terms if t.name == "idm").head
+    evo.unfit_steps[5], evo.fitness[5] = 10, 0.0
+    evo.edit_weights(ctx_of(tr, batch))
+    evo.interval = 10**9                                       # no more resets
+    assert (head.net[0].weight[:, 5] == 0).all()
+    tr.train_step(batch)
+    for group in slot_entries(tr.model, head, 5, evo.D).values():
+        for p, idx in group:
+            assert p[idx].abs().sum() > 0
+
+
+def test_ema_target_copy_follows_the_reset(smoke_cfg, fake, tmp_path):
+    tr = trainer(smoke_cfg, fake, tmp_path, "anti_collapse=ema_target", "evo.interval=1", "evo.patience=1",
+                 "evo.stop_frac=1.0")
+    evo = evo_of(tr)
+    evo.unfit_steps[5], evo.fitness[5] = 10, 0.0
+    evo.edit_weights(ctx_of(tr, tr.to_device(next(iter(tr.data.train)))))
+    torch.testing.assert_close(tr.ema.projector.net[-1].weight[5], tr.model.projector.net[-1].weight[5])
+
+
+def test_cap_cooldown_and_stop_in_a_real_run(smoke_cfg, fake, tmp_path):
+    tr = trainer(smoke_cfg, fake, tmp_path, "trainer.epochs=2", "trainer.max_steps=null", *TRIGGER,
+                 "evo.n_slots=null", "evo.max_resets=3", "evo.cooldown=1000", "evo.stop_frac=0.5")
+    tr.fit()                                                  # 12 steps, resets allowed up to step 6
+    rows = list(csv.DictReader(open(tmp_path / "evo_events.csv")))
+    per_step = {}
+    for r in rows:
+        per_step.setdefault(int(r["step"]), []).append(int(r["slot"]))
+    assert set(per_step) == {1, 2, 3, 4, 5, 6} and all(len(v) == 3 for v in per_step.values())
+    slots = [s for v in per_step.values() for s in v]
+    assert len(set(slots)) == len(slots)                      # cooldown: nobody is reset twice
+    assert evo_of(tr).resets.sum() == len(slots)
+
+
+# --- wiring ---------------------------------------------------------------------------------
+
+
+def test_off_by_default_and_needs_the_idm_judge(smoke_cfg):
+    assert build_evo(smoke_cfg(), 10) == []
+    assert "evo" not in smoke_cfg("aux_loss=idm").run_name
+    with pytest.raises(ValueError, match="aux_loss=idm"):
+        build_evo(smoke_cfg("evo.enabled=true"), 10)
+    assert smoke_cfg(*IDM_EVO).run_name == "smoke-sigreg-idm-evo-s0"
+    assert smoke_cfg(*IDM_EVO, "sur.enabled=true").run_name == "smoke-sigreg-idm-sur-evo-s0"
+
+
+def test_measuring_without_resets_does_not_change_training(smoke_cfg, fake, tmp_path):
+    """Fitness is only a measurement: same weights as plain IDM until a reset fires."""
+    plain = Trainer(smoke_cfg("aux_loss=idm"), data=fake(), run_dir=tmp_path / "a")
+    plain.fit()                                                # finish before building the next: building reseeds
+    evo = trainer(smoke_cfg, fake, tmp_path / "b")
+    evo.fit()
+    assert evo_of(evo).fitness.isfinite().any()
+    for p, q in zip(plain.model.parameters(), evo.model.parameters()):
+        assert torch.equal(p, q)
+
+
+def test_full_arm_runs_and_logs(smoke_cfg, fake, tmp_path):
+    tr = trainer(smoke_cfg, fake, tmp_path, "sur.enabled=true", "sur.m=0.5", "sur.g_max=1.19", "sur.check_every=0",
+                 *TRIGGER)
+    tr.fit()
+    rows = list(csv.DictReader(open(tmp_path / "train.csv")))
+    assert {"evo/fit_mean", "evo/threshold", "evo/judge_skill", "evo/n_resets", "sur/floor", "idm/enc_loss"} <= set(rows[0])
+    assert float(rows[-1]["evo/n_resets"]) > 0

@@ -18,6 +18,12 @@ Rules a LossTerm follows:
     should be a buffer or a plain float, not an nn.Parameter.
   - after_step(step) runs after each optimizer step, outside autograd, e.g.
     for SUR's Lagrange multiplier updates.
+  - edit_weights(ctx) runs last in the step, for the rare term that must change
+    weights directly (evo's slot resets). It gets the optimizer too, so it can
+    clear the matching optimizer state. Returns one dict per edit; the loop
+    writes each to <term name>_events.csv. Default: do nothing.
+  - A term that needs another term (evo needs the IDM head) looks it up by name
+    in fwd.terms / ctx.terms at call time, so build order doesn't matter.
 """
 
 from __future__ import annotations
@@ -41,6 +47,19 @@ class Forward:
     pred_emb: torch.Tensor  # (B, H, D)  predictor guesses of the next notes
     tgt_emb: torch.Tensor   # (B, H, D)  the notes it should have guessed
     extra: dict = field(default_factory=dict)
+    terms: dict = field(default_factory=dict)  # every active LossTerm by name
+
+
+@dataclass
+class StepContext:
+    """What edit_weights may look at and change, after one optimizer step."""
+
+    step: int                    # optimizer steps done so far
+    model: nn.Module
+    terms: dict                  # every active LossTerm by name
+    opt: torch.optim.Optimizer
+    batch: dict                  # the batch of this step, on the device
+    ema: nn.Module | None = None # the EMA target copy, if anti_collapse=ema_target
 
 
 class LossTerm(nn.Module):
@@ -52,3 +71,6 @@ class LossTerm(nn.Module):
     @torch.no_grad()
     def after_step(self, step: int) -> None:
         pass
+
+    def edit_weights(self, ctx: StepContext) -> list[dict]:
+        return []
