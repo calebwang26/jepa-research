@@ -5,7 +5,8 @@
 CI: t-distribution, mean +/- t(0.975, n-1) * sd / sqrt(n), sd with n-1. With one seed
 there is no CI ("n=1"). CLAUDE.md rule, checked against each baseline arm
 (*-sigreg-none, *-sigreg-idm): if the rotation probes improve but dream drift at
-k=10 gets worse, the arm is marked "not a win".
+k=10 gets worse, the arm is marked "not a win". The rule is checked twice, with
+normalized drift and with drift in cube position (cm), and disagreements are flagged.
 """
 from __future__ import annotations
 
@@ -21,9 +22,14 @@ HEADLINE = [
     "probe/rotation_mean/linear", "probe/rotation_mean/knn", "probe/rotation_mean/trees",
     "drift/k1/model", "drift/k5/model", "drift/k10/model",
     "drift/k1/copy_last", "drift/k5/copy_last", "drift/k10/copy_last",
+    "pdrift/k1/pos_cm/model", "pdrift/k5/pos_cm/model", "pdrift/k10/pos_cm/model",
+    "pdrift/k10/pos_cm/copy_last", "pdrift/k10/pos_cm/reader",
+    "pdrift/k1/pos_self_cm/model", "pdrift/k5/pos_self_cm/model", "pdrift/k10/pos_self_cm/model",
+    "pdrift/k10/pos_self_cm/copy_last",
+    "pdrift/k10/yaw_self_deg/model", "pdrift/k10/yaw_self_deg/copy_last",
     "health/effective_rank", "health/dead_slots",
 ]
-PROBE_KEY, DRIFT_KEY = "probe/rotation_mean/linear", "drift/k10/model"
+PROBE_KEY, DRIFT_KEY, POS_DRIFT_KEY = "probe/rotation_mean/linear", "drift/k10/model", "pdrift/k10/pos_cm/model"
 BASELINE_SUFFIXES = ("-sigreg-none", "-sigreg-idm")
 
 
@@ -80,7 +86,15 @@ def verdicts(stats: dict) -> list[str]:
                 continue
             dp, dd = p[0] - bp[0], d[0] - bd[0]
             tag = "**not a win** (probes up, drift worse)" if dp > 0 and dd > 0 else "ok by the drift rule"
-            lines.append(f"- {arm} vs {b}: rotation probe {dp:+.3f}, drift k=10 {dd:+.3f}: {tag}")
+            line = f"- {arm} vs {b}: rotation probe {dp:+.3f}, drift k=10 {dd:+.3f}: {tag}"
+            q, bq = stats[arm].get(POS_DRIFT_KEY), stats[b].get(POS_DRIFT_KEY)
+            if q and bq and not math.isnan(q[0]) and not math.isnan(bq[0]):
+                dq = q[0] - bq[0]
+                tag2 = "**not a win** (probes up, drift worse)" if dp > 0 and dq > 0 else "ok by the drift rule"
+                line += f"; position drift k=10 {dq:+.2f} cm: {tag2}"
+                if tag2 != tag:
+                    line += " (**the two drift measures disagree**)"
+            lines.append(line)
     return lines
 
 
@@ -102,7 +116,13 @@ def summarize(folder: Path) -> str:
     out = ["# Evaluation summary", "",
            "Mean ± 95% CI over seeds (t-distribution). Planning success in %. Drift: error of the imagined note "
            "k steps ahead, divided by the spread of real notes (0 = perfect, 1 = no better than the average note); "
-           "copy_last = always guessing the last real note.", ""]
+           "copy_last = always guessing the last real note. "
+           "pdrift = the same drift in physical units, so arms with differently shaped notes share one ruler: "
+           "a linear reader (fitted per run on the probe episodes) turns notes into cube position and yaw, scored "
+           "on clips from other held-out episodes. pos_cm = read(imagined) vs the true cube position; "
+           "pos_cm/reader = read(real note) vs truth, the reader's own floor; pos_self_cm and yaw_self_deg = "
+           "read(imagined) vs read(real note), the imagination alone (yaw is secondary: it is read far less well "
+           "than position).", ""]
     seeds = {a: sorted(r["seed"] for r in arms[a] if r["seed"] is not None) for a in names}
     partial = [r["name"] for a in names for r in arms[a] if r.get("partial")]
     out.append("| metric | " + " | ".join(f"{a} (seeds {','.join(map(str, seeds[a]))})" if seeds[a] else a for a in names) + " |")

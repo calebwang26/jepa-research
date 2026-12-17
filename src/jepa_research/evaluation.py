@@ -96,7 +96,7 @@ def drift_clip_indices(dataset, episodes: np.ndarray, n: int, seed: int) -> np.n
     ci = np.asarray(dataset.clip_indices)
     pool = np.flatnonzero(np.isin(ci[:, 0], episodes))
     rng = np.random.default_rng(seed)
-    return np.sort(rng.choice(pool, size=min(n, len(pool)), replace=False))
+    return np.sort(rng.choice(pool, size=min(n, len(pool)), replace=False)).astype(np.int64)
 
 
 # ----------------------------------------------------------------------------- dream drift
@@ -154,16 +154,123 @@ class DriftAccumulator:
 
 
 @torch.no_grad()
-def measure_drift(model, loader, history: int, k_max: int, img_size: int, device) -> dict:
-    acc = DriftAccumulator(k_max)
+def imagine_batches(model, loader, history: int, k_max: int, img_size: int, device):
+    """For each batch of clips: (real notes (B, T, D), imagined notes (B, k_max, D))."""
     for batch in loader:
         px = batch["pixels"].to(device)
         px = prepare_pixels(px, img_size) if px.dtype == torch.uint8 else px
         act = torch.nan_to_num(batch["action"].to(device).float(), 0.0)  # NaN at episode ends, as in training
         info = model.encode({"pixels": px, "action": act})
         emb, act_emb = info["emb"], info["act_emb"]
-        pred = open_loop(model, emb, act_emb, history, k_max)
+        yield emb, open_loop(model, emb, act_emb, history, k_max)
+
+
+def measure_drift(model, loader, history: int, k_max: int, img_size: int, device) -> dict:
+    acc = DriftAccumulator(k_max)
+    for emb, pred in imagine_batches(model, loader, history, k_max, img_size, device):
         acc.add(pred, emb[:, history : history + k_max], emb[:, history - 1])
+    return acc.result()
+
+
+# ----------------------------------------------------------------------------- drift in physical units
+# Normalized drift divides by the spread of each run's own notes, so two arms with
+# differently shaped notes (rank 60 vs 93) are not measured on the same ruler. Here
+# a linear reader turns notes into the cube's position (cm) and yaw (degrees), units
+# that mean the same for every arm. The reader is fitted on the probe episodes only
+# and scored on clips from other held-out episodes, never on the clips it was fitted on.
+
+
+class StateReader:
+    """Ridge map from a note to cube position (m) and cube yaw (as cos 4θ, sin 4θ: a
+    cube looks the same every 90 deg), fitted on real notes."""
+
+    def __init__(self, z: np.ndarray, cube_pos: np.ndarray, cube_yaw: np.ndarray):
+        from sklearn.linear_model import RidgeCV
+        from sklearn.preprocessing import StandardScaler
+
+        self.scaler = StandardScaler().fit(z)
+        self.ridge = RidgeCV(alphas=np.logspace(-3, 3, 13), alpha_per_target=True).fit(
+            self.scaler.transform(z), state_vector(cube_pos, cube_yaw))
+
+    def __call__(self, z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(..., D) notes -> position (..., 3) in m, yaw (...) in radians."""
+        lead = z.shape[:-1]
+        y = self.ridge.predict(self.scaler.transform(z.reshape(-1, z.shape[-1]))).reshape(*lead, 5)
+        return y[..., :3], np.arctan2(y[..., 4], y[..., 3]) / 4
+
+
+def state_vector(cube_pos: np.ndarray, cube_yaw: np.ndarray) -> np.ndarray:
+    pos = np.asarray(cube_pos).reshape(len(cube_pos), -1)[:, :3]
+    yaw = np.asarray(cube_yaw).reshape(-1)
+    return np.column_stack([pos, np.cos(4 * yaw), np.sin(4 * yaw)])
+
+
+def clip_states(dataset, idx, h5_path) -> tuple[np.ndarray, np.ndarray]:
+    """True cube position (N, T, 3) and yaw (N, T) for the frames of clips `idx`,
+    from the same rows the loader reads (FrameClips.frame_rows)."""
+    import h5py
+    import hdf5plugin  # noqa: F401
+
+    rows = np.array([dataset.frame_rows(int(i)) for i in idx])
+    with h5py.File(Path(h5_path).expanduser(), "r") as f:
+        pos = f["privileged_block_0_pos"][:]
+        yaw = f["privileged_block_0_yaw"][:]
+    return pos[rows][..., :3], yaw[rows].reshape(rows.shape)
+
+
+def yaw_gap_deg(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Angle between two cube yaws, up to the cube's 90 deg symmetry, in degrees (0..45)."""
+    return np.degrees(fold(a - b, np.pi / 2))
+
+
+class StateDriftAccumulator:
+    """Mean errors, per horizon k, in physical units:
+    pos_cm       |read(imagined) - true position|   (a: against the real world)
+    pos_self_cm  |read(imagined) - read(real note)| (b: the imagination alone; the reader's own error cancels)
+    yaw_self_deg  as pos_self, for cube yaw (secondary: yaw is read much less well than position)
+    Each with copy_last (the last real note, read) as the reference; pos_cm also with
+    `reader` = read(real note) vs truth, the floor set by the reader itself."""
+
+    def __init__(self, k_max: int):
+        self.k_max = k_max
+        self.sums = {}
+        self.n = 0
+
+    def _add(self, key, v):
+        self.sums[key] = self.sums.get(key, 0) + v.sum(0)
+
+    def add(self, read, real_notes, pred, history, true_pos):
+        """real_notes (B, T, D), pred (B, k, D) numpy; true_pos (B, T, 3)."""
+        k = self.k_max
+        p_pred, y_pred = read(pred)
+        p_real, y_real = read(real_notes[:, history : history + k])
+        p_last, y_last = read(real_notes[:, history - 1])
+        p_last, y_last = p_last[:, None], y_last[:, None]
+        truth = true_pos[:, history : history + k]
+        cm = lambda a, b: 100 * np.linalg.norm(a - b, axis=-1)  # noqa: E731
+        self._add("pos_cm/model", cm(p_pred, truth))
+        self._add("pos_cm/copy_last", cm(p_last, truth))
+        self._add("pos_cm/reader", cm(p_real, truth))
+        self._add("pos_self_cm/model", cm(p_pred, p_real))
+        self._add("pos_self_cm/copy_last", cm(p_last, p_real))
+        self._add("yaw_self_deg/model", yaw_gap_deg(y_pred, y_real))
+        self._add("yaw_self_deg/copy_last", yaw_gap_deg(np.broadcast_to(y_last, y_real.shape), y_real))
+        self.n += len(pred)
+
+    def result(self) -> dict:
+        return {key: v / self.n for key, v in self.sums.items()} | {"n_clips": self.n}
+
+
+def measure_state_drift(model, loader, read: StateReader, true_pos: np.ndarray, history: int, k_max: int,
+                        img_size: int, device) -> dict:
+    """true_pos: (N, T, 3), in the loader's order (shuffle=False)."""
+    acc = StateDriftAccumulator(k_max)
+    i = 0
+    for emb, pred in imagine_batches(model, loader, history, k_max, img_size, device):
+        b = len(emb)
+        acc.add(read, emb.float().cpu().numpy(), pred.float().cpu().numpy(), history, true_pos[i : i + b])
+        i += b
+    assert i == len(true_pos), (i, len(true_pos))
     return acc.result()
 
 

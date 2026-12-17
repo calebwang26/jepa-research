@@ -111,6 +111,12 @@ class FrameClips(torch.utils.data.Dataset):
     def get_dim(self, col: str) -> int:
         return self.base.get_dim(col)
 
+    def frame_rows(self, idx: int) -> list[int]:
+        """The recording rows of the frames clip `idx` keeps (one per model step)."""
+        ep, start = self.clip_indices[idx]
+        g = int(self.base.offsets[ep]) + int(start)
+        return [g + k * self.frameskip for k in range(self.num_steps)]
+
     def __getitem__(self, idx: int) -> dict:
         ep, start = self.clip_indices[idx]
         b = self.base
@@ -121,8 +127,7 @@ class FrameClips(torch.utils.data.Dataset):
             steps = b._load_slice(ep, start, start + b.span)
         finally:
             b._keys = keys
-        g = int(b.offsets[ep]) + start
-        rows = [g + k * self.frameskip for k in range(self.num_steps)]
+        rows = self.frame_rows(idx)
         for col in self.pixel_keys:
             d = b.h5_file[col]
             frames = np.stack([d[r] for r in rows])  # one read per kept frame
