@@ -10,7 +10,7 @@ What one training step does (the same recipe as LeWM's Lightning code; the
 parity test in tests/test_parity.py checks that step for step):
   1. encode every frame of the clip into a note z         (LeWM's model.encode)
   2. predict notes 2..4 from notes 1..3 and their actions  (LeWM's model.predict)
-  3. loss = prediction error + every extra LossTerm         (anti_collapse, aux_loss, later SUR)
+  3. loss = prediction error + every extra LossTerm         (anti_collapse, aux_loss, sur)
      steps 1-3 run under bf16 autocast (= Lightning's precision "bf16-mixed")
   4. backpropagate, clip the total gradient norm to 1.0
   5. AdamW step, then advance the learning-rate schedule (once per batch)
@@ -33,7 +33,7 @@ from omegaconf import DictConfig, OmegaConf
 from .data import build_data
 from .lewm import REPO_ROOT, build_model, model_config
 from .metrics import dead_slots, effective_rank
-from .regularizers import EMATarget, Forward, LossTerm, build_anti_collapse, build_aux
+from .regularizers import EMATarget, Forward, LossTerm, build_anti_collapse, build_aux, build_sur
 from .runlog import RunLog
 
 BASE_CONFIG = REPO_ROOT / "configs" / "base.yaml"
@@ -50,7 +50,8 @@ def load_config(args: list[str]) -> DictConfig:
         else:
             cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist([a]))
     if not cfg.get("run_name"):
-        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{cfg.aux_loss}-s{cfg.seed}"
+        sur = "-sur" if cfg.get("sur") and cfg.sur.get("enabled") else ""
+        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{cfg.aux_loss}{sur}-s{cfg.seed}"
     return cfg
 
 
@@ -153,7 +154,8 @@ class Trainer:
         self.model = build_model(self.model_cfg).to(self.device)
         packed_action = cfg.data.dataset.frameskip * self.data.action_dim
         anti_terms, self.ema = build_anti_collapse(cfg, self.model, self.total_steps)
-        self.terms = torch.nn.ModuleList(anti_terms + build_aux(cfg, packed_action)).to(self.device)
+        terms = anti_terms + build_aux(cfg, packed_action) + build_sur(cfg)
+        self.terms = torch.nn.ModuleList(terms).to(self.device)
         if self.ema is not None:
             self.ema.to(self.device)
 

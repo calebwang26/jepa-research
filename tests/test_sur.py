@@ -1,0 +1,183 @@
+"""SUR on inputs where we know the right answer (brief Section 5)."""
+
+from __future__ import annotations
+
+import pytest
+import torch
+from torch import nn
+
+from jepa_research.lewm import build_model, model_config
+from jepa_research.regularizers.base import Forward
+from jepa_research.regularizers.sur import SURTerm, build_sur, dream
+from jepa_research.train import Trainer, load_config
+
+
+class LinearDream(nn.Module):
+    """A toy world model whose next note is z_last @ W + a_last. Column i of W is
+    exactly slot i's effect, so we know every r_i in closed form."""
+
+    def __init__(self, W: torch.Tensor):
+        super().__init__()
+        self.W = nn.Parameter(W.clone())
+        self.predictor, self.pred_proj, self.action_encoder = nn.Identity(), nn.Identity(), nn.Identity()
+
+    def predict(self, emb, act_emb):
+        return emb @ self.W + act_emb  # (B, H, D): position t predicts t+1
+
+
+def toy_fwd(B=256, H=3, T=4, D=6, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    emb = torch.randn(B, T, D, generator=g)
+    act = 0.1 * torch.randn(B, T, D, generator=g)
+    return Forward(emb, act, None, emb[:, :H], act[:, :H], emb[:, 1:], emb[:, 1:])
+
+
+def tiny_lewm(seed=0):
+    torch.manual_seed(seed)
+    cfg = load_config([str(__import__("pathlib").Path(__file__).parents[1] / "configs" / "smoke.yaml")])
+    return build_model(model_config(cfg, 2)), cfg.embed_dim
+
+
+# --- the hard rule: thresholds never get gradients -------------------------------
+
+
+def test_thresholds_and_lambdas_are_buffers_not_parameters():
+    t = SURTerm(6, [1, 2], m=0.3, g_max=1.5)
+    params = dict(t.named_parameters())
+    buffers = dict(t.named_buffers())
+    for name in ("m", "g_max", "lambda_f", "lambda_c"):
+        assert name not in params and name in buffers
+        assert not buffers[name].requires_grad
+
+
+def test_training_never_moves_thresholds():
+    model = LinearDream(torch.eye(6))
+    t = SURTerm(6, [1, 2], n_slots=6, batch_subset=None, m=5.0, g_max=0.5)
+    opt = torch.optim.SGD([*model.parameters(), *t.parameters()], lr=0.1)
+    for _ in range(5):
+        out = t(model, toy_fwd())
+        opt.zero_grad()
+        out["loss"].backward()
+        opt.step()
+        t.after_step(0)
+    assert t.m.item() == 5.0 and t.g_max.item() == 0.5
+
+
+# --- the measurement is right ------------------------------------------------------
+
+
+def test_effect_matches_closed_form_on_a_linear_dream():
+    # z_next = z @ W: nudging slot i by sigma_i moves the 1-step future by sigma_i * ||W[i, :]||
+    D = 6
+    W = torch.diag(torch.tensor([1.0, 0.5, 0.0, 2.0, 1.0, 1.0]))
+    model, fwd = LinearDream(W), toy_fwd(D=D)
+    t = SURTerm(D, [1], n_slots=D, batch_subset=None, m=0.0)
+    slots = torch.arange(D)
+    r, base, scale, sigma = t.slot_effects(model, fwd.ctx_emb, fwd.act_emb, slots)
+    expected = sigma * W.norm(dim=1) / scale[0]
+    torch.testing.assert_close(r[:, 0], expected, rtol=1e-4, atol=1e-6)
+    assert r[2, 0] == 0                                  # the dead slot reads as dead
+
+
+def test_jvp_agrees_with_actually_nudging_the_real_predictor():
+    model, D = tiny_lewm()
+    fwd = toy_fwd(B=16, D=D)
+    t = SURTerm(D, [1, 2], n_slots=4, batch_subset=None, m=0.1, check_every=1)
+    out = t(model, fwd)
+    assert out["jvp_gap"] < 0.05                         # first-order estimate within 5%
+
+
+def test_growth_ratio_sees_snowballing():
+    # W = 2I doubles every nudge each dream step: r(2) / r(1) ~ 2 (spread grows too, so a bit less)
+    D = 4
+    calm = SURTerm(D, [1, 2], n_slots=D, batch_subset=None, m=0.0, g_max=1.0)
+    out_calm = calm(LinearDream(0.5 * torch.eye(D)), toy_fwd(D=D))
+    out_wild = calm(LinearDream(torch.diag(torch.tensor([0.5, 0.5, 0.5, 3.0]))), toy_fwd(D=D))
+    assert out_calm["grow"] == 0
+    assert out_wild["grow"] > 0
+
+
+# --- the penalties do what they should -------------------------------------------
+
+
+def test_no_penalty_when_every_slot_is_healthy():
+    t = SURTerm(6, [1, 2], n_slots=6, batch_subset=None, m=0.01, g_max=10.0)
+    out = t(LinearDream(torch.eye(6)), toy_fwd())
+    assert out["loss"] == 0 and out["frac_below_m"] == 0
+
+
+def test_dead_slot_gets_pushed_up():
+    D = 6
+    W = torch.eye(D)
+    W[2, 2] = 1e-3                                        # slot 2 does almost nothing
+    # (exactly 0 would give no gradient: ||x|| has no slope at x = 0; see sur.py)
+    model = LinearDream(W)
+    t = SURTerm(D, [1], n_slots=D, batch_subset=None, m=0.3)
+    opt = torch.optim.SGD(model.parameters(), lr=0.5)
+    fwd = toy_fwd(D=D)
+    r0 = t.slot_effects(model, fwd.ctx_emb, fwd.act_emb, torch.tensor([2]))[0].item()
+    for _ in range(50):
+        out = t(model, fwd)
+        opt.zero_grad()
+        out["loss"].backward()
+        opt.step()
+    r1 = t.slot_effects(model, fwd.ctx_emb, fwd.act_emb, torch.tensor([2]))[0].item()
+    assert r0 < 0.01 and r1 > 0.2
+
+
+def test_lambda_climbs_only_while_violated_and_never_goes_negative():
+    t = SURTerm(6, [1], n_slots=6, batch_subset=None, m=100.0, lambda_init=1.0, lambda_lr=0.1)
+    t(LinearDream(torch.eye(6)), toy_fwd())
+    t.after_step(1)
+    assert t.lambda_f > 1.0                               # far below the floor -> weight goes up
+    ok = SURTerm(6, [1], n_slots=6, batch_subset=None, m=0.0, lambda_init=0.0, lambda_lr=0.1)
+    ok(LinearDream(torch.eye(6)), toy_fwd())
+    ok.after_step(1)
+    assert ok.lambda_f == 0.0
+
+
+def test_noise_mode_sets_m_from_prediction_error():
+    t = SURTerm(6, [1], n_slots=6, batch_subset=None, m="noise")
+    fwd = toy_fwd()
+    t(LinearDream(torch.eye(6)), fwd)
+    assert torch.isfinite(t.m) and t.m > 0
+
+
+def test_horizon_longer_than_clip_is_refused():
+    t = SURTerm(6, [1, 3], m=0.1)                         # 3 steps needs 3 + 2 = 5 frames
+    with pytest.raises(ValueError, match="num_preds"):
+        t(LinearDream(torch.eye(6)), toy_fwd(T=4))
+
+
+def test_eval_mode_is_restored():
+    model, D = tiny_lewm()
+    model.train()
+    SURTerm(D, [1, 2], n_slots=2, m=0.1)(model, toy_fwd(B=8, D=D))
+    assert model.predictor.training and model.pred_proj.training
+
+
+def test_dream_matches_lewm_rollout_order():
+    # step 2 must see [z1, z2, zhat3] with actions [a1, a2, a3]
+    D = 3
+    model = LinearDream(torch.eye(D))
+    fwd = toy_fwd(D=D)
+    p1, p2 = dream(model, fwd.ctx_emb, fwd.act_emb, [1, 2])
+    torch.testing.assert_close(p1, fwd.ctx_emb[:, -1] + fwd.act_emb[:, 2])
+    torch.testing.assert_close(p2, p1 + fwd.act_emb[:, 3])
+
+
+# --- wiring --------------------------------------------------------------------------
+
+
+def test_off_by_default_and_on_by_switch(smoke_cfg):
+    assert build_sur(smoke_cfg()) == []
+    assert len(build_sur(smoke_cfg("sur.enabled=true"))) == 1
+    assert smoke_cfg("sur.enabled=true").run_name.endswith("-sur-s0")
+
+
+def test_training_with_sur_runs_and_logs(smoke_cfg, fake, tmp_path):
+    tr = Trainer(smoke_cfg("sur.enabled=true", "sur.m=0.5", "sur.check_every=1"), data=fake(), run_dir=tmp_path)
+    logs = tr.train_step(tr.to_device(next(iter(tr.data.train))))
+    for k in ("sur/loss", "sur/r_mean", "sur/lambda_f", "sur/jvp_gap"):
+        assert k in logs
+    assert torch.isfinite(logs["loss"])
