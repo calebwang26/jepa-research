@@ -177,6 +177,7 @@ def test_load_model_from_epoch_weights_and_resume(smoke_cfg, fake, tmp_path):
     model, _ = ev.load_model(tmp_path / "checkpoints" / "resume.pt")
     cfg = json.loads((tmp_path / "checkpoints" / "config.json").read_text())
     p = ev.export_weights(model, cfg, tmp_path / "exp")
+    assert p.is_absolute()
     with torch.no_grad():
         torch.testing.assert_close(load_pretrained(str(p)).eval().encode(dict(batch))["emb"], want)
 

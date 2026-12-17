@@ -78,7 +78,7 @@ def export_weights(model: torch.nn.Module, model_cfg: dict, folder: Path) -> Pat
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "config.json").write_text(json.dumps(model_cfg, indent=2))
     torch.save(model.state_dict(), folder / "weights.pt")
-    return folder / "weights.pt"
+    return (folder / "weights.pt").resolve()  # absolute: stable-worldmodel resolves relative names under its cache
 
 
 # ----------------------------------------------------------------------------- held-out data
