@@ -158,3 +158,10 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - Whether dormant units *cause* lost plasticity or are only a symptom is still open (survey 2411.04832), so a low fitness alone doesn't prove a reset will help.
   - **Cost:** 7.5 ms per step vs ~3,900 ms for SUR (real model size, CPU, the extra term alone). GPU cost not measured.
   - New hook `LossTerm.edit_weights(ctx)`: gives a term the optimizer after each step. Every reset is a row in `evo_events.csv`. Design checks: `scripts/evo_design/`.
+- **2026-12-17** Evo's dream veto (`evo.dream_veto`, off by default, run name `-evoveto`). It covers evo's biggest known risk: the judge only knows about actions, so it could erase a slot that tracks a resting cube.
+  - **Rule:** an unfit slot is reset only if the dream doesn't use it either. "Use" is SUR's own r_i, one step ahead, on the current batch. The bar is 0.5 × one slot's equal share of the model's error: half of SUR's floor, because wrongly sparing a slot is cheap and wrongly erasing one isn't.
+  - A spared slot starts its 2,000-step patience again, so it gets re-examined, not a free pass. Spared slots don't use up the reset cap. Every decision is a row in `evo_events.csv` (`action` = reset or spared).
+  - **Does it still reset anything?** On the published Two-Room model, yes: of 66 slots the judge calls unfit, 22–27 are also unused by the dream (four batches, `scripts/evo_design/veto_overlap.py`). With the bar at SUR's full floor it would be 47–51.
+  - **Run it without SUR's floor** (`sur.enabled=false`, or `sur.m=0` to keep only the growth ceiling). The floor pushes the dream to use every slot, so the veto would tend to block every reset. The code warns about this combination.
+  - **Trade-off:** the veto is the model's own opinion again. Junk that the dream happens to use is kept.
+  - Tested with planted slots: the judge ignores two, the dream uses one of them. Without the veto both are erased; with it only the unused one. Not yet trained on real data.

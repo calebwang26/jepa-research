@@ -63,6 +63,8 @@ def load_config(args: list[str]) -> DictConfig:
     if not cfg.get("run_name"):
         sur = "-sur" if cfg.get("sur") and cfg.sur.get("enabled") else ""
         evo = "-evo" if cfg.get("evo") and cfg.evo.get("enabled") else ""
+        if evo and cfg.evo.get("dream_veto"):
+            evo = "-evoveto"
         cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{cfg.aux_loss}{sur}{evo}-s{cfg.seed}"
     return cfg
 

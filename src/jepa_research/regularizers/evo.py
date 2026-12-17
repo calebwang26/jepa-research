@@ -51,9 +51,20 @@ What a reset of slot i touches (`slot_entries`):
               because the old guess is about a slot that no longer exists.
   EMA target  if there is one, its copy of the written row is synced.
 
+The dream veto (dream_veto=true): the judge only knows about ACTIONS, so a slot that
+holds something real but unrelated to them (a resting cube) looks unfit. With the
+veto, an unfit slot is reset only if the dream doesn't use it either. Use is SUR's
+own measurement, r_i at horizon 1, taken on the current batch just before a reset:
+    spared if r_i >= veto_frac * min(prediction error / spread, 1) / sqrt(D)
+  i.e. a fraction of SUR's floor. veto_frac = 0.5, below SUR's 1.0, because a
+  wrongly spared slot costs little and a wrongly erased one costs a lot. A spared
+  slot starts its patience again, so it is re-examined later, not exempt forever.
+  SUR's floor pushes EVERY slot to be used by the dream, so together with the veto
+  it tends to block all resets. Use the veto without the floor (sur off, or sur.m=0).
+
 Known limits:
-  - The judge only knows about ACTIONS. A slot that holds something real but
-    unrelated to actions (a static goal, a memory cue) looks unfit.
+  - Without the veto, real but action-unrelated slots can be erased (see above).
+    With it, junk the dream happens to use is kept: the veto is the model's own opinion.
   - AdamW's step counter is shared by a whole weight matrix, so it can't be reset
     for one row. Reborn entries take steps of up to ~6x the normal size for the
     first few dozen updates (fresh averages without fresh bias correction).
@@ -61,12 +72,15 @@ Known limits:
 
 from __future__ import annotations
 
+import warnings
+
 import torch
 from omegaconf import DictConfig
 from torch import nn
+from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from .base import Forward, LossTerm, StepContext
-from .sur import _EvalMode, spread
+from .sur import SURTerm, _EvalMode, spread
 
 Entry = tuple[nn.Parameter, tuple]  # (weight matrix or bias, index of the slot's entries in it)
 
@@ -122,6 +136,8 @@ class EvoTerm(LossTerm):
         max_resets: int = 2,
         cooldown: int = 5000,
         stop_frac: float = 0.7,
+        dream_veto: bool = False,
+        veto_frac: float = 0.5,
         seed: int = 0,
     ):
         super().__init__()
@@ -132,6 +148,7 @@ class EvoTerm(LossTerm):
         self.patience, self.interval = patience, interval
         self.max_resets, self.cooldown = max_resets, cooldown
         self.last_reset_step = int(stop_frac * total_steps)
+        self.dream_veto, self.veto_frac = dream_veto, veto_frac
 
         # all selection state is buffers: saved with checkpoints, never trained
         D = embed_dim
@@ -141,6 +158,7 @@ class EvoTerm(LossTerm):
         self.register_buffer("unfit_steps", torch.zeros(D, dtype=torch.long))    # steps in a row below threshold
         self.register_buffer("cooldown_left", torch.zeros(D, dtype=torch.long))
         self.register_buffer("resets", torch.zeros(D, dtype=torch.long))         # times each slot was reborn
+        self.register_buffer("spared", torch.zeros(D, dtype=torch.long))         # times the dream veto saved it
         self.gen = torch.Generator().manual_seed(seed)  # own RNG: doesn't shift other randomness
 
     # ---------------------------------------------------------------- 1. fitness
@@ -203,10 +221,10 @@ class EvoTerm(LossTerm):
         self.unfit_steps.copy_(torch.where(unfit, self.unfit_steps + 1, 0))
         self.cooldown_left.sub_(1).clamp_min_(0)
 
-    def pick(self) -> list[int]:
-        """Slots to reset now: out of patience, least fit first, at most max_resets."""
+    def condemned(self) -> list[int]:
+        """Every slot that is out of patience, least fit first."""
         out = (self.unfit_steps >= self.patience).nonzero().flatten()
-        return out[self.fitness[out].argsort()][: self.max_resets].tolist()
+        return out[self.fitness[out].argsort()].tolist()
 
     def _logs(self) -> dict:
         known = ~torch.isnan(self.fitness)
@@ -220,6 +238,7 @@ class EvoTerm(LossTerm):
             "frac_below": (fit < self.threshold).float().mean() if len(fit) else nan,
             "max_unfit_steps": self.unfit_steps.max().float(),
             "n_resets": self.resets.sum().float(),
+            "n_spared": self.spared.sum().float(),
         }
 
     # ---------------------------------------------------------------- 3. variation
@@ -227,24 +246,67 @@ class EvoTerm(LossTerm):
     def edit_weights(self, ctx: StepContext) -> list[dict]:
         if ctx.step % self.interval or ctx.step > self.last_reset_step:
             return []
-        chosen = self.pick()
-        if not chosen:
+        condemned = self.condemned()
+        if not condemned:
             return []
         head = ctx.terms["idm"].head
         hidden = self._projector_hidden(ctx)
         z = _last_linear(ctx.model.projector, self.D, "model.projector")(hidden)
         typical_std = z.std(dim=0).median()
+
+        # Decide first, then operate: every veto is judged on the model before this round's resets
+        verdicts = self._verdicts(ctx, z, condemned)
         events = []
-        for i in chosen:
-            events.append({"slot": i, "fitness": self.fitness[i].item(), "threshold": self.threshold.item(),
+        for i, spare, use, bar in verdicts:
+            events.append({"slot": i, "action": "spared" if spare else "reset",
+                           "fitness": self.fitness[i].item(), "threshold": self.threshold.item(),
                            "judge_skill": self.skill().item(), "unfit_steps": self.unfit_steps[i].item(),
-                           "times_reset": self.resets[i].item() + 1})
+                           "dream_use": use, "dream_bar": bar,
+                           "times_reset": self.resets[i].item() + (not spare)})
+            self.unfit_steps[i] = 0
+            if spare:
+                self.spared[i] += 1
+                continue
             self._rebirth(ctx, head, i, hidden, typical_std)
             self.fitness[i] = float("nan")
-            self.unfit_steps[i] = 0
             self.cooldown_left[i] = self.cooldown
             self.resets[i] += 1
         return events
+
+    def _verdicts(self, ctx: StepContext, z, condemned) -> list[tuple]:
+        """(slot, spared?, dream use, bar) for condemned slots, least fit first, until
+        max_resets of them are to be reset. Slots after that wait for the next round."""
+        nan = float("nan")
+        if not self.dream_veto:
+            return [(i, False, nan, nan) for i in condemned[: self.max_resets]]
+        out, n_reset = [], 0
+        for k in range(0, len(condemned), 8):  # a few at a time: usually the first batch is enough
+            chunk = condemned[k : k + 8]
+            use, bar = self.dream_use(ctx, z, torch.tensor(chunk))
+            for i, r in zip(chunk, use.tolist()):
+                if n_reset == self.max_resets:
+                    return out
+                spare = r >= bar
+                n_reset += not spare
+                out.append((i, spare, r, bar))
+        return out
+
+    @torch.no_grad()
+    def dream_use(self, ctx: StepContext, z, slots) -> tuple[torch.Tensor, float]:
+        """SUR's r_i (horizon 1) for `slots` on the current batch, and the veto bar.
+        z: this batch's notes, flattened to (B*T, D)."""
+        m = ctx.model
+        act = torch.nan_to_num(ctx.batch["action"][: self.batch_subset].float(), 0.0)
+        B, T = act.shape[:2]
+        z, H = z.view(B, T, self.D), T - 1  # the IDM judge already requires num_preds == 1
+        with (
+            _EvalMode(m.predictor, m.pred_proj, m.action_encoder),
+            torch.autocast(z.device.type, enabled=False),
+            sdpa_kernel(SDPBackend.MATH),
+        ):
+            r, base, scale, _ = SURTerm(self.D, [1]).slot_effects(m, z[:, :H], m.action_encoder(act), slots)
+        err = (base[0] - z[:, H]).norm(dim=-1).mean() / scale[0]
+        return r[:, 0], (self.veto_frac * err.clamp(max=1.0) / self.D**0.5).item()
 
     def _projector_hidden(self, ctx: StepContext) -> torch.Tensor:
         """What the projector's last layer sees on (part of) the current batch, (N, hidden)."""
@@ -278,6 +340,10 @@ def build_evo(cfg: DictConfig, total_steps: int) -> list[LossTerm]:
         return []
     if cfg.aux_loss != "idm":
         raise ValueError(f"evo.enabled=true needs aux_loss=idm (the IDM head is the judge), got {cfg.aux_loss!r}")
+    s = cfg.get("sur")
+    if e.get("dream_veto") and s is not None and s.get("enabled") and s.m != 0:
+        warnings.warn("evo.dream_veto with SUR's floor on: the floor makes the dream use every slot, so the "
+                      "veto may block all resets. Set sur.m=0 (keeps the growth ceiling) or sur.enabled=false.")
     kw = {k: v for k, v in e.items() if k != "enabled"}
     return [EvoTerm(cfg.embed_dim, total_steps, seed=cfg.seed, **kw)]
 

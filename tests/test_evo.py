@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import csv
+import warnings
 
 import pytest
 import torch
@@ -140,30 +141,31 @@ def test_patience_restarts_when_a_slot_recovers():
     evo = EvoTerm(4, 100, fitness_ema=0.0, patience=3)
     low = torch.tensor([1.0, 0.0, 1.0, 1.0])
     feed(evo, low, steps=2)
-    assert evo.pick() == []
+    assert evo.condemned() == []
     feed(evo, torch.ones(4))
     feed(evo, low, steps=2)
-    assert evo.pick() == []
+    assert evo.condemned() == []
     feed(evo, low)
-    assert evo.pick() == [1]
+    assert evo.condemned() == [1]
 
 
 def test_cap_takes_the_least_fit_first():
     evo = EvoTerm(5, 100, patience=1, max_resets=2)
     feed(evo, torch.tensor([0.03, 1.0, 0.01, 0.02, 1.0]))
-    assert evo.pick() == [2, 3]
+    assert evo.condemned() == [2, 3, 0]
+    assert [v[0] for v in evo._verdicts(None, None, evo.condemned())] == [2, 3]
 
 
 def test_incompetent_judge_condemns_nobody():
     evo = EvoTerm(4, 100, patience=1, min_skill=0.2)
     feed(evo, torch.zeros(4), err=0.95, steps=5)           # R^2 = 0.10
-    assert evo.pick() == []
+    assert evo.condemned() == []
 
 
 def test_never_measured_slot_is_not_unfit():
     evo = EvoTerm(4, 100, patience=1)
     evo._update(torch.tensor([0]), torch.tensor([0.0]), torch.tensor(0.5))
-    assert evo.pick() == [0]
+    assert evo.condemned() == [0]
 
 
 def test_state_is_buffers_and_term_has_no_loss_or_parameters():
@@ -280,6 +282,87 @@ def test_cap_cooldown_and_stop_in_a_real_run(smoke_cfg, fake, tmp_path):
     slots = [s for v in per_step.values() for s in v]
     assert len(set(slots)) == len(slots)                      # cooldown: nobody is reset twice
     assert evo_of(tr).resets.sum() == len(slots)
+
+
+# --- dream veto -----------------------------------------------------------------------------
+
+
+def plant(tr, used: int, unused: int):
+    """Two slots the judge ignores completely. The dream uses `used` (its way out of the
+    predictor is amplified) and ignores `unused` (its way out is cut). LeWM's blocks start
+    with closed gates, so pred_proj's first layer is the dream's only reader here."""
+    head = next(t for t in tr.terms if t.name == "idm").head
+    with torch.no_grad():
+        W = tr.model.pred_proj.net[0].weight
+        W[:, used] *= 10
+        W[:, unused] = 0
+        for i in (used, unused):
+            head.net[0].weight[:, [i, 192 + i]] = 0
+    evo = evo_of(tr)
+    for i in (used, unused):
+        evo.unfit_steps[i], evo.fitness[i] = 10, 0.0
+    return evo
+
+
+@pytest.mark.parametrize("veto", [False, True])
+def test_future_relevant_but_action_irrelevant_slot(veto, smoke_cfg, fake, tmp_path):
+    """The resting-cube case: without the veto both planted slots are erased; with it,
+    only the one nobody uses."""
+    tr = trainer(smoke_cfg, fake, tmp_path, f"evo.dream_veto={veto}", "evo.interval=1", "evo.patience=1",
+                 "evo.stop_frac=1.0")
+    evo = plant(tr, used=5, unused=9)
+    batch = tr.to_device(next(iter(tr.data.train)))
+    before = tr.model.projector.net[-1].weight.detach().clone()
+    events = {e["slot"]: e for e in evo.edit_weights(ctx_of(tr, batch))}
+    assert {i: e["action"] for i, e in events.items()} == {5: "spared" if veto else "reset", 9: "reset"}
+    W = tr.model.projector.net[-1].weight
+    assert torch.equal(W[5], before[5]) == veto and not torch.equal(W[9], before[9])
+    assert evo.spared.sum() == int(veto) and evo.resets.sum() == 2 - int(veto)
+    if veto:
+        assert events[5]["dream_use"] > 2 * events[5]["dream_bar"] > 2 * events[9]["dream_use"]
+        assert evo.unfit_steps[5] == 0 and evo.cooldown_left[5] == 0  # re-examined after a new patience window
+
+
+def test_spared_slots_do_not_use_up_the_reset_cap(smoke_cfg, fake, tmp_path):
+    tr = trainer(smoke_cfg, fake, tmp_path, "evo.dream_veto=true", "evo.interval=1", "evo.patience=1",
+                 "evo.stop_frac=1.0", "evo.max_resets=2")
+    evo, batch = evo_of(tr), tr.to_device(next(iter(tr.data.train)))
+    for i in range(20):
+        evo.unfit_steps[i], evo.fitness[i] = 10, i * 1e-6         # condemned in slot order
+    evo.dream_use = lambda ctx, z, slots: (torch.where(slots < 10, 1.0, 0.0), 0.5)  # 0-9 are used
+    events = evo.edit_weights(ctx_of(tr, batch))
+    assert [e["slot"] for e in events if e["action"] == "reset"] == [10, 11]
+    assert [e["slot"] for e in events if e["action"] == "spared"] == list(range(10))
+    assert (evo.unfit_steps[12:20] == 10).all()                   # not reached: they keep their place
+
+
+def test_dream_use_matches_really_nudging_the_dream(smoke_cfg, fake, tmp_path):
+    tr = trainer(smoke_cfg, fake, tmp_path)
+    evo = plant(tr, used=5, unused=9)
+    ctx, m = ctx_of(tr, tr.to_device(next(iter(tr.data.train)))), tr.model.eval()
+    with torch.no_grad():
+        z = m.encode(dict(ctx.batch))["emb"]
+        r, bar = evo.dream_use(ctx, z.flatten(0, 1), torch.tensor([5, 20]))
+        a, h = m.action_encoder(ctx.batch["action"])[:, :3], 0.05
+        base = m.predict(z[:, :3], a)[:, -1]
+        for k, i in enumerate((5, 20)):
+            d = torch.zeros_like(z[:, :3])
+            d[:, -1, i] = h * z[:, 2, i].std(unbiased=False)
+            fd = (m.predict(z[:, :3] + d, a) - m.predict(z[:, :3] - d, a))[:, -1].norm(dim=1).mean() / (2 * h)
+            torch.testing.assert_close(r[k], fd / spread(base), rtol=0.02, atol=1e-5)
+        err = ((base - z[:, 3]).norm(dim=1).mean() / spread(base)).clamp(max=1)
+    assert bar == pytest.approx(0.5 * err.item() / 192**0.5, rel=1e-3)
+
+
+def test_veto_run_name_and_floor_warning(smoke_cfg):
+    veto = (*IDM_EVO, "evo.dream_veto=true")
+    assert smoke_cfg(*veto).run_name == "smoke-sigreg-idm-evoveto-s0"
+    with pytest.warns(UserWarning, match="block all resets"):
+        build_evo(smoke_cfg(*veto, "sur.enabled=true"), 10)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        build_evo(smoke_cfg(*veto), 10)
+        build_evo(smoke_cfg(*veto, "sur.enabled=true", "sur.m=0"), 10)
 
 
 # --- wiring ---------------------------------------------------------------------------------
