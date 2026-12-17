@@ -29,6 +29,8 @@ cd jepa-research
 uv sync            # creates .venv with Python 3.10 (required by LeWM's stack)
 ```
 
+Already have a clone, or working in a new `git worktree`? Fetch LeWM first, or imports and tests fail: `git submodule update --init`.
+
 ## Training
 
 ```bash
