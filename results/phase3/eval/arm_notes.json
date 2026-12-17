@@ -7,5 +7,6 @@
   "cube-sigreg-idm-surleakyfloor": "SUR (fixed) floor only + IDM, ablation, 1 seed",
   "cube-sigreg-idm-evo75": "evo with a stricter bar, exploratory, 1 seed",
   "cube-sigreg-idm-evoveto": "evo with the SUR-usefulness veto, 1 seed",
-  "cube-sigreg-idm-rs": "IDM + real-surprise weighting (I02, rotation only), 1 seed"
+  "cube-sigreg-idm-rs": "IDM + real-surprise weighting (I02, rotation only), 1 seed",
+  "cube-sigreg-none-evodj": "evolution with a detached judge: selection without IDM's gradient; compare against cube-sigreg-none"
 }
