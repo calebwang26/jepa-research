@@ -87,7 +87,8 @@ def main():
 
     source = args.ckpt or (str(ev.pick_checkpoint(Path(args.run))) if args.run else args.hf)
     model, info = ev.load_model(source, device)
-    arm, seed = ev.arm_and_seed(cfg.get("run_name") or name)
+    # a published model is its own arm (the --config's default run_name says nothing about it)
+    arm, seed = ev.arm_and_seed(cfg.get("run_name") or name) if args.run else (f"published {args.hf}", None)
     result = {"name": name, "arm": arm, "seed": seed, **info, "metrics": {}, "seconds": {}}
     if info.get("partial"):
         print(f"[eval] NOTE: {source} is a mid-epoch checkpoint (epoch {info['epoch']}, step {info['step']})", flush=True)

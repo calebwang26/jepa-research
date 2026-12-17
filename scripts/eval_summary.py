@@ -105,7 +105,7 @@ def summarize(folder: Path) -> str:
            "copy_last = always guessing the last real note.", ""]
     seeds = {a: sorted(r["seed"] for r in arms[a] if r["seed"] is not None) for a in names}
     partial = [r["name"] for a in names for r in arms[a] if r.get("partial")]
-    out.append("| metric | " + " | ".join(f"{a} (seeds {','.join(map(str, seeds[a])) or '?'})" for a in names) + " |")
+    out.append("| metric | " + " | ".join(f"{a} (seeds {','.join(map(str, seeds[a]))})" if seeds[a] else a for a in names) + " |")
     out.append("|---|" + "---|" * len(names))
     for k in rows:
         pct = k.startswith("plan/") and k.endswith("/success")
