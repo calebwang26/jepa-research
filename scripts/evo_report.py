@@ -48,6 +48,11 @@ def judge_table(run: Path, bins: int) -> pd.DataFrame:
 
 
 def report(run: Path, bins: int = 12) -> str:
+    if not run.is_dir():
+        raise SystemExit(f"{run}: no such run folder")
+    log = run / "train.csv"
+    if not log.exists() or log.stat().st_size == 0:  # just started, or not copied over yet
+        return f"== {run.name}\n\nNo data yet (no train.csv, or it is empty)."
     cfg = OmegaConf.load(run / "config.yaml") if (run / "config.yaml").exists() else OmegaConf.create()
     gate = OmegaConf.select(cfg, "evo.min_skill", default=0.2)
     t = judge_table(run, bins)
