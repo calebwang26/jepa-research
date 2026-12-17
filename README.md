@@ -29,6 +29,10 @@ cd jepa-research
 uv sync            # creates .venv with Python 3.10 (required by LeWM's stack)
 ```
 
+## Related work (Phase 0 check, 2026-12-16)
+
+No paper found that does SUR (per-slot floor on effect on the predicted future + growth ceiling + measured thresholds). Closest: *Sensitivity Shaping* (2606.14585), with a hinge floor on the action Jacobian. Most important: *Strohm et al. 2610.03137* shows LeWM losing small object positions when little of the frame moves, and fixes it with an inverse-dynamics loss. That becomes a baseline SUR must beat. Details: [`docs/related-work.md`](docs/related-work.md).
+
 ## Base code
 
 - LeWorldModel (Maes, Le Lidec, Scieur, LeCun, Balestriero, 2026): [paper](https://arxiv.org/abs/2603.19312), [code](https://github.com/lucas-maes/le-wm), MIT license.
@@ -46,3 +50,8 @@ uv sync            # creates .venv with Python 3.10 (required by LeWM's stack)
 - **2026-12-16** Cue task scoring. LeWM plans toward a goal *image*, which would reveal the correct door and make memory unnecessary. So on the cue task, memory is measured with probes and cue-dependent imagined rollouts, not planner success. Planning success is measured on Two-Room and PushT.
 - **2026-12-16** Logging: wandb for live views of AWS runs, with every metric also written to CSV as a backup that doesn't depend on any outside service.
 - **2026-12-16** Compute: AWS (credits). Training runs go to GPU instances; the Mac (M1 Pro, no CUDA) is for code, tests and small inference jobs.
+- **2026-12-16** Related-work check done (~1 h, not exhaustive): no existing SUR. Brief reference 2608.23526 is mis-described (it's about correcting a learned invariant); the intended paper is unidentified. No novelty claims until a fuller check before any write-up.
+- **2026-12-16** Add **LeWM + inverse dynamics (IDM)** (Strohm et al., 2610.03137) as a baseline alongside SIGReg. It's a simpler published fix for the same symptom; SUR must beat it to be worth anything. Config: `aux_loss: idm`, separate from `anti_collapse`. Their settings: 3-layer MLP head (width 256), weights (λ_sigreg, α_inv, α_pid) = (0.09, 1, 1).
+- **2026-12-16** Add **SLIM** (Strohm et al.) as a small-details benchmark. No code or data is released ("will be released"), so we **reimplement it from the paper**: pymunk, 224×224, 14 px pusher, 15 px objects, 4 tiers, 10k × 200-step episodes from a goal-blind primitive policy, frameskip 5. Our numbers are therefore *not* directly comparable to theirs. If they release code, we switch to it. Unclear details (object shapes, tier templates, policy parameters) are logged as our own choices when we build it.
+- **2026-12-16** We never compare against other papers' numbers. Every method runs on the same environments, data and seeds, trained by us. Published results (e.g. "plain LeWM fails on SLIM, IDM fixes it") serve only as sanity checks that our test environments are hard in the right way. Our SLIM rebuild is called **"SLIM-style"**: faithful where the paper is clear, our own choices where it's vague.
+- **2026-12-16** Main comparison is a **2×2 grid** with SIGReg always on: {no IDM, IDM} × {no SUR, SUR}. The headline question is SUR vs IDM; "SIGReg + IDM + SUR" is the bonus cell. Rationale: IDM forces notes to keep *what actions affect*; SUR forces *every slot* to matter and not snowball. They may complement each other (IDM can't help the cue task, since the cue is unrelated to actions) or conflict (IDM raises action sensitivity, SUR caps growth). The "alone" cells are needed to tell which part deserves credit. Cost: 4 env × 4 settings × 3 seeds = 48 runs.

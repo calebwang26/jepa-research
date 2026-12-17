@@ -13,6 +13,7 @@ Standalone research repo: SUR (Slot-Usefulness Regularization) vs SIGReg in JEPA
 - No novelty claims until the Phase 0 related-work check is done.
 - No big sweeps before Phase 1 says GO.
 - Don't train or fine-tune large pretrained JEPAs (V-JEPA etc.).
+- Baselines SUR must beat: `sigreg` AND `sigreg + idm` (inverse dynamics, Strohm et al. 2610.03137).
 - Report mean ± 95% CI over ≥3 seeds. If probes improve but dream drift gets worse, SUR has not won.
 
 ## Practical
