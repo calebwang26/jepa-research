@@ -1,0 +1,24 @@
+[project]
+name = "jepa-research"
+version = "0.0.1"
+description = "Collapse & lossy representations in JEPA world models: Slot-Usefulness Regularization (SUR)"
+readme = "README.md"
+# LeWM / stable-worldmodel target Python 3.10.
+requires-python = ">=3.10,<3.11"
+dependencies = [
+    "stable-worldmodel[train,env]",  # LeWM's env, planning & training stack
+    "wandb",                          # live dashboards for remote runs
+    "matplotlib",                     # plots from the CSV backups
+    "pandas",                         # reading CSV logs, building the comparison table
+    "scikit-learn",                   # linear / logistic probes
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jepa_research"]
