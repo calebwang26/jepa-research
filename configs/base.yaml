@@ -80,7 +80,9 @@ sur:                     # brief Section 5; src/jepa_research/regularizers/sur.p
   horizons: [1, 2]       # dream steps measured; longest = num_preds + 1 (needs real actions)
   n_slots: 16            # slots sampled per step (of embed_dim), cost control (brief 5.1)
   batch_subset: 32       # clips per step used for SUR (cost control, ours)
-  m: noise               # floor: "noise" = own 1-step error / spread, running avg (5.5); or a number
+  m: noise               # floor: "noise" = m_scale * (own 1-step error / spread) / sqrt(embed_dim),
+                         # one slot's equal share of the noise, running avg; or a fixed number
+  m_scale: 1.0           # 1 = exactly the equal share (ours; always attainable)
   m_ema: 0.99            # running-average factor for m in noise mode (ours)
   g_max: null            # growth ceiling; null = off until measured from the real simulator (5.5)
   lambda_init: 1.0       # starting weight of floor and growth (ours, GECO-style)

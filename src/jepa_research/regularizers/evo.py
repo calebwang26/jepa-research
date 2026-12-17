@@ -25,6 +25,9 @@ The threshold is MEASURED, never learned (CLAUDE.md hard rule):
   share can't be told apart from the judge's noise.
   noise_frac = 0.5 comes from a simulation: an IDM head on 192 slots of which 40
   carry the action. See the README decision log, 2026-12-17.
+  SUR's floor uses the same equal share with m_scale = 1.0. Evo is stricter about
+  calling a slot useless because SUR only nudges a weak slot, while evo erases it.
+  On real Two-Room notes 1.0 would condemn 165 of 192 slots; 0.5 condemns 66.
 
 The judge must be competent first. An untrained head ignores EVERY slot, so all
 of them would look unfit. Patience only counts while the head explains at least
