@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Run one training job on an AWS GPU box (spot first, on-demand fallback).
+#
+#   scripts/aws/train.sh launch <run_name> [key=value overrides...]   start (or resume) a run
+#   scripts/aws/train.sh status <run_name>                           tail its log
+#   scripts/aws/train.sh pull   <run_name>                           copy outputs/<run_name> back here
+#   scripts/aws/train.sh finish <run_name>                           pull, then terminate the box
+#   scripts/aws/train.sh state  <run_name>                           nobox | setup | running | finished | crashed
+# scripts/aws/watch.sh babysits several runs: periodic pull, finish, relaunch after a spot reclaim.
+#
+# Why each piece:
+# - Data comes from an EBS snapshot of the rechunked Cube file (made with scripts/rechunk_h5.py; snapshot id in the README decision log),
+#   copied once to the box's local NVMe, then the volume is deleted. Minutes, not the
+#   ~1 h re-download + extract from Hugging Face.
+# - Code is pushed as a tarball of the local git HEAD, so the box runs exactly what's merged.
+# - Spot boxes can vanish with 2 min notice. `pull` copies checkpoints back; `launch` on an
+#   existing run name pushes resume.pt back up, and the trainer resumes from it.
+# - Safety: Project tag, SSH key + security group locked to Caleb's IP, a shutdown timer
+#   (MAX_HOURS) that terminates the box even if nobody calls `finish`.
+#
+# Env: AWS_PROFILE=jepa (default), SNAPSHOT (required for launch), INSTANCE (g5.xlarge),
+#      MAX_HOURS (24), CONFIG (configs/cube.yaml), MARKET (spot|ondemand, default spot).
+set -euo pipefail
+
+export AWS_PROFILE=${AWS_PROFILE:-jepa} AWS_REGION=${AWS_REGION:-us-west-2}
+KEY=~/.ssh/jepa-research.pem
+SG=sg-043513f9c251be339
+INSTANCE=${INSTANCE:-g5.xlarge}
+MAX_HOURS=${MAX_HOURS:-24}
+CONFIG=${CONFIG:-configs/cube.yaml}
+MARKET=${MARKET:-spot}
+REPO=$(git rev-parse --show-toplevel)
+SSH=(ssh -i "$KEY" -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o ServerAliveInterval=30)
+
+cmd=${1:?command}; run=${2:?run_name}; shift 2
+
+box_id() {
+  aws ec2 describe-instances --filters "Name=tag:Run,Values=$run" "Name=tag:Project,Values=jepa-research" \
+    "Name=instance-state-name,Values=pending,running" --query 'Reservations[].Instances[0].InstanceId' --output text | awk '{print $1}'
+}
+box_ip() { aws ec2 describe-instances --instance-ids "$1" --query 'Reservations[0].Instances[0].PublicIpAddress' --output text; }
+
+pull() {
+  local id ip; id=$(box_id); [ -n "$id" ] && [ "$id" != None ] || { echo "no box for $run"; return 1; }
+  ip=$(box_ip "$id"); mkdir -p "$REPO/outputs/$run"
+  rsync -az -e "${SSH[*]}" "ubuntu@$ip:/scratch/outputs/$run/" "$REPO/outputs/$run/"
+  echo "pulled to outputs/$run"
+}
+
+case $cmd in
+launch)
+  : "${SNAPSHOT:?set SNAPSHOT=snap-... (the rechunked Cube data)}"
+  mkdir -p "$REPO/outputs/$run"
+  printf 'SNAPSHOT=%q\nINSTANCE=%q\nMAX_HOURS=%q\nCONFIG=%q\nMARKET=%q\nARGS=%q\n' "$SNAPSHOT" "$INSTANCE" "$MAX_HOURS" "$CONFIG" "$MARKET" "$*" > "$REPO/outputs/$run/launch.env"
+  # every step below checks whether it is already done, so re-running `launch` on a
+  # half-set-up box just continues
+  id=$(box_id)
+  if [ -z "$id" ] || [ "$id" = None ]; then
+    AMI=$(aws ec2 describe-images --owners amazon --filters \
+      "Name=name,Values=Deep Learning OSS Nvidia Driver AMI GPU PyTorch * (Ubuntu 22.04)*" "Name=state,Values=available" \
+      --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)
+    ud=$(mktemp); printf '#!/bin/bash\nshutdown -h +%d\n' $((MAX_HOURS * 60)) > "$ud"
+    market=(); [ "$MARKET" = spot ] && market=(--instance-market-options 'MarketType=spot,SpotOptions={SpotInstanceType=one-time,InstanceInterruptionBehavior=terminate}')
+    id=""
+    for try in 1 2 3 4 5 6; do
+      for sn in $(aws ec2 describe-subnets --filters Name=default-for-az,Values=true --query 'Subnets[].SubnetId' --output text); do
+        id=$(aws ec2 run-instances --image-id "$AMI" --instance-type "$INSTANCE" --key-name jepa-research \
+          --security-group-ids $SG --subnet-id "$sn" "${market[@]}" --instance-initiated-shutdown-behavior terminate \
+          --block-device-mappings '[{"DeviceName":"/dev/sda1","Ebs":{"VolumeSize":120,"VolumeType":"gp3"}}]' \
+          --tag-specifications "ResourceType=instance,Tags=[{Key=Project,Value=jepa-research},{Key=Run,Value=$run},{Key=Name,Value=jepa-$run}]" \
+            "ResourceType=volume,Tags=[{Key=Project,Value=jepa-research},{Key=Run,Value=$run}]" \
+          --user-data "file://$ud" --query 'Instances[0].InstanceId' --output text 2>/dev/null) && break 2
+      done
+      echo "no $INSTANCE $MARKET capacity, retry $try"; sleep 30
+    done
+    [ -n "$id" ] || { echo "gave up"; exit 1; }
+  fi
+  az=$(aws ec2 describe-instances --instance-ids "$id" --query 'Reservations[0].Instances[0].Placement.AvailabilityZone' --output text)
+  echo "box $id ($INSTANCE, $az)"
+  aws ec2 wait instance-running --instance-ids "$id"
+  ip=$(box_ip "$id")
+  until "${SSH[@]}" ubuntu@"$ip" true </dev/null 2>/dev/null; do sleep 5; done
+
+  # scratch disk: the box's local NVMe. The Deep Learning AMI formats and mounts it itself
+  # at /opt/dlami/nvme shortly after boot (LVM), so wait for that and point /scratch at it.
+  "${SSH[@]}" ubuntu@"$ip" 'for i in $(seq 1 36); do mountpoint -q /opt/dlami/nvme && break; sleep 5; done
+    mountpoint -q /opt/dlami/nvme || { echo "no local NVMe mount"; exit 1; }
+    sudo chown ubuntu:ubuntu /opt/dlami/nvme && sudo ln -sfnT /opt/dlami/nvme /scratch && echo "scratch ok"' </dev/null
+
+  # data: copy the rechunked file from a volume made from the snapshot, then drop the volume
+  if ! "${SSH[@]}" ubuntu@"$ip" 'test -f /scratch/DATA_OK' </dev/null; then
+    vol=$(aws ec2 describe-volumes --filters "Name=tag:Run,Values=$run" "Name=snapshot-id,Values=$SNAPSHOT" --query 'Volumes[0].VolumeId' --output text)
+    if [ -z "$vol" ] || [ "$vol" = None ]; then
+      vol=$(aws ec2 create-volume --snapshot-id "$SNAPSHOT" --availability-zone "$az" --volume-type gp3 --iops 16000 --throughput 1000 \
+        --tag-specifications "ResourceType=volume,Tags=[{Key=Project,Value=jepa-research},{Key=Run,Value=$run}]" --query VolumeId --output text)
+      aws ec2 wait volume-available --volume-ids "$vol"
+    fi
+    [ "$(aws ec2 describe-volumes --volume-ids "$vol" --query 'Volumes[0].State' --output text)" = in-use ] || \
+      aws ec2 attach-volume --volume-id "$vol" --instance-id "$id" --device /dev/sdg >/dev/null
+    "${SSH[@]}" ubuntu@"$ip" 'set -e
+      for i in $(seq 1 30); do
+        d=$(lsblk -dno NAME,MODEL | awk "/Elastic Block Store/{print \"/dev/\"\$1}" | while read x; do [ -z "$(lsblk -no MOUNTPOINT $x | tr -d "[:space:]")" ] && echo $x; done | head -1)
+        [ -n "$d" ] && break; sleep 2
+      done
+      sudo mkdir -p /mnt/cubesnap && sudo mount -o ro $d /mnt/cubesnap
+      cp /mnt/cubesnap/cube_single_expert.h5 /scratch/cube_single_expert.h5 && sudo umount /mnt/cubesnap && touch /scratch/DATA_OK && echo "data ok"' </dev/null
+    aws ec2 detach-volume --volume-id "$vol" >/dev/null && aws ec2 wait volume-available --volume-ids "$vol" && aws ec2 delete-volume --volume-id "$vol"
+  fi
+  if "${SSH[@]}" ubuntu@"$ip" 'kill -0 $(cat /scratch/train.pid 2>/dev/null) 2>/dev/null' </dev/null; then
+    echo "$run is already training on $id"; exit 0
+  fi
+
+  # code: exactly the local HEAD, plus the le-wm submodule
+  tmp=$(mktemp -d)
+  (cd "$REPO" && git archive --format=tar.gz -o "$tmp/code.tgz" HEAD \
+    && cd third_party/le-wm && git archive --format=tar.gz --prefix=third_party/le-wm/ -o "$tmp/lewm.tgz" HEAD)
+  "${SSH[@]}" ubuntu@"$ip" 'mkdir -p /scratch/repo' </dev/null
+  scp -i "$KEY" -o StrictHostKeyChecking=no -q "$tmp/code.tgz" "$tmp/lewm.tgz" ubuntu@"$ip":/scratch/
+  if [ -f "$REPO/outputs/$run/checkpoints/resume.pt" ]; then   # resuming after an interruption
+    "${SSH[@]}" ubuntu@"$ip" "mkdir -p /scratch/outputs/$run" </dev/null
+    rsync -az -e "${SSH[*]}" "$REPO/outputs/$run/" "ubuntu@$ip:/scratch/outputs/$run/"
+    echo "pushed resume.pt"
+  fi
+  "${SSH[@]}" ubuntu@"$ip" "set -e; cd /scratch/repo && tar xzf ../code.tgz && tar xzf ../lewm.tgz
+    curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null 2>&1; export PATH=\$HOME/.local/bin:\$PATH
+    UV_CACHE_DIR=/scratch/uvcache uv sync -q
+    # LD_LIBRARY_PATH unset: the AMI's own CUDA libs otherwise shadow torch's bundled cuDNN (load failure).
+    # not via `uv run`: on a spot reclaim the shutdown sends SIGTERM to every process, the trainer
+    # finishes its step, writes resume.pt and exits 143 (= resume me). Exit code lands in train.exit.
+    rm -f /scratch/train.exit
+    nohup bash -c 'cd /scratch/repo && unset LD_LIBRARY_PATH && .venv/bin/python -m jepa_research.train $CONFIG run_name=$run output_dir=/scratch/outputs data.dataset.name=/scratch/cube_single_expert.h5 $*; echo \$? > /scratch/train.exit' > /scratch/train.log 2>&1 &
+    echo \$! > /scratch/train.pid
+    echo started" </dev/null
+  echo "launched $run on $id ($ip). status: scripts/aws/train.sh status $run"
+  ;;
+status)
+  id=$(box_id); [ -n "$id" ] && [ "$id" != None ] || { echo "no box for $run"; exit 1; }
+  "${SSH[@]}" ubuntu@"$(box_ip "$id")" 'tail -5 /scratch/train.log; if kill -0 $(cat /scratch/train.pid) 2>/dev/null; then echo RUNNING; else echo STOPPED; fi; nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader' </dev/null
+  ;;
+pull) pull ;;
+state)   # one word: nobox | setup | running | finished | crashed
+  id=$(box_id); [ -n "$id" ] && [ "$id" != None ] || { echo nobox; exit 0; }
+  "${SSH[@]}" ubuntu@"$(box_ip "$id")" 'if [ ! -f /scratch/train.pid ]; then echo setup
+    elif kill -0 $(cat /scratch/train.pid) 2>/dev/null; then echo running
+    elif [ "$(cat /scratch/train.exit 2>/dev/null)" = 0 ]; then echo finished
+    else echo crashed; fi' </dev/null 2>/dev/null || echo setup
+  ;;
+finish)
+  pull && touch "$REPO/outputs/$run/DONE" && id=$(box_id) && aws ec2 terminate-instances --instance-ids "$id" >/dev/null && echo "terminated $id"
+  ;;
+*) echo "unknown command $cmd"; exit 1 ;;
+esac
