@@ -15,6 +15,10 @@
 # - Code is pushed as a tarball of the local git HEAD, so the box runs exactly what's merged.
 # - Spot boxes can vanish with 2 min notice. `pull` copies checkpoints back; `launch` on an
 #   existing run name pushes resume.pt back up, and the trainer resumes from it.
+# - Outputs live on the NVMe, which dies with the box, so the box itself copies them every
+#   5 min to its root EBS disk (/home/ubuntu/keep), which is NOT deleted with the box. If the
+#   laptop is off (2026-12-17: a reboot lost 14 runs), attach that volume to any box to recover.
+#   `finish` deletes the disk once everything is pulled; otherwise it costs ~$0.30/day.
 # - Safety: Project tag, SSH key + security group locked to Caleb's IP, a shutdown timer
 #   (MAX_HOURS) that terminates the box even if nobody calls `finish`.
 #
@@ -67,7 +71,7 @@ launch)
       for sn in $(aws ec2 describe-subnets --filters Name=default-for-az,Values=true --query 'Subnets[].SubnetId' --output text); do
         id=$(aws ec2 run-instances --image-id "$AMI" --instance-type "$INSTANCE" --key-name jepa-research \
           --security-group-ids $SG --subnet-id "$sn" ${market[@]+"${market[@]}"} --instance-initiated-shutdown-behavior terminate \
-          --block-device-mappings '[{"DeviceName":"/dev/sda1","Ebs":{"VolumeSize":120,"VolumeType":"gp3"}}]' \
+          --block-device-mappings '[{"DeviceName":"/dev/sda1","Ebs":{"VolumeSize":120,"VolumeType":"gp3","DeleteOnTermination":false}}]' \
           --tag-specifications "ResourceType=instance,Tags=[{Key=Project,Value=jepa-research},{Key=Run,Value=$run},{Key=Name,Value=jepa-$run}]" \
             "ResourceType=volume,Tags=[{Key=Project,Value=jepa-research},{Key=Run,Value=$run}]" \
           --user-data "file://$ud" --query 'Instances[0].InstanceId' --output text 2>/dev/null) && break 2
@@ -132,6 +136,7 @@ launch)
     rm -f /scratch/train.exit
     nohup bash -c 'cd /scratch/repo && unset LD_LIBRARY_PATH && .venv/bin/python -m jepa_research.train $CONFIG run_name=$run output_dir=/scratch/outputs data.dataset.name=/scratch/cube_single_expert.h5 $*; echo \$? > /scratch/train.exit' > /scratch/train.log 2>&1 &
     echo \$! > /scratch/train.pid
+    nohup bash -c 'mkdir -p /home/ubuntu/keep; while :; do s=0; [ -f /scratch/train.exit ] && s=1; rsync -a /scratch/outputs /scratch/train.log /home/ubuntu/keep/; [ \$s = 1 ] && cp /scratch/train.exit /home/ubuntu/keep/ && sync && break; sync; sleep 300; done' > /scratch/keep.log 2>&1 &
     echo started" </dev/null
   [ "${SETUP_ONLY:-0}" = 1 ] && { echo "box ready (no training): $id ($ip)"; exit 0; }
   echo "launched $run on $id ($ip). status: scripts/aws/train.sh status $run"
@@ -149,7 +154,12 @@ state)   # one word: nobox | setup | running | finished | crashed
     else echo crashed; fi' </dev/null 2>/dev/null || echo setup
   ;;
 finish)
-  pull && touch "$REPO/outputs/$run/DONE" && id=$(box_id) && aws ec2 terminate-instances --instance-ids "$id" >/dev/null && echo "terminated $id"
+  pull; id=$(box_id); touch "$REPO/outputs/$run/DONE"
+  aws ec2 terminate-instances --instance-ids "$id" >/dev/null; echo "terminated $id"
+  aws ec2 wait instance-terminated --instance-ids "$id"
+  for v in $(aws ec2 describe-volumes --filters "Name=tag:Run,Values=$run" "Name=tag:Project,Values=jepa-research" Name=status,Values=available --query 'Volumes[].VolumeId' --output text); do
+    aws ec2 delete-volume --volume-id "$v"; echo "deleted $v"   # results are pulled; disks of reclaimed boxes go too
+  done
   ;;
 *) echo "unknown command $cmd"; exit 1 ;;
 esac
