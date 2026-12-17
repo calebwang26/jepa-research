@@ -189,3 +189,28 @@ def test_training_with_sur_runs_and_logs(smoke_cfg, fake, tmp_path):
     for k in ("sur/loss", "sur/r_mean", "sur/lambda_f", "sur/jvp_gap"):
         assert k in logs
     assert torch.isfinite(logs["loss"])
+
+
+def test_log_columns_are_the_same_every_step_and_training_survives_a_late_check(smoke_cfg, fake, tmp_path):
+    # regression: jvp_gap used to appear only on check steps, and the CSV logger rejects new columns
+    cfg = smoke_cfg("sur.enabled=true", "sur.check_every=3", "trainer.max_steps=6", "trainer.log_every=1")
+    summary = Trainer(cfg, data=fake(), run_dir=tmp_path).fit()
+    rows = list(__import__("csv").DictReader(open(tmp_path / "train.csv")))
+    assert len(rows) == 6 and "sur/jvp_gap" in rows[0]
+    gaps = [float(r["sur/jvp_gap"]) for r in rows]
+    assert sum(g == g for g in gaps) == 2                 # real numbers on steps 3 and 6, NaN elsewhere
+    assert summary is not None
+
+
+def test_validation_does_not_touch_sur_state():
+    t = SURTerm(6, [1, 2], n_slots=3, batch_subset=None, m="noise", g_max=1.0, check_every=1)
+    model, fwd = LinearDream(torch.eye(6)), toy_fwd()
+    t(model, fwd); t.after_step(1)
+    before = (t.m.clone(), t.lambda_f.clone(), t.lambda_c.clone(), t._calls, t.gen.get_state().clone(), t._viol)
+    t.eval()
+    with torch.no_grad():
+        out = t(model, toy_fwd(seed=5))
+    t.after_step(2) if False else None
+    assert "jvp_gap" not in out
+    assert torch.equal(t.m, before[0]) and t._calls == before[3] and t._viol is before[5]
+    assert torch.equal(t.gen.get_state(), before[4])
