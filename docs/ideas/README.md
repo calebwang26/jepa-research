@@ -38,7 +38,7 @@ Lit checks aren't exhaustive. "Open" means "not found yet", never a novelty clai
 | ID | Idea | Source | Targets | Lit verdict | Status |
 |---|---|---|---|---|---|
 | [I01](I01-neurogenesis.md) | Neurogenesis: recycle useless latent slots | 🧠 adult neurogenesis + pruning | partial collapse | **Open** | ⭐ next test brief |
-| [I02](I02-reality-surprise.md) | Learn harder from *real* surprise | 🧠 dopamine / norepinephrine | partial collapse, grounding | Partly done | ⭐ candidate |
+| [I02](I02-reality-surprise.md) | Learn harder from *real* surprise | 🧠 dopamine / norepinephrine | partial collapse, grounding | Partly done | 🔧 switch built (`surprise.enabled`), awaiting GPU arm |
 | [I07](I07-look-where-you-act.md) | Look where you act: a foveal second view | 🧠 foveal vision, eye-hand coordination | partial collapse (small objects), efficiency | Partly done | ⭐ candidate |
 | [I08](I08-blur-to-sharp.md) | Blur-to-sharp developmental curriculum | 🧠 infant visual acuity | partial collapse | Partly done | candidate (pairs with I01) |
 | [I09](I09-planning-outcome-grounding.md) | Ground the model on real planning success | 🔧 RLVR (LLMs) + evolution strategies | grounding | Partly done | parked (GPU-expensive) |

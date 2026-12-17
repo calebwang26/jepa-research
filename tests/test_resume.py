@@ -16,6 +16,10 @@ ARMS = {
     "sigreg+idm": ["aux_loss=idm"],
     "ema_target": ["anti_collapse=ema_target"],
     "sigreg+idm+sur": ["aux_loss=idm", "sur.enabled=true", "sur.m=0.5", "sur.check_every=0"],
+    # every slot counts as unfit, so resets really fire before and after the crash
+    "sigreg+idm+sur+evo": ["aux_loss=idm", "sur.enabled=true", "sur.m=0.5", "sur.check_every=0",
+                           "evo.enabled=true", "evo.min_skill=-1e9", "evo.noise_frac=1e6", "evo.patience=2",
+                           "evo.interval=1", "evo.cooldown=3", "evo.stop_frac=1.0"],
 }
 
 
@@ -57,6 +61,10 @@ def test_mid_epoch_crash_resumes_exactly(arm, smoke_cfg, fake, tmp_path):
     assert (s["step"], s["epoch"], s["batch_in_epoch"]) == (8, 1, 2)
     if "sur" in arm:
         assert s["term_generators"], "SUR's slot generator must be saved"
+
+    if "evo" in arm:
+        evo = next(i for i, t in enumerate(full.terms) if t.name == "evo")
+        assert 0 < s["terms"][f"{evo}.resets"].sum() < full.terms[evo].resets.sum()
 
     resumed = Trainer(cfg, data=fake(), run_dir=tmp_path / "resumed")
     resumed.fit()

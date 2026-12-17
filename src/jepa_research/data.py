@@ -70,11 +70,16 @@ def load_dataset(cfg: DictConfig):
     ]
     reader = cfg.data.get("reader", "frames")
     if reader == "frames":
-        return FrameClips(dataset, spt.data.transforms.Compose(*normalizers) if normalizers else None)
-    if reader != "swm":
+        dataset = FrameClips(dataset, spt.data.transforms.Compose(*normalizers) if normalizers else None)
+    elif reader == "swm":
+        img = get_img_preprocessor(source="pixels", target="pixels", img_size=cfg.img_size)
+        dataset.transform = spt.data.transforms.Compose(img, *normalizers)
+    else:
         raise ValueError(f"data.reader must be 'frames' or 'swm', got {reader!r}")
-    img = get_img_preprocessor(source="pixels", target="pixels", img_size=cfg.img_size)
-    dataset.transform = spt.data.transforms.Compose(img, *normalizers)
+    if cfg.get("surprise") and cfg.surprise.get("enabled"):
+        from .surprise import add_surprise_weights
+
+        dataset = add_surprise_weights(dataset, cfg)
     return dataset
 
 
