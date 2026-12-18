@@ -14,8 +14,13 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 from collections import defaultdict
 from pathlib import Path
+
+_SRC = Path(__file__).resolve().parents[1] / "src"
+if str(_SRC) not in sys.path:  # jepa_research (snap-back verdicts)
+    sys.path.insert(0, str(_SRC))
 
 # The rows of the table, in order (any other metric found is listed after them).
 HEADLINE = [
@@ -153,6 +158,7 @@ def load(folder: Path) -> dict[str, list[dict]]:
     arms = defaultdict(list)
     for p in sorted(Path(folder).glob("*/metrics.json")):
         r = json.loads(p.read_text())
+        r["_dir"] = str(p.parent)
         add_probe_means(r["metrics"])
         arms[r["arm"]].append(r)
     return arms
@@ -193,6 +199,16 @@ def verdicts(stats: dict) -> list[str]:
 
 
 DERIVED_LABELS = {"sleep": "idm + sleep", "nap": "idm + nap"}
+
+
+def derived_label(kind: str) -> str:
+    """sleep -> 'idm + sleep'; snapknn30 -> 'snap-back knn α=0.30'; snapdae50e2 -> '... every 2nd step'."""
+    import re
+    m = re.match(r"^snap([a-z]+?)(\d+)(?:e(\d+))?$", kind)
+    if m:
+        every = f", every {m.group(3)} steps" if m.group(3) else ""
+        return f"snap-back {m.group(1)} α={int(m.group(2)) / 100:.2f}{every}"
+    return DERIVED_LABELS.get(kind, kind)
 DERIVED_PLAN = [
     "plan/all/success", "plan/must_move/success", "plan/turn_needed/success",
     "plan/all/success_pose15", "plan/must_move/success_pose15", "plan/turn_needed/success_pose10",
@@ -205,24 +221,30 @@ FROZEN_PREFIXES = ("probe/", "probe_block/", "health/")
 
 def derived_runs(arms: dict) -> list[str]:
     """Runs made from one finished run (name <source>-<kind>, e.g. cube-sigreg-idm-s2-sleep: the source's
-    encoder frozen, only the predictor retrained). Each is shown next to its source run, not pooled as a seed:
+    encoder frozen, only the predictor retrained; or cube-sigreg-idm-s2-snapknn30: the source's checkpoint
+    unchanged, with I14 snap-back cleaning up every imagined note). Each is shown next to its source run,
+    not pooled as a seed:
     drift at every horizon and the pose-aware planning rows. Readers on the notes should be identical to the
     source's (same frozen encoder, same episodes); that is checked here, not reported as a result."""
     import re
     runs = {r["name"]: r for a in arms for r in arms[a]}
     groups = defaultdict(list)
     for name in sorted(runs):
-        m = re.match(r"^(.*-s(\d+))-([a-z]+\d*)$", name)
+        m = re.match(r"^(.*-s(\d+))-([a-z][a-z0-9]*)$", name)
         if m and m.group(1) in runs:
             groups[m.group(1)].append((name, m.group(3), m.group(2)))
     out = []
     for src, kids in groups.items():
         seed = kids[0][2]
-        cols = [(src, f"{src} (source)")] + [(n, f"{DERIVED_LABELS.get(kind, kind)} (seed {seed})") for n, kind, _ in kids]
-        out += ["", f"## Runs derived from {src} (same encoder, predictor retrained)", "",
+        cols = [(src, f"{src} (source)")] + [(n, f"{derived_label(kind)} (seed {seed})") for n, kind, _ in kids]
+        how = ("predictor retrained (sleep/nap) or imagined notes cleaned up (snap-back)"
+               if any(kind.startswith("snap") for _, kind, _ in kids) else "predictor retrained")
+        out += ["", f"## Runs derived from {src} (same encoder, {how})", "",
                 "| metric | " + " | ".join(label for _, label in cols) + " |", "|---|" + "---|" * len(cols)]
         rows = [k for k in DERIVED_PLAN] + [f"pdrift/k{k}/{q}/model" for q in ("pos_self_cm", "yaw_self_deg") for k in range(1, 11)] \
-            + ["pdrift/k10/pos_cm/model", "drift/k10/model"]
+            + ["pdrift/k10/pos_cm/model", "drift/k1/model", "drift/k5/model", "drift/k10/model"] \
+            + sorted({k for n, _ in cols for k in runs[n]["metrics"] if k.startswith("snapdiag/")
+                      and ("/drift/" not in k or k.split("/")[2] in ("k1", "k5", "k10"))})
         for k in rows:
             vals = [runs[n]["metrics"].get(k) for n, _ in cols]
             if all(v is None for v in vals):
@@ -241,7 +263,27 @@ def derived_runs(arms: dict) -> list[str]:
                                f"{k} {ref[k]:.4f} vs {runs[n]['metrics'][k]:.4f}" for k in bad[:3]))
             else:
                 out.append(f"- {n}: all {len(keys)} reader and health values equal {src}'s (encoder frozen, as intended)")
+            if n.rsplit("-", 1)[-1].startswith("snap"):
+                out.append("  " + snap_line(runs[src], runs[n]))
     return out
+
+
+def snap_line(src: dict, kid: dict) -> str:
+    """I14 snap-back: the drift rule against the plain eval of the same checkpoint, on the same
+    planning episodes (both checked, since a mismatch makes the comparison meaningless)."""
+    from jepa_research.snapback import planning_rows, snap_verdict
+
+    v = snap_verdict(src["metrics"], kid["metrics"])
+    checks = []
+    if src.get("checkpoint") and kid.get("checkpoint") and src["checkpoint"] != kid["checkpoint"]:
+        checks.append("**CHECK FAILED**: different checkpoints")
+    if "_dir" in src and "_dir" in kid:
+        a, b = planning_rows(src["_dir"]), planning_rows(kid["_dir"])
+        if a is not None and b is not None:
+            checks.append("same planning episodes" if a == b else "**CHECK FAILED**: different planning episodes")
+    deltas = ", ".join(f"{k} {x:+.3f}" for k, x in v.items() if isinstance(x, float))
+    tag = v["verdict"] if v["verdict"].startswith("ok") or v["verdict"].startswith("no ") else f"**{v['verdict']}**"
+    return f"drift rule vs the plain eval: {tag} ({deltas})" + (f"; {'; '.join(checks)}" if checks else "")
 
 
 def _same(a, b, tol: float = 1e-6) -> bool:

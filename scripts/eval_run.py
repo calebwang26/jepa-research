@@ -9,6 +9,10 @@ Our run (latest finished epoch, else resume.pt):
 Published model, Phase 1 episodes (to check the pipeline reproduces Phase 1):
     python scripts/eval_run.py --hf quentinll/lewm-cube --config configs/cube.yaml \
         --h5 /scratch/cube_single_expert.h5 --probe-from phase1
+Same run with I14 snap-back (a clean-up inside every imagined step; fit it first with
+scripts/snapback_fit.py). Written to its own folder, <run>-snap<kind><alpha%> (e.g.
+cube-sigreg-idm-s2-snapknn30), so summary.md shows it next to the plain run:
+    python scripts/eval_run.py --run /scratch/outputs/cube-sigreg-idm-s2 --snapback knn --probe-readers none
 """
 from __future__ import annotations
 
@@ -58,7 +62,34 @@ def parse():
     ap.add_argument("--plan-seed", type=int, default=42)
     ap.add_argument("--plan-batch", type=int, default=25)
     ap.add_argument("--cache-dir", help="planner cache: folder with datasets/<name>.h5 (default: made from --h5)")
-    return ap.parse_args()
+    sn = ap.add_argument_group("I14 snap-back (off unless --snapback is given)")
+    sn.add_argument("--snapback", help="knn | dae | resid (= <run>/snapback/<kind>.pt) or a .pt path")
+    sn.add_argument("--snap-alpha", type=float, help="strength (default: the one it was fitted with)")
+    sn.add_argument("--snap-k", type=int, help="nearest neighbours for knn (default: as fitted)")
+    sn.add_argument("--snap-every", type=int, help="clean up every Nth imagined step only (default 1)")
+    sn.add_argument("--snap-ref-every", type=int,
+                    help="planning: every Nth CEM cost call, also roll the candidates out without snap-back "
+                         "(candidate spread, elite overlap); 0 = off (default 10)")
+    args = ap.parse_args()
+    snap_opts = ("snap_alpha", "snap_k", "snap_every", "snap_ref_every")
+    if not args.snapback:
+        given = [o for o in snap_opts if getattr(args, o) is not None]
+        if given:
+            ap.error(f"{', '.join('--' + o.replace('_', '-') for o in given)} need --snapback")
+    else:
+        if args.hf and not args.snapback.endswith(".pt"):
+            ap.error("--hf with --snapback needs the clean-up's .pt path (there is no run folder to find it in)")
+        if args.skip_drift and args.skip_planning:
+            ap.error("--snapback changes only imagined steps (drift and planning); both are skipped, nothing to measure")
+        args.snap_every = 1 if args.snap_every is None else args.snap_every
+        args.snap_ref_every = 10 if args.snap_ref_every is None else args.snap_ref_every
+        if args.snap_every < 1 or args.snap_ref_every < 0:
+            ap.error("--snap-every must be >= 1 and --snap-ref-every >= 0")
+        if args.snap_alpha is not None and args.snap_alpha < 0:
+            ap.error("--snap-alpha must be >= 0")
+        if args.snap_k is not None and args.snap_k < 1:
+            ap.error("--snap-k must be >= 1")
+    return args
 
 
 def load_cfg(args):
@@ -82,16 +113,45 @@ def load_cfg(args):
 def main():
     args = parse()
     cfg = load_cfg(args)
+    device = torch.device(args.device)
+    snap = None
+    if args.snapback:
+        from jepa_research import snapback as sb
+
+        snap_path = sb.resolve(args.snapback, args.run)
+        if not snap_path.exists():
+            sys.exit(f"no clean-up at {snap_path}: fit it first, e.g. python scripts/snapback_fit.py "
+                     f"--run {args.run} --kind {args.snapback}")
+        snap = sb.load(snap_path, alpha=args.snap_alpha, k=args.snap_k, device=device)
+        if snap.kind in ("knn", "dae") and snap.alpha > 1:
+            sys.exit(f"--snap-alpha {snap.alpha} > 1: for {snap.kind} alpha blends the note with a real-looking one (0..1)")
     name = args.name or (Path(args.run).name if args.run else args.hf.replace("/", "--"))
+    if snap is not None and not args.name:
+        name = f"{name}-{sb.tag(snap, args.snap_every)}"
     out = Path(args.out) / name
     out.mkdir(parents=True, exist_ok=True)
-    device = torch.device(args.device)
 
     source = args.ckpt or (str(ev.pick_checkpoint(Path(args.run))) if args.run else args.hf)
     model, info = ev.load_model(source, device)
     # a published model is its own arm (the --config's default run_name says nothing about it)
     arm, seed = ev.arm_and_seed(cfg.get("run_name") or name) if args.run else (f"published {args.hf}", None)
+    if snap is not None:  # derived from the run, not another seed of its arm: its own arm (as sleep/nap)
+        arm, seed = name, None
     result = {"name": name, "arm": arm, "seed": seed, **info, "metrics": {}, "seconds": {}}
+    hook = None
+    if snap is not None:
+        fitted = json.loads(snap_path.with_suffix(".json").read_text()) if snap_path.with_suffix(".json").exists() else {}
+        result["snapback"] = {"path": str(snap_path.resolve()), **snap.params(), "kind": snap.kind,
+                              "every": args.snap_every, "fitted_on": fitted.get("checkpoint")}
+        if fitted.get("checkpoint") and Path(fitted["checkpoint"]).resolve() != Path(info["checkpoint"]).resolve():
+            sys.exit(f"the clean-up was fitted on {fitted['checkpoint']} but this eval scores {info['checkpoint']}: "
+                     "its notes come from another encoder/predictor. Refit it, or pass --ckpt to match.")
+        fit_eps = set(fitted.get("fit_episodes", []))
+        if not fit_eps:
+            print("[eval] WARNING: the clean-up's .json lists no fit episodes: the no-leakage check is skipped", flush=True)
+        hook = sb.attach(model, snap, args.snap_every)  # predictor steps only: encoder, probes untouched
+        print(f"[eval] snap-back {snap.kind}: alpha {snap.alpha}, k {snap.k}, every {args.snap_every} step(s), "
+              f"bank {len(snap.bank)} notes -> {out}", flush=True)
     old = out / "metrics.json"
     if old.exists():  # parts run in separate calls (planning needs its own process's memory): merge
         prev = json.loads(old.read_text())
@@ -104,11 +164,22 @@ def main():
     from jepa_research.data import load_dataset
 
     h5 = Path(str(cfg.data.dataset.name)).expanduser()
-    need_data = not (args.skip_probes and args.skip_drift)
+    need_data = not (args.skip_probes and args.skip_drift) or snap is not None
     if need_data:
         t0 = time.time()
         base = load_dataset(cfg)  # the trainer's clips: defines the held-out episodes
         val_eps = ev.val_episodes(base, cfg)
+        if snap is not None and fit_eps:  # no leakage: nothing the clean-up was fitted on is scored here
+            from jepa_research.cube_planning import planning_episodes
+
+            scored = set(int(e) for e in val_eps)
+            if not args.skip_planning:
+                scored |= set(int(e) for e in planning_episodes(h5, args.plan_episodes, args.plan_seed))
+            leak = fit_eps & scored
+            if leak:
+                sys.exit(f"the clean-up was fitted on {len(leak)} episodes this eval scores (e.g. {sorted(leak)[:5]}): "
+                         "refit it with the same --plan-episodes/--plan-seed as this eval")
+            print(f"[eval] snap-back fitted on {len(fit_eps)} episodes, none of them scored here", flush=True)
         print(f"[eval] {len(val_eps)} held-out episodes ({time.time() - t0:.0f}s to index)", flush=True)
 
         if args.probe_from == "val":
@@ -183,6 +254,15 @@ def main():
         print("[eval] drift (0 = perfect, 1 = average-note guess): "
               + "  ".join(f"k={k} {r['model'][k - 1]:.3f} (copy {r['copy_last'][k - 1]:.3f})" for k in (1, 5, 10) if k <= args.drift_k)
               + f" ({result['seconds']['drift']:.0f}s)", flush=True)
+        if hook is not None:  # how far imagined notes sit from real ones, with and without the clean-up
+            t0 = time.time()
+            m.update(sb.drift_diagnostics(model, hook, snap, loader, cfg.history_size, args.drift_k, cfg.img_size, device))
+            result["seconds"]["snap_diagnostics"] = time.time() - t0
+            kk = args.drift_k
+            print(f"[eval] snap-back k={kk}: distance to nearest real notes real {m[f'snapdiag/drift/k{kk}/bank_dist_real']:.3f}, "
+                  f"plain imagination {m[f'snapdiag/drift/k{kk}/bank_dist_raw']:.3f}, snapped {m[f'snapdiag/drift/k{kk}/bank_dist_snap']:.3f}; "
+                  f"spread real {m[f'snapdiag/drift/k{kk}/spread_real']:.3f} plain {m[f'snapdiag/drift/k{kk}/spread_raw']:.3f} "
+                  f"snapped {m[f'snapdiag/drift/k{kk}/spread_snap']:.3f}", flush=True)
 
         # the same drift in physical units (cm, degrees): a reader fitted on the probe
         # episodes, scored on clips from the OTHER held-out episodes
@@ -228,11 +308,27 @@ def main():
             policy = str(Path(source).resolve())
         del model
         torch.cuda.empty_cache()
+        stats, model_hook = [], None
+        if snap is not None:
+            def model_hook(wm):  # every imagined step of the planner through the same clean-up
+                stats.append(sb.PlanStats(wm, sb.attach(wm, snap, args.snap_every), args.snap_ref_every))
+                return wm
         res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                            args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
-                           log=lambda s: print(s, flush=True))
+                           log=lambda s: print(s, flush=True), model_hook=model_hook)
         write_episodes_csv(res, out / "planning_episodes.csv")
         m.update(summarize(res["success"], res))
+        if stats:
+            if fit_eps & set(int(e) for e in res["episode"]):
+                sys.exit("the planner started from an episode the clean-up was fitted on: refit with this eval's "
+                         "--plan-episodes/--plan-seed")
+            m.update(stats[-1].result("snapdiag/plan/"))
+            m["snapdiag/plan/s_per_episode"] = res["seconds"] / max(1, len(res["success"]))
+            sp = "snapdiag/plan/"
+            print(f"[eval] snap-back in the planner: {m.get(sp + 'ms_per_cost_call', float('nan')):.1f} ms per CEM cost call, "
+                  f"{m[sp + 's_per_episode']:.1f} s per episode; candidates' final-note spread snapped/plain "
+                  f"{m.get(sp + 'cand_spread_ratio', float('nan')):.2f}, elite overlap {m.get(sp + 'elite_overlap', float('nan')):.2f}",
+                  flush=True)
         result["seconds"]["planning"] = res["seconds"]
         print("[eval] planning: " + "  ".join(f"{s} {m[f'plan/{s}/success']:.1%} (n={m[f'plan/{s}/n']})"
                                               for s in ("all", "must_move", "turn_needed")), flush=True)
@@ -241,14 +337,32 @@ def main():
             # observation (following the episode as in training) and an independent one on the goal
             res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                                args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
-                               log=lambda s: print(s, flush=True), distractor=distractor)
+                               log=lambda s: print(s, flush=True), distractor=distractor, model_hook=model_hook)
             write_episodes_csv(res, out / "planning_episodes_distractor.csv")
             m.update({"plan/distractor/" + k[len("plan/"):]: v for k, v in summarize(res["success"], res).items()})
+            if stats:
+                m.update(stats[-1].result("snapdiag/plan_distractor/"))
             result["seconds"]["planning_distractor"] = res["seconds"]
             print("[eval] planning with the distractor: " + "  ".join(
                 f"{s} {m[f'plan/distractor/{s}/success']:.1%} (clean {m[f'plan/{s}/success']:.1%})"
                 for s in ("all", "must_move", "turn_needed")), flush=True)
 
+    if snap is not None:  # the drift rule against the plain eval of the same checkpoint, if it is there
+        plain = out.parent / (args.name.rsplit("-snap", 1)[0] if args.name else (Path(args.run).name if args.run
+                                                                                 else args.hf.replace("/", "--")))
+        if (plain / "metrics.json").exists():
+            p = json.loads((plain / "metrics.json").read_text())
+            same_ckpt = p.get("checkpoint") == info["checkpoint"]
+            rows_a, rows_b = sb.planning_rows(plain), sb.planning_rows(out)
+            v = sb.snap_verdict(p["metrics"], m)
+            v.update(source=plain.name, same_checkpoint=same_ckpt,
+                     same_planning_episodes=None if rows_a is None or rows_b is None else rows_a == rows_b)
+            result["snapback"]["vs_source"] = v
+            print(f"[eval] drift rule vs {plain.name} (same checkpoint: {same_ckpt}, same planning episodes: "
+                  f"{v['same_planning_episodes']}): {v['verdict']}; "
+                  + ", ".join(f"{k} {x:+.3f}" for k, x in v.items() if isinstance(x, float)), flush=True)
+        else:
+            print(f"[eval] no plain eval at {plain} yet: score it too to get the drift rule side by side", flush=True)
     (out / "metrics.json").write_text(json.dumps(result, indent=2, default=float))
     print(f"[eval] wrote {out / 'metrics.json'}")
 
