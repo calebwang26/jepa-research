@@ -485,7 +485,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                  cache_dir: str | None = None, dataset_name: str = "cube_single_expert",
                  video_dir: Path | None = None, log=print, only=None, distractor=None, fovea=None,
                  budget: int | None = None, track: bool = False, audit: bool = False,
-                 seeding: str = "batch", cem_seed: int | None = None, solver_overrides: dict | None = None,
+                 seeding: str = "episode", cem_seed: int | None = None, solver_overrides: dict | None = None,
                  oracle_init: bool = False, extra_eval: int = 0) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).

@@ -272,6 +272,15 @@ def main():
             pre = f"plan/first{args.plan_episodes}/"
             m.update({pre + k[len("plan/"):]: v for k, v in summarize(first["success"], first).items()})
             m.update({pre + k[len("plan/"):]: v for k, v in summarize_audit(first).items()})
+        # held-out split: planning start rows come from the whole recording (LeWM's protocol), so most
+        # episodes were seen in training; plan/heldout/* = start in one of the trainer's validation episodes
+        if "val_eps" not in locals():
+            val_eps = ev.val_episodes(load_dataset(cfg), cfg)
+        held = np.isin(res["episode"], val_eps)
+        for part, mask in (("heldout", held), ("train_ep", ~held)):
+            if mask.any():
+                sub = subset_result(res, mask)
+                m.update({f"plan/{part}/" + k[len("plan/"):]: v for k, v in summarize(sub["success"], sub).items()})
         if "plan/audit/expert_rank" in m:
             print(f"[eval] audit: expert plan beats CEM's in {m['plan/audit/expert_rank']:.0%} of episodes; "
                   f"expert cost = {m['plan/audit/cost_expert_over_onestep']:.1f}x one-step error; CEM plan's "
@@ -285,7 +294,8 @@ def main():
             # observation (following the episode as in training) and an independent one on the goal
             res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                                args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
-                               log=lambda s: print(s, flush=True), distractor=distractor, fovea=fovea)
+                               log=lambda s: print(s, flush=True), distractor=distractor, fovea=fovea,
+                               seeding=args.plan_seeding, cem_seed=args.cem_seed)
             write_episodes_csv(res, out / "planning_episodes_distractor.csv")
             m.update({"plan/distractor/" + k[len("plan/"):]: v for k, v in summarize(res["success"], res).items()})
             result["seconds"]["planning_distractor"] = res["seconds"]
@@ -300,7 +310,8 @@ def main():
             ctl.goal_center = "current"
             res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                                args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
-                               log=lambda s: print(s, flush=True), fovea=ctl)
+                               log=lambda s: print(s, flush=True), fovea=ctl,
+                               seeding=args.plan_seeding, cem_seed=args.cem_seed)
             write_episodes_csv(res, out / "planning_episodes_fovea_goal_current.csv")
             m.update({"plan/fovea_goal_current/" + k[len("plan/"):]: v for k, v in summarize(res["success"], res).items()})
             result["seconds"]["planning_fovea_goal_current"] = res["seconds"]
