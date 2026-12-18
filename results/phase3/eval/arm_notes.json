@@ -15,5 +15,8 @@
   "cube-sigreg-idm-slow": "persistence block (I13 S2) + IDM, streams.slow = dims 168-191, 1 seed",
   "cube-sigreg-idm-evospan": "evo with span rebirth (reborn slot aimed outside the others' top-PC span), 1 seed",
   "cube-sigreg-none-evodjspan": "evo, detached judge + span rebirth, 1 seed",
-  "cube-sigreg-idm-surleakypred": "SUR (fixed) + IDM, SUR pushes only the predictor (notes detached), 1 seed"
+  "cube-sigreg-idm-surleakypred": "SUR (fixed) + IDM, SUR pushes only the predictor (notes detached), 1 seed",
+  "cube-sigreg-idm-prog": "progress block (I13 S3) + IDM, streams.prog = dims 144-167, 1 seed",
+  "cube-sigreg-none-prog": "progress block (I13 S3), streams.prog = dims 144-167, 1 seed",
+  "cube-sigreg-idm-slow-prog": "persistence + progress blocks (I13 S2+S3) + IDM, streams.slow = dims 168-191, streams.prog = dims 144-167, 1 seed"
 }
