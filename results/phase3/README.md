@@ -112,7 +112,14 @@ Distances are in units of the model's own one-step error, so arms with different
 - But "the expert scores better" does not yet show that a bigger search would find a plan that *succeeds*. A CEM budget check on none-s0 and idm-s0 (2x and 4x samples, 2x iterations) is the test.
 - Until it's in, these are *candidate* search failures.
 
-**Replay noise.** Re-planning the same checkpoint on the same 200 episodes moved success by +2, 0 and −2 points (IDM) and −0.5, +0.5 and +5 points (plain). CEM's random numbers depend on which episodes share a batch. A per-episode seeding fix is being tested. Until it's in, treat single-run planning differences under about 3 points as noise.
+**Replay noise.** Re-planning the same checkpoint on the same 200 episodes moved success by +2, 0 and −2 points (IDM) and −0.5, +0.5 and +5 points (plain). The cause: the planner (CEM) draws random numbers, and which numbers an episode got depended on which other episodes shared its batch.
+
+**Fix: per-episode seeding** (`--plan-seeding episode`). Each episode's random numbers now come from the episode itself, so a rerun is exactly reproducible. Checked on idm-s0: batch 25 vs batch 10 gave identical success on all 50 shared episodes.
+
+**What's left is genuine planner luck** (`results/phase3/eval/diag/replay_noise_idm_s0.json`):
+- With three different planner seeds (42, 43, 44), idm-s0 scored 77.0%, 76.5% and 75.0%. That's a standard deviation of 1 point.
+- 34 of the 200 episodes are knife-edge: they succeed with some seeds and fail with others.
+- So a single planning score still carries about ±2–3 points of luck. Planning differences smaller than that, between two single-seed runs, are noise.
 
 These numbers are now computed for every scored run (`plan/audit/*` in metrics.json, five of them in summary.md):
 - `plan/audit/expert_rank`: the share of episodes where the expert's plan beats CEM's on the model's own cost. Higher means the model ranks the true plan better.
