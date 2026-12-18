@@ -499,3 +499,23 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - **Full stack `idm-slow-prog-s0`: 76.5 / 62.4 / 60.4**, level with `idm-s0` (+5 / −6) and behind `idm-prog-s0` (+2 / −9, p = 0.07). It keeps the persistence block's position-drift gain (`pos_self_cm` k10 2.01) but its yaw drift is worse (11.3° against 8.8°). The blocks do not add up.
   - **`idm-body-cgate-s0`: 78.0 / 64.8 / 60.4**, nothing on planning at seed 0; yaw drift 5.9° against 9.0°.
   - **Decision: seeds 1 and 2 for `idm-prog` only** (`cube-sigreg-idm-prog-s1`, `-s2`, launched 15:30 UTC), to be cancelled if the cost-weight test shows the block does nothing in the planner's cost. No seeds for the stack.
+- **2026-12-18** **GPU quota raised; from here the dollar budget is the limit, not machines.** Checked with `aws service-quotas` at 16:55 UTC: spot G/VT is 128 vCPU (32 xlarge machines, was 16) and on-demand G/VT is 64 vCPU (16 machines, was 2; still shared with another project).
+  - **Budget:** about $430 of $500 spent (running estimate), about $40 more committed to the runs in flight and the three scoring machines.
+  - **Decision:** the extra slots are used to run the remaining scoring in parallel at the same total GPU-hours. No held training arm (`none-prog-s0`, `idm-ring-s0`, rollout arms, fixed-distractor arms) is launched on them without a budget decision from Caleb; each is also gated on a result due the same day (progress-block cost test, moving-distractor scores, ring review).
+  - **Cost note:** per training step, g5.xlarge spot (about $0.6/h, 0.33 s/step) costs about half of g6e.xlarge spot (about $1.78/h, 0.21 s/step). With slots to spare, g5 spot is the default again, accepting reclaims: at 15:41 UTC AWS reclaimed all six g5 spot machines at once; five runs resumed from checkpoints within ten minutes.
+- **2026-12-18** **Three-seed verdict on the persistence block (`idm-slow`): no planning gain over IDM.** Same 200 episodes for every run, episode seeding (`idm-s2` is still on its older batch-seeded score; planner luck is about 1 point). Mean ± 95% CI over seeds 0–2.
+
+  | arm | all / must-move / turn | turn pose15 | `pos_self_cm` k10 | yaw k10 |
+  |---|---|---|---|---|
+  | `idm` | 78.2 ± 3.1 / 65.1 ± 5.0 / 60.4 ± 5.2 | 54.9 ± 7.9 | 2.43 ± 0.52 | 8.8 ± 4.2° |
+  | `idm-slow` | 76.2 ± 4.7 / 61.9 ± 7.5 / 61.8 ± 7.9 | 57.6 ± 3.0 | 2.05 ± 0.31 | 9.4 ± 2.0° |
+  | `idm` + nap | 78.5 ± 7.6 / 65.6 ± 12.1 / 59.0 ± 24.5 | 55.6 ± 25.5 | 1.09 ± 0.06 | 3.2 ± 0.6° |
+  | `idm` + sleep | 78.7 ± 3.8 / 65.9 ± 6.1 / 60.4 ± 10.4 | 56.3 ± 13.7 | 1.13 ± 0.03 | 3.5 ± 0.8° |
+  | `none` | 65.8 ± 4.4 / 45.3 ± 7.0 / 22.2 ± 3.0 | 14.6 ± 10.4 | 1.47 ± 0.33 | 6.4 ± 0.7° |
+  | `none` + nap | 64.3 ± 2.9 / 42.9 ± 4.6 / 21.5 ± 10.8 | 12.5 ± 5.2 | 1.32 ± 0.31 | 5.8 ± 0.5° |
+
+  - **Persistence block:** planning 77.5 / 77.0 / 74.0 by seed against IDM's 77.0 / 78.0 / 79.5. Position drift is about 16% lower with overlapping intervals, and a nap takes IDM's drift far lower (1.09) than the block does (2.05). It does not beat the bar. The seed-0 score of 79.0 that put it "at the bar" was planner and seed luck.
+  - **Sleep against nap, three seeds each:** the same planning and slightly worse drift with dreams (1.13 against 1.09). The dream phase adds nothing over a plain predictor-only epoch.
+  - **Nap on plain LeWM, three seeds:** drift 1.47 to 1.32, inside the seed spread; planning unchanged. Confirms the nap's large drift gain is specific to IDM.
+  - **Evolution on plain with decoupled jitter (`none-evodj-s0`, `none-evodjspan-s0`): 62.5 and 64.5** against `none-s0`'s 64.0. Nothing.
+  - The baseline rows differ a little from the earlier tables (78.5 ± 6.6, 64.2 ± 8.1) because these are the episode-seeded replays on shared rows; those tables used batch seeding.
