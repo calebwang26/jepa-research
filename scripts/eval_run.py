@@ -142,6 +142,9 @@ def main():
         m.update(ev.note_redundancy(d["z"], d["episode"], d["privileged_block_0_pos"], d["privileged_block_0_yaw"]))
         blocks = ev.stream_blocks(OmegaConf.to_container(cfg.streams, resolve=True) if "streams" in cfg else None,
                                   d["z"].shape[1])
+        gate_rng = OmegaConf.select(cfg, "predictor.contact_gate.body_range")
+        if OmegaConf.select(cfg, "predictor.contact_gate.enabled") and gate_rng is not None and "body" not in blocks:
+            blocks.update(ev.stream_blocks({"body": list(gate_rng)}, d["z"].shape[1]))  # I17: gate-only body range
         if blocks and readers:
             m.update(ev.block_probes(d["z"], targets, d["episode"], blocks, readers))
             for part in ("whole", *[p for b in blocks for p in (b, f"{b}_rest")]):

@@ -46,9 +46,12 @@ from .regularizers import (
     build_sur,
 )
 from .distractor import run_suffix as distractor_suffix
+from .contact_gate import resolve_contact_gate
+from .contact_gate import run_suffix as gate_suffix
 from .fovea import cls_features
 from .fovea import enabled as fovea_enabled
 from .fovea import run_suffix as fovea_suffix
+from .regularizers.body import build_contact
 from .regularizers.streams import build_streams, resolve_streams, run_suffix
 from .runlog import RunLog
 
@@ -66,6 +69,7 @@ def load_config(args: list[str]) -> DictConfig:
         else:
             cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist([a]))
     resolve_streams(cfg)  # block ranges -> explicit [lo, hi], so the saved config.yaml names exact dims
+    resolve_contact_gate(cfg)  # I17 (B): the gate's body range, explicit too
     if not cfg.get("run_name"):
         sur = "-sur" if cfg.get("sur") and cfg.sur.get("enabled") else ""
         if sur and cfg.sur.get("detach_notes"):
@@ -84,7 +88,7 @@ def load_config(args: list[str]) -> DictConfig:
         dis = distractor_suffix(cfg)  # I13 phase 2: -dfixed, -ddrift, -dflicker
         roll = f"-roll{rollout_k(cfg)}" if rollout_k(cfg) > 1 else ""  # dreaming while awake: -roll3
         fov = fovea_suffix(cfg)  # I07 look where you act: -fovea
-        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{aux}{run_suffix(cfg)}{roll}{sur}{evo}{rs}{dis}{fov}-s{cfg.seed}"
+        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{aux}{run_suffix(cfg)}{gate_suffix(cfg)}{roll}{sur}{evo}{rs}{dis}{fov}-s{cfg.seed}"
     return cfg
 
 
@@ -231,6 +235,9 @@ def jepa_forward(model, batch: dict, cfg: DictConfig, ema: EMATarget | None = No
         fwd, pred_loss = _rollout_forward(model, emb, act_emb, batch, cfg, ema, k)
     if later is not None:
         fwd.extra.update(later_emb=later, later_dt=batch["later_dt"])
+    for key in ("body", "contact"):  # I17: the robot's own proprioception, only in batches that carry it
+        if key in batch:
+            fwd.extra[key] = batch[key]
     return fwd, pred_loss
 
 
@@ -324,7 +331,8 @@ class Trainer:
         self.model = build_model(self.model_cfg).to(self.device)
         packed_action = cfg.data.dataset.frameskip * self.data.action_dim
         anti_terms, self.ema = build_anti_collapse(cfg, self.model, self.total_steps)
-        terms = anti_terms + build_aux(cfg, packed_action) + build_streams(cfg) + build_sur(cfg)
+        terms = anti_terms + build_aux(cfg, packed_action) + build_streams(cfg, packed_action) + build_sur(cfg)
+        terms += build_contact(cfg)  # I17 (B): BCE on the gated model's contact head; [] when off
         terms += build_evo(cfg, self.total_steps, packed_action)
         self.terms = torch.nn.ModuleList(terms).to(self.device)
         if self.ema is not None:

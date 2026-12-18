@@ -95,6 +95,10 @@ def load_dataset(cfg: DictConfig):
         from .surprise import add_surprise_weights
 
         dataset = add_surprise_weights(dataset, cfg)
+    from .body import add_body_targets, needs_body
+
+    if needs_body(cfg):  # I17: the robot's own proprioception per frame (body, contact); off = untouched
+        dataset = add_body_targets(dataset)
     return dataset
 
 
