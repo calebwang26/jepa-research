@@ -71,6 +71,30 @@ already pushed toward the action, and on Cube and Two-Room no slot stayed unfit
 (README, 2026-12-17). In this mode the term's loss is the judge's own training loss,
 not 0; fitness itself is still a measurement with no gradient.
 
+Competitive evo (evo.fitness=unique, evo.select=rank, evo.rebirth=residual; run name "-evocomp").
+Off by default; each part can be switched on alone.
+  unique    Redundancy-aware fitness: how much worse the best linear readout of the action
+            from ALL slots (both notes) gets when slot i's two columns are removed and the
+            readout is refit. Exact, in closed form, for all slots at once, from running
+            second moments (ridge regression; removing a group of columns raises the
+            penalized loss by b_g' (P_gg)^-1 b_g, P = (Sxx + ridge I)^-1, b = P Sxy).
+            Divided by the action variance, so it is the share of the action ONLY slot i
+            explains. Two copies of one useful slot each score ~0: the other copy covers it.
+            Why a refit linear readout and not "remove slot i from the fixed judge": a fixed
+            judge that reads both copies loses half its signal when one goes, so both copies
+            would look useful (tests/test_evo.py checks this). The judge still gates
+            selection (R^2) and defines the residual a reborn slot is aimed at.
+  rank      Every `period` steps replace the `rank_k` least-fit slots, with no absolute bar.
+            Only slots out of cooldown, only once the judge's R^2 gate has been open for
+            `patience` steps (grace), never after stop_frac of training. The dream veto
+            still applies if on.
+  residual  A reborn slot is written along the direction in the projector's input features
+            whose CHANGE between frames best explains what the judge still gets wrong: top
+            left singular vector of cov(dH, a - a_hat) on the current batch (GradMax,
+            SAE dead-latent resampling). The j-th slot reset in a round gets the j-th
+            singular vector, so two reborn slots don't copy each other. Scaled to the median
+            slot std, mean 0. Readers are still zeroed, so the new slot starts neutral.
+
 Known limits:
   - Without the veto, real but action-unrelated slots can be erased (see above).
     With it, junk the dream happens to use is kept: the veto is the model's own opinion.
@@ -120,6 +144,31 @@ def slot_entries(model: nn.Module, head: nn.Module, i: int, D: int) -> dict[str,
     }
 
 
+def unique_fitness(Sxx: torch.Tensor, Sxy: torch.Tensor, var_y: torch.Tensor, D: int, ridge: float) -> torch.Tensor:
+    """Share of the action variance ONLY slot i explains, for every slot (D,).
+    x = [z_t, z_next] (2D columns), slot i = columns i and D + i. Ridge readout of the action
+    from x; removing slot i's columns and refitting raises the penalized loss by exactly
+    b_g' (P_gg)^-1 b_g with P = (Sxx + lam I)^-1, b = P Sxy (partitioned inverse).
+    lam = ridge * mean variance of x, so it is scale-free."""
+    n = Sxx.size(0)
+    lam = ridge * Sxx.diagonal().mean().clamp_min(1e-12)
+    P = torch.linalg.inv(Sxx + lam * torch.eye(n, dtype=Sxx.dtype, device=Sxx.device))
+    b = P @ Sxy                                                        # (2D, A)
+    g = torch.stack([torch.arange(D), torch.arange(D) + D], 1).to(Sxx.device)  # (D, 2)
+    Pgg = P[g[:, :, None], g[:, None, :]]                              # (D, 2, 2)
+    bg = b[g]                                                          # (D, 2, A)
+    rise = torch.einsum("dka,dkl,dla->d", bg, torch.linalg.inv(Pgg), bg)
+    return rise / var_y.clamp_min(1e-12)
+
+
+def residual_direction(dH: torch.Tensor, r: torch.Tensor) -> torch.Tensor:
+    """Unit directions u in feature space (columns, best first) along which dH @ u covaries
+    most with the residual r: left singular vectors of cov(dH, r). dH: (N, hidden), r: (N, A)."""
+    C = (dH - dH.mean(0)).T @ (r - r.mean(0)) / len(dH)               # (hidden, A)
+    U, _, _ = torch.linalg.svd(C.double(), full_matrices=False)
+    return U.to(dH.dtype)
+
+
 def clear_optimizer_state(opt: torch.optim.Optimizer, entries: list[Entry]) -> None:
     """Zero AdamW's running averages for exactly these entries."""
     for p, idx in entries:
@@ -150,6 +199,13 @@ class EvoTerm(LossTerm):
         detach_judge: bool = False,
         action_dim: int | None = None,
         judge_hidden: int = 256,
+        fitness: str = "jvp",
+        select: str = "patience",
+        rebirth: str = "random",
+        period: int = 1000,
+        rank_k: int = 2,
+        unique_ema: float = 0.99,
+        unique_ridge: float = 1e-3,
         seed: int = 0,
     ):
         super().__init__()
@@ -172,8 +228,27 @@ class EvoTerm(LossTerm):
                 torch.manual_seed(seed + 7919)
                 self.judge = IDMHead(embed_dim, action_dim, judge_hidden)
 
+        assert fitness in ("jvp", "unique") and select in ("patience", "rank") and rebirth in ("random", "residual")
+        self.fitness_mode, self.select, self.rebirth = fitness, select, rebirth
+        self.competitive = (fitness, select, rebirth) != ("jvp", "patience", "random")
+        if select == "rank":  # the round length and cap of rank selection
+            self.interval, self.max_resets = period, rank_k
+        self.unique_ema, self.unique_ridge = unique_ema, unique_ridge
+
         # all selection state is buffers: saved with checkpoints, never trained
         D = embed_dim
+        # new state only when the new parts are on, so older checkpoints still load exactly
+        if fitness == "unique":
+            if action_dim is None:
+                raise ValueError("evo.fitness=unique needs action_dim (the packed action size)")
+            self.register_buffer("mom_w", torch.zeros(()))                 # EMA weight, for bias correction
+            self.register_buffer("mom_x", torch.zeros(2 * D))              # E[x], x = [z_t, z_next]
+            self.register_buffer("mom_y", torch.zeros(action_dim))         # E[a]
+            self.register_buffer("mom_xx", torch.zeros(2 * D, 2 * D))      # E[x x']
+            self.register_buffer("mom_xy", torch.zeros(2 * D, action_dim)) # E[x a']
+            self.register_buffer("mom_yy", torch.zeros(()))                # E[|a|^2]
+        if select == "rank":
+            self.register_buffer("gate_open", torch.zeros((), dtype=torch.long))  # steps the R^2 gate was open
         self.register_buffer("fitness", torch.full((D,), float("nan")))     # running f_i; NaN = not measured yet
         self.register_buffer("judge_err", torch.tensor(float("nan")))       # running error / spread(a)
         self.register_buffer("threshold", torch.tensor(float("nan")))
@@ -223,6 +298,24 @@ class EvoTerm(LossTerm):
         guess = self.judge(emb[:, :-1], emb[:, 1:])
         return torch.nn.functional.mse_loss(guess.float(), act[:, : emb.size(1) - 1])
 
+    @torch.no_grad()
+    def _accumulate(self, x, y) -> None:
+        """Running second moments of (x, a) for the unique fitness."""
+        e = self.unique_ema
+        for buf, new in ((self.mom_x, x.mean(0)), (self.mom_y, y.mean(0)), (self.mom_xx, x.T @ x / len(x)),
+                         (self.mom_xy, x.T @ y / len(x)), (self.mom_yy, y.pow(2).sum(1).mean())):
+            buf.mul_(e).add_(new, alpha=1 - e)
+        self.mom_w.mul_(e).add_(1 - e)
+
+    @torch.no_grad()
+    def unique_from_moments(self) -> torch.Tensor:
+        w = self.mom_w.double()
+        mx, my = self.mom_x.double() / w, self.mom_y.double() / w
+        Sxx = self.mom_xx.double() / w - torch.outer(mx, mx)
+        Sxy = self.mom_xy.double() / w - torch.outer(mx, my)
+        var_y = self.mom_yy.double() / w - my.pow(2).sum()
+        return unique_fitness(Sxx, Sxy, var_y, self.D, self.unique_ridge).float()
+
     def forward(self, model, fwd: Forward):
         head = self._judge(fwd)
         loss = self.judge_loss(fwd) if self.detach_judge else fwd.emb.new_zeros(())
@@ -230,6 +323,14 @@ class EvoTerm(LossTerm):
             b = min(fwd.emb.size(0), self.batch_subset or fwd.emb.size(0))
             emb = fwd.emb[:b].detach().float()
             act = fwd.action[:b, : emb.size(1) - 1].detach().float()
+            if self.fitness_mode == "unique":
+                zt, zn, a = emb[:, :-1].flatten(0, 1), emb[:, 1:].flatten(0, 1), act.flatten(0, 1)
+                with _EvalMode(head), torch.no_grad(), torch.autocast(emb.device.type, enabled=False):
+                    err = (head(zt, zn) - a).pow(2).sum(-1).mean().sqrt() / spread(a)
+                    self._accumulate(torch.cat([zt, zn], -1), a)
+                    f = self.unique_from_moments()
+                self._update(torch.arange(self.D, device=f.device), f, err)
+                return {"loss": loss, **self._logs(), **({"judge_loss": loss.detach()} if self.detach_judge else {})}
             slots = torch.randperm(self.D, generator=self.gen)[: self.n_slots]
             with _EvalMode(head), torch.autocast(emb.device.type, enabled=False):
                 f, err = self.slot_fitness(
@@ -258,9 +359,17 @@ class EvoTerm(LossTerm):
         unfit = (self.fitness < self.threshold) & (self.cooldown_left == 0) & (self.skill() >= self.min_skill)
         self.unfit_steps.copy_(torch.where(unfit, self.unfit_steps + 1, 0))
         self.cooldown_left.sub_(1).clamp_min_(0)
+        if self.select == "rank":
+            self.gate_open.add_(int(self.skill() >= self.min_skill))
 
     def condemned(self) -> list[int]:
-        """Every slot that is out of patience, least fit first."""
+        """Every slot that is out of patience, least fit first. Rank selection: every slot
+        out of cooldown, least fit first, once the judge's gate has been open `patience` steps."""
+        if self.select == "rank":
+            if self.gate_open < self.patience or not self.skill() >= self.min_skill:
+                return []
+            out = ((self.cooldown_left == 0) & self.fitness.isfinite()).nonzero().flatten()
+            return out[self.fitness[out].argsort()].tolist()
         out = (self.unfit_steps >= self.patience).nonzero().flatten()
         return out[self.fitness[out].argsort()].tolist()
 
@@ -294,18 +403,31 @@ class EvoTerm(LossTerm):
 
         # Decide first, then operate: every veto is judged on the model before this round's resets
         verdicts = self._verdicts(ctx, z, condemned)
-        events = []
+        dirs = self._residual_directions(ctx, head) if self.rebirth == "residual" else None
+        events, n_reborn = [], 0
         for i, spare, use, bar in verdicts:
             events.append({"slot": i, "action": "spared" if spare else "reset",
                            "fitness": self.fitness[i].item(), "threshold": self.threshold.item(),
                            "judge_skill": self.skill().item(), "unfit_steps": self.unfit_steps[i].item(),
                            "dream_use": use, "dream_bar": bar,
                            "times_reset": self.resets[i].item() + (not spare)})
+            if self.competitive:  # 0 = least fit of the slots that could be replaced
+                events[-1].update(rank=condemned.index(i), n_candidates=len(condemned), max_cos=float("nan"))
             self.unfit_steps[i] = 0
             if spare:
                 self.spared[i] += 1
                 continue
-            self._rebirth(ctx, head, i, hidden, typical_std)
+            if dirs is not None:
+                u, h_full = dirs
+                self._rebirth(ctx, head, i, h_full, typical_std, direction=u[:, n_reborn % u.size(1)])
+            else:
+                self._rebirth(ctx, head, i, hidden, typical_std)
+            n_reborn += 1
+            if self.competitive:
+                W = _last_linear(ctx.model.projector, self.D, "model.projector").weight
+                cos = torch.nn.functional.cosine_similarity(W, W[i : i + 1], dim=1)
+                cos[i] = 0
+                events[-1]["max_cos"] = cos.abs().max().item()
             self.fitness[i] = float("nan")
             self.cooldown_left[i] = self.cooldown
             self.resets[i] += 1
@@ -346,20 +468,35 @@ class EvoTerm(LossTerm):
         err = (base[0] - z[:, H]).norm(dim=-1).mean() / scale[0]
         return r[:, 0], (self.veto_frac * err.clamp(max=1.0) / self.D**0.5).item()
 
-    def _projector_hidden(self, ctx: StepContext) -> torch.Tensor:
+    @torch.no_grad()
+    def _residual_directions(self, ctx: StepContext, head) -> tuple[torch.Tensor, torch.Tensor]:
+        """Directions in the projector's input whose frame-to-frame change best explains the
+        judge's residual on the WHOLE current batch: (hidden, A) singular vectors, best first,
+        and the hidden features (N, hidden) for scaling."""
+        px = ctx.batch["pixels"]
+        B, T = px.shape[:2]
+        H = self._projector_hidden(ctx, n=B).view(B, T, -1)
+        z = _last_linear(ctx.model.projector, self.D, "model.projector")(H)
+        act = torch.nan_to_num(ctx.batch["action"][:, : T - 1].float(), 0.0)
+        with _EvalMode(head), torch.autocast(z.device.type, enabled=False):
+            r = act - head(z[:, :-1], z[:, 1:])
+        u = residual_direction((H[:, 1:] - H[:, :-1]).flatten(0, 1), r.flatten(0, 1))
+        return u, H.flatten(0, 1)
+
+    def _projector_hidden(self, ctx: StepContext, n: int | None = None) -> torch.Tensor:
         """What the projector's last layer sees on (part of) the current batch, (N, hidden)."""
-        m, px = ctx.model, ctx.batch["pixels"][: self.batch_subset]
+        m, px = ctx.model, ctx.batch["pixels"][: n or self.batch_subset]
         with _EvalMode(m.encoder, m.projector), torch.autocast(px.device.type, enabled=False):
             cls = m.encoder(px.float().flatten(0, 1), interpolate_pos_encoding=True).last_hidden_state[:, 0]
             return m.projector.net[:-1](cls)
 
-    def _rebirth(self, ctx: StepContext, head, i: int, hidden, std) -> None:
+    def _rebirth(self, ctx: StepContext, head, i: int, hidden, std, direction=None) -> None:
         entries = slot_entries(ctx.model, head, i, self.D)
         for p, idx in entries["read"] + entries["guess"]:
             p[idx] = 0
 
         (W, row), (bias, _) = entries["write"]
-        w = torch.randn(W.size(1), generator=self.gen).to(W)
+        w = torch.randn(W.size(1), generator=self.gen).to(W) if direction is None else direction.to(W)
         raw = hidden @ w
         w = w * std / raw.std().clamp_min(1e-6)
         W[row] = w
@@ -389,7 +526,9 @@ def build_evo(cfg: DictConfig, total_steps: int, action_dim: int | None = None) 
     kw = {k: v for k, v in e.items() if k != "enabled"}
     if kw.get("detach_judge"):
         kw.update(action_dim=action_dim, judge_hidden=cfg.idm.hidden)
+    elif kw.get("fitness") == "unique":
+        kw.update(action_dim=action_dim)
     return [EvoTerm(cfg.embed_dim, total_steps, seed=cfg.seed, **kw)]
 
 
-__all__ = ["EvoTerm", "build_evo", "slot_entries", "clear_optimizer_state"]
+__all__ = ["EvoTerm", "build_evo", "slot_entries", "clear_optimizer_state", "unique_fitness", "residual_direction"]

@@ -458,3 +458,172 @@ def test_detached_judge_resets_fire_on_plain_sigreg(smoke_cfg, fake, tmp_path):
         if int(e["step"]) == tr.step:
             W = judge.net[0].weight
             assert (W[:, i] == 0).all() and (W[:, 192 + i] == 0).all()
+
+
+# --- competitive evo: unique fitness, rank selection, residual rebirth ------------------------
+
+from jepa_research.regularizers.evo import residual_direction, unique_fitness  # noqa: E402
+
+COMP = ("evo.fitness=unique", "evo.select=rank", "evo.rebirth=residual")
+# rank rounds every step from step 1: judge gate off, grace 1, no stop
+RANK_NOW = ("evo.min_skill=-1e9", "evo.patience=1", "evo.period=1", "evo.stop_frac=1.0")
+
+
+def moments(x, y):
+    xc, yc = x - x.mean(0), y - y.mean(0)
+    return xc.T @ xc / len(x), xc.T @ yc / len(x), yc.pow(2).sum(1).mean()
+
+
+def refit_loss(Sxx, Sxy, Syy, cols, lam):
+    """Penalized loss of the ridge readout that uses only `cols` (the independent, slow way)."""
+    S, c = Sxx[cols][:, cols], Sxy[cols]
+    return Syy - torch.trace(c.T @ torch.linalg.solve(S + lam * torch.eye(len(cols), dtype=S.dtype), c))
+
+
+def test_unique_fitness_equals_refitting_without_the_slot():
+    g = torch.Generator().manual_seed(0)
+    D, A = 4, 2
+    x = torch.randn(500, 2 * D, generator=g, dtype=torch.float64) @ torch.randn(2 * D, 2 * D, generator=g, dtype=torch.float64)
+    y = x[:, :3] @ torch.randn(3, A, generator=g, dtype=torch.float64) + torch.randn(500, A, generator=g, dtype=torch.float64)
+    Sxx, Sxy, Syy = moments(x, y)
+    ridge = 1e-3
+    lam = ridge * Sxx.diagonal().mean()
+    f = unique_fitness(Sxx, Sxy, Syy, D, ridge)
+    full = refit_loss(Sxx, Sxy, Syy, list(range(2 * D)), lam)
+    for i in range(D):
+        keep = [c for c in range(2 * D) if c not in (i, D + i)]
+        torch.testing.assert_close(f[i], (refit_loss(Sxx, Sxy, Syy, keep, lam) - full) / Syy, rtol=1e-6, atol=1e-9)
+
+
+def duplicated_slots(N=4000, seed=0):
+    """Slots 0 and 1 are exact copies carrying action 0; slot 2 alone carries action 1; 3-5 are noise.
+    Each action is a slot's CHANGE between the two notes, as in real IDM."""
+    g = torch.Generator().manual_seed(seed)
+    zt = torch.randn(N, 6, generator=g)
+    d = torch.randn(N, 2, generator=g)
+    zn = zt + 0.3 * torch.randn(N, 6, generator=g)
+    zn[:, 0] = zt[:, 0] + d[:, 0]
+    zt[:, 1], zn[:, 1] = zt[:, 0], zn[:, 0]                 # slot 1 = slot 0, in both notes
+    zn[:, 2] = zt[:, 2] + d[:, 1]
+    a = d + 0.05 * torch.randn(N, 2, generator=g)
+    return zt, zn, a
+
+
+def test_copies_of_a_useful_slot_each_score_about_zero():
+    zt, zn, a = duplicated_slots()
+    Sxx, Sxy, Syy = moments(torch.cat([zt, zn], 1).double(), a.double())
+    f = unique_fitness(Sxx, Sxy, Syy, 6, 1e-3)
+    assert f[0] < 0.01 and f[1] < 0.01                      # each copy is covered by the other
+    assert f[2] > 0.4                                       # the only carrier of action 1: ~half the variance
+    assert f[3:].max() < 0.01
+    # the fixed-judge alternative (remove the slot, don't refit) calls the copies useful:
+    x = torch.cat([zt, zn], 1).double()
+    W = torch.linalg.pinv(x - x.mean(0)) @ (a.double() - a.double().mean(0))   # min-norm: both copies used
+    base = ((x - x.mean(0)) @ W - (a - a.mean(0)).double()).pow(2).sum(1).mean()
+    xa = x.clone()
+    xa[:, [0, 6]] = x[:, [0, 6]].mean(0)                    # slot 0 removed, judge NOT refit
+    abl = ((xa - x.mean(0)) @ W - (a - a.mean(0)).double()).pow(2).sum(1).mean()
+    assert (abl - base) / Syy > 0.1
+
+
+def test_running_moments_give_the_same_unique_fitness():
+    zt, zn, a = duplicated_slots()
+    evo = EvoTerm(6, 100, fitness="unique", action_dim=2, unique_ema=0.5)
+    for k in range(0, 4000, 1000):                          # four batches; EMA + bias correction
+        evo._accumulate(torch.cat([zt[k:k + 1000], zn[k:k + 1000]], 1), a[k:k + 1000])
+    f = evo.unique_from_moments()
+    assert f[0] < 0.01 and f[1] < 0.01 and f[2] > 0.4
+
+
+def test_rank_selection_takes_the_least_fit_after_grace_and_skips_cooldown():
+    evo = EvoTerm(6, 1000, select="rank", rank_k=2, period=10, patience=3, min_skill=0.2)
+    assert (evo.interval, evo.max_resets) == (10, 2)
+    f = torch.tensor([0.5, 0.1, 0.4, 0.05, 0.3, 0.2])
+    for step in range(3):
+        assert evo.condemned() == []                        # grace: gate open < 3 steps
+        evo.fitness_ema = 0.0
+        evo._update(torch.arange(6), f, torch.tensor(0.5))  # skill 0.75 >= 0.2
+    assert evo.condemned() == [3, 1, 5, 4, 2, 0]            # every slot, least fit first, no absolute bar
+    evo.cooldown_left[3] = 5
+    assert evo.condemned()[:2] == [1, 5]
+    evo._update(torch.arange(6), f, torch.tensor(0.95))      # skill 0.1 < gate
+    assert evo.condemned() == []
+
+
+def test_residual_direction_finds_the_missing_feature():
+    g = torch.Generator().manual_seed(0)
+    N, hidden = 3000, 20
+    dH = torch.randn(N, hidden, generator=g)                # change of the projector's input between frames
+    W = torch.linalg.qr(torch.randn(hidden, 5, generator=g))[0].T   # 5 existing slots (rows)
+    missing = torch.randn(hidden, generator=g)
+    missing -= W.T @ (W @ missing)                          # a feature no slot carries
+    missing /= missing.norm()
+    a = torch.stack([dH @ W[0], dH @ missing], 1) + 0.05 * torch.randn(N, 2, generator=g)
+    dz = dH @ W.T                                           # what the slots see
+    judge = torch.linalg.lstsq(dz, a).solution              # the best judge on the existing slots
+    r = a - dz @ judge
+    u = residual_direction(dH, r)[:, 0]
+    assert abs(u @ missing) > 0.95
+    new_slot = dH @ u
+    assert abs(torch.corrcoef(torch.stack([new_slot, dH @ missing]))[0, 1]) > 0.95
+
+
+@pytest.mark.parametrize("judge", ["idm", "dj"])
+def test_competitive_evo_runs_logs_and_names(judge, smoke_cfg, fake, tmp_path):
+    base = IDM_EVO if judge == "idm" else DJ
+    cfg = smoke_cfg(*base, *COMP, *RANK_NOW, "evo.rank_k=2", "evo.cooldown=100")
+    assert cfg.run_name == ("smoke-sigreg-idm-evocomp-s0" if judge == "idm" else "smoke-sigreg-none-evodjcomp-s0")
+    tr = Trainer(cfg, data=fake(), run_dir=tmp_path)
+    tr.fit()
+    events = list(csv.DictReader(open(tmp_path / "evo_events.csv")))
+    assert {"rank", "n_candidates", "max_cos"} <= set(events[0])
+    by_step = {}
+    for e in events:
+        by_step.setdefault(e["step"], []).append(e)
+    for round_ in by_step.values():                         # every round: exactly rank_k, least fit first
+        assert [int(e["rank"]) for e in round_] == [0, 1]
+        assert all(0 <= float(e["max_cos"]) <= 1 for e in round_)
+    assert len({e["slot"] for e in events}) == len(events)  # cooldown: nobody twice
+    assert int(evo_of(tr).resets.sum()) == len(events)     # (train.csv logs the count before a step's resets)
+
+
+def test_residual_rebirth_writes_the_top_direction_at_typical_spread(smoke_cfg, fake, tmp_path):
+    tr = trainer(smoke_cfg, fake, tmp_path, "evo.rebirth=residual", "evo.select=rank", "evo.fitness=unique",
+                 "evo.rank_k=1", "evo.period=1000")
+    batch = tr.to_device(next(iter(tr.data.train)))
+    tr.train_step(batch)
+    evo = evo_of(tr)
+    head = next(t for t in tr.terms if t.name == "idm").head
+    u, H = evo._residual_directions(ctx_of(tr, batch), head)
+    i = 7
+    proj = tr.model.projector.net[-1]
+    hidden = evo._projector_hidden(ctx_of(tr, batch))
+    std = proj(hidden).std(dim=0).median()
+    with torch.no_grad():
+        evo._rebirth(ctx_of(tr, batch), head, i, H, std, direction=u[:, 0])
+    w = proj.weight[i]
+    assert abs(torch.nn.functional.cosine_similarity(w, u[:, 0].to(w), dim=0)) > 0.999
+    z_i = H @ w + proj.bias[i]
+    assert abs(z_i.mean()) < 1e-4 and abs(z_i.std() / std - 1) < 1e-3
+    for p, idx in slot_entries(tr.model, head, i, evo.D)["read"]:
+        assert (p[idx] == 0).all()
+
+
+def test_defaults_keep_the_old_state_and_names(smoke_cfg):
+    evo = EvoTerm(6, 100)
+    assert set(evo.state_dict()) == {"fitness", "judge_err", "threshold", "unfit_steps", "cooldown_left", "resets", "spared"}
+    assert not evo.competitive
+    assert smoke_cfg(*IDM_EVO, "evo.fitness=unique").run_name == "smoke-sigreg-idm-evocomp-s0"
+    assert smoke_cfg(*IDM_EVO, *COMP, "evo.dream_veto=true").run_name == "smoke-sigreg-idm-evocompveto-s0"
+
+
+def test_running_moments_are_unbiased_from_the_first_batch():
+    """One batch into a slow running average (0.99) must give exactly that batch's answer,
+    also when the notes are far from zero-mean (bias correction + centering)."""
+    zt, zn, a = duplicated_slots(N=1000)
+    x = torch.cat([zt, zn], 1) + 5.0
+    evo = EvoTerm(6, 100, fitness="unique", action_dim=2, unique_ema=0.99)
+    evo._accumulate(x, a)
+    Sxx, Sxy, Syy = moments(x.double(), a.double())
+    torch.testing.assert_close(evo.unique_from_moments(), unique_fitness(Sxx, Sxy, Syy, 6, 1e-3).float(),
+                               rtol=1e-3, atol=1e-4)

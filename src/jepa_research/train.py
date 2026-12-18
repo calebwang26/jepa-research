@@ -65,6 +65,9 @@ def load_config(args: list[str]) -> DictConfig:
         evo = "-evo" if cfg.get("evo") and cfg.evo.get("enabled") else ""
         if evo and cfg.evo.get("detach_judge"):
             evo += "dj"  # evo's own judge on stop-gradient notes: -evodj, -evodjveto
+        if evo and (cfg.evo.get("fitness", "jvp"), cfg.evo.get("select", "patience"),
+                    cfg.evo.get("rebirth", "random")) != ("jvp", "patience", "random"):
+            evo += "comp"  # competitive evo: -evocomp, -evodjcomp, -evocompveto
         if evo and cfg.evo.get("dream_veto"):
             evo += "veto"
         rs = "-rs" if cfg.get("surprise") and cfg.surprise.get("enabled") else ""

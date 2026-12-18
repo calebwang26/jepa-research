@@ -199,3 +199,22 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
     - Removing the gradient block, or the separate clip, makes a test fail.
   - In this mode evo's loss is the judge's own training loss, logged as `evo/judge_loss` (same scale as `idm/enc_loss`). `evo_report.py` reads it.
   - **Risk:** the judge only gates selection if it explains ≥ 20% of the action (R²). On notes not shaped by IDM, that isn't guaranteed. A head fitted to the published Two-Room notes reached about 0.24. If it stays under 0.2, evo stays idle; the first hour's `evo_report.py` shows it.
+- **2026-12-17** **Competitive evo** (asked for by the master; Caleb: "test it"). Three parts, each off by default (`evo.fitness=unique`, `evo.select=rank`, `evo.rebirth=residual`; any of them → run name `-evocomp`, `-evodjcomp`). Existing arms are bit-identical: no new state unless a part is on.
+  - **Unique fitness:** the share of the action that *only* slot i explains. It is how much worse the best (ridge) linear readout of the action from all slots in both notes gets when slot i is removed and the readout is refit. Exact and in closed form for all 192 slots at once, from running second moments; about 2 ms per step on CPU. Two copies of one useful slot each score about 0.
+    - **Deviation from the request**, which said "remove slot i from the judge": a *fixed* judge that reads both copies loses half its signal when one goes, so both copies would look useful. Redundancy only shows when the readout is refit. A test checks both behaviours.
+    - The judge still gates selection (R² ≥ 0.2) and defines the residual a reborn slot is aimed at.
+  - **Rank selection:** every `period` steps, replace the `rank_k` least-fit slots, with no absolute bar.
+    - It starts only once the R² gate has been open for `patience` steps, skips slots in cooldown, and stops at 70% of training. The dream veto still applies.
+    - Defaults: `period` 1000, `rank_k` 2. With cooldown 5000, at most ~10 slots (5%) are newborn at once. Over a 64k-step run, up to ~88 resets.
+  - **Residual rebirth:** a reborn slot's write weights point along the projector-input direction whose change between frames best explains what the judge still gets wrong. That is the top singular vector of cov(ΔH, a − â) on the whole current batch.
+    - The j-th slot reborn in a round gets the j-th direction. Each reset logs its rank, the number of candidates, and its largest |cos| to existing slots.
+  - **Tests:**
+    - unique fitness = brute-force refit (exact)
+    - copies score ~0, while the fixed-judge version scores them > 0.1
+    - running moments unbiased from the first batch
+    - rank order, grace, cooldown and gate
+    - on synthetic data the residual direction recovers a missing feature (|cos| > 0.95)
+    - the reborn row is that direction at the median slot std
+    - full runs and resume with the IDM judge and the detached judge
+    - 5 deliberate breaks all caught
+  - **Prior art (no novelty claim):** Continual Backprop (Dohare et al.), ReDo (Sokar et al. 2023, arXiv 2302.12902), GradMax (Evci et al. 2022), SAE dead-latent resampling (Bricken et al. 2023, "Towards Monosemanticity"), VQ-VAE codebook resets, and dictionary-learning atom replacement (e.g. K-SVD). Nearest JEPA work, per the master's literature check: Plastic-JEPA, which gates dimensions instead of replacing them. Paper IDs beyond ReDo still to be added by whoever owns the related-work check.
