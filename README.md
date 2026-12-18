@@ -313,3 +313,25 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - **Ground truth in the batch:** `distractor_xy` (centre, 0..1 of the frame) and `distractor_rgb` (0..1) per frame, and `_later` for the later frame. The setting is in the saved config, so the eval paints the same square. `encode_frames_h5` paints it and returns its truth, `eval_run.py` adds `distractor_{x,y,r,g,b}` to the probe targets, and the drift clips go through the same reader. For planning, `PlanningOverlay` wraps the image transform. stable-worldmodel's policy calls it once per image with no episode or environment index, so every image gets a fresh square: the observation and the goal get independent ones, but inside the planner the square behaves like `flicker` whatever the training mode. Not yet wired into `cube_planning.py` (open question below the PR).
   - **Cost:** 0.06 ms per 4-frame clip, in the loader workers (a clip read is about 2 ms). Nothing on the GPU.
   - Off by default: no new keys in the batch, same pixels, same run names (tested).
+- **2026-12-18** **Three-seed table: `sigreg + idm` beats plain `sigreg` on Cube, and pays in drift.** Seeds 0, 1, 2 per arm, same 200 planning episodes (seed 42; 125 must-move, 48 turn-needed), mean ± 95% t-CI over seeds (n=3). Scored on `p6/eval`; full table in `results/phase3/eval/summary.md` there.
+
+  | metric | plain | + IDM |
+  |---|---|---|
+  | planning, all (%) | 64.7 ± 8.0 | 78.5 ± 6.6 |
+  | planning, must-move (%) | 43.5 ± 12.8 | 65.6 ± 10.5 |
+  | planning, turn-needed (%) | 25.0 ± 9.0 | 61.1 ± 15.8 |
+  | turn-needed, within 4 cm and 15° (%) | 18.1 ± 3.0 | 53.5 ± 15.8 |
+  | turn-needed, final yaw error, median (°; doing nothing = 13.6) | 14.2 ± 4.1 | 6.1 ± 2.5 |
+  | rotation readers, linear R² | 0.133 ± 0.018 | 0.622 ± 0.010 |
+  | cube position, linear R² | 0.974 ± 0.007 | 0.996 ± 0.001 |
+  | dream drift, `pos_self_cm` at k=10 | 1.47 ± 0.33 | 2.43 ± 0.52 |
+  | imagined vs true position at k=10 (cm) | 2.46 ± 0.36 | 2.52 ± 0.50 |
+  | position reader floor (cm) | 2.43 ± 0.29 | 1.06 ± 0.15 |
+  | effective rank | 92.8 ± 0.6 | 76.3 ± 0.6 |
+
+  - **What holds on all three seeds:** plain LeWM does not turn the cube (its median final yaw error is no better than doing nothing); with IDM about half the turn-needed episodes end within 15° of the goal yaw. The gain is not an artefact of rotation-aware scoring: position-only success rises 14 points too, in line with the 5–21 points six other groups report. Strohm et al.'s null on cube-single (4/50 vs 3/50) was at the floor of their protocol.
+  - **The cost, also on all three seeds:** IDM's dreams wander further from its own reading of the scene (2.43 vs 1.47 cm at k=10, worse at every horizon). Its reading of position is more than twice as sharp, so imagined-vs-true position comes out equal.
+  - **The bar for every later arm:** planning at or above `sigreg + idm`, with `pos_self_cm` at k=10 at or below about 2.4 cm.
+  - **Not ours, and why it is still worth having:** IDM is Strohm et al.'s loss. The survey found no published yaw readers, rotation-aware success or drift-by-horizon for `sigreg` vs `sigreg + idm` under one protocol; this table is that measurement. Whether the gain is action information or the expert's habits is what `bc-s0` and `idmshuf-s0` decide.
+  - **Same-seed add-ons (seed 0, vs `idm-s0` at 75.5 / 60.8 / 54.2):** `idm-evo` 76.5, `idm-evoveto` 77.5, `idm-rs` (oracle rotation-weighted sampling) 76.0 overall. Nothing measurable; **S6 (gate) is shelved.**
+  - **Decisions:** (1) distractor baselines launch now under `drift` only (`cube-sigreg-none-ddrift-s0`, `cube-sigreg-idm-ddrift-s0`); `fixed` waits for the block scores, since it is the persistence block's predicted failure; (2) sleep and nap on `idm-s2` are the next test, aimed at the drift row.
