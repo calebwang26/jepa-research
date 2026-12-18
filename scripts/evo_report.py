@@ -96,6 +96,19 @@ def events_summary(run: Path) -> list[str]:
                 "Many repeats = reborn slots don't find a use",
                 f"  at reset: median fitness {resets['fitness'].median():.4f} vs threshold "
                 f"{resets['threshold'].median():.4f}, median judge R2 {resets['judge_skill'].median():.3f}"]
+        if "max_cos" in resets:  # competitive evo: how new is a reborn slot's direction?
+            out.append(f"  reborn direction vs existing slots: median max |cos| {resets['max_cos'].median():.3f} "
+                       f"(1 = a copy of an existing slot); candidates per round {resets['n_candidates'].median():.0f}")
+        if "out_share" in resets:  # span rebirth: new axes at birth, and do they survive?
+            rounds = resets.drop_duplicates("step")
+            out.append(f"  span: out-of-span share at birth median {resets['out_share'].median():.3f}; per round "
+                       f"PCs for 99% {rounds['pcs99_before'].median():.0f} -> {rounds['pcs99_after'].median():.0f}, "
+                       f"eff. rank {rounds['rank_before'].median():.1f} -> {rounds['rank_after'].median():.1f}")
+            fu = ev[ev["action"] == "followup"]
+            if len(fu):
+                out.append(f"  span follow-up ({len(fu)} slots): out-of-span share median {fu['out_share'].median():.3f}, "
+                           f"{(fu['out_share'] > 0.5).mean():.0%} still mostly a new axis (> 0.5). "
+                           "Near 0 = folded back into the span")
     return out
 
 

@@ -199,3 +199,55 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
     - Removing the gradient block, or the separate clip, makes a test fail.
   - In this mode evo's loss is the judge's own training loss, logged as `evo/judge_loss` (same scale as `idm/enc_loss`). `evo_report.py` reads it.
   - **Risk:** the judge only gates selection if it explains ≥ 20% of the action (R²). On notes not shaped by IDM, that isn't guaranteed. A head fitted to the published Two-Room notes reached about 0.24. If it stays under 0.2, evo stays idle; the first hour's `evo_report.py` shows it.
+- **2026-12-17** **Competitive evo** (asked for by the master; Caleb: "test it"). Three parts, each off by default (`evo.fitness=unique`, `evo.select=rank`, `evo.rebirth=residual`; any of them → run name `-evocomp`, `-evodjcomp`). Existing arms are bit-identical: no new state unless a part is on.
+  - **Unique fitness:** the share of the action that *only* slot i explains. It is how much worse the best (ridge) linear readout of the action from all slots in both notes gets when slot i is removed and the readout is refit. Exact and in closed form for all 192 slots at once, from running second moments; about 2 ms per step on CPU. Two copies of one useful slot each score about 0.
+    - **Deviation from the request**, which said "remove slot i from the judge": a *fixed* judge that reads both copies loses half its signal when one goes, so both copies would look useful. Redundancy only shows when the readout is refit. A test checks both behaviours.
+    - The judge still gates selection (R² ≥ 0.2) and defines the residual a reborn slot is aimed at.
+  - **Rank selection:** every `period` steps, replace the `rank_k` least-fit slots, with no absolute bar.
+    - It starts only once the R² gate has been open for `patience` steps, skips slots in cooldown, and stops at 70% of training. The dream veto still applies.
+    - Defaults: `period` 1000, `rank_k` 2. With cooldown 5000, at most ~10 slots (5%) are newborn at once. Over a 64k-step run, up to ~88 resets.
+  - **Residual rebirth:** a reborn slot's write weights point along the projector-input direction whose change between frames best explains what the judge still gets wrong. That is the top singular vector of cov(ΔH, a − â) on the whole current batch.
+    - The j-th slot reborn in a round gets the j-th direction. Each reset logs its rank, the number of candidates, and its largest |cos| to existing slots.
+  - **Tests:**
+    - unique fitness = brute-force refit (exact)
+    - copies score ~0, while the fixed-judge version scores them > 0.1
+    - running moments unbiased from the first batch
+    - rank order, grace, cooldown and gate
+    - on synthetic data the residual direction recovers a missing feature (|cos| > 0.95)
+    - the reborn row is that direction at the median slot std
+    - full runs and resume with the IDM judge and the detached judge
+    - 5 deliberate breaks all caught
+  - **Prior art (no novelty claim):** Continual Backprop (Dohare et al.), ReDo (Sokar et al. 2023, arXiv 2302.12902), GradMax (Evci et al. 2022), SAE dead-latent resampling (Bricken et al. 2023, "Towards Monosemanticity"), VQ-VAE codebook resets, and dictionary-learning atom replacement (e.g. K-SVD). Nearest JEPA work, per the master's literature check: Plastic-JEPA, which gates dimensions instead of replacing them. Paper IDs beyond ReDo still to be added by whoever owns the related-work check.
+- **2026-12-17** **`sur.detach_notes`** (master's request, after fixed SUR cut z_eff_rank by about a third at epoch 1: 42–45 vs 64–71 for the no-SUR twins).
+  - With it on, SUR's gradient stops at the notes. Only the predictor and action encoder are pushed to use every slot; the image encoder cannot reshape the notes to satisfy SUR. Off by default; run name `-surpred`.
+  - Test: the encoder and projector get exactly zero gradient from SUR with the flag, and nonzero without it. Thresholds stay gradient-free buffers. A deliberate break (no detach) is caught.
+  - If rank recovers in this arm, SUR's encoder path caused the drop.
+  - Also: `train.csv` gets `z_eff_rank_batch` on every logged row: the effective rank of the current batch's notes, so rank can be watched during training. It reads lower than val's `z_eff_rank` (fewer, correlated frames), so compare runs with each other, not with val.
+- **2026-12-17** **Resumed runs survive new log columns.** A reclaimed spot box resumes with whatever is on main at that moment. Since #35 added `z_eff_rank_batch`, any run started before #35 and resumed after it would have crashed on its first log row: the logger refused columns missing from the existing header. Now, when appending to a file an older version started, the logger drops the new columns with one warning. A file this run started still refuses late columns, which catches real bugs.
+- **2026-12-17** **Span rebirth + oldest-first selection** (option A, master's go). `evo.select=oldest evo.rebirth=span` → run name `-evospan` / `-evodjspan`. Off by default.
+  - **Why:** on real notes every slot is about 99.9% rebuilt from the others, so per-slot fitness has no stable ranking. On the Two-Room checkpoint, the split-half rank correlation of unique fitness was 0.14. Selection is therefore plain round robin, oldest rebirth first, and the effort goes into what the new slot adds.
+  - **Span rebirth:** like residual rebirth (aimed at what the judge gets wrong), but the new note must be uncorrelated with the top principal directions (99% of variance) of the other slots: a new axis instead of a re-blend.
+  - **Measured honestly:** the direction is fit on half the batch's clips, and every per-round number is measured on the other half: effective rank, PCs for 99% before and after, and the new slot's out-of-span share. `followup` steps (1000) after each rebirth, a follow-up event re-measures the share on a new batch. `train.csv` logs `z_pcs99_batch`.
+  - **Finding before launch** (Two-Room idm-evo-s0 checkpoint; batches of 128 clips; fit on 64, measured on the other 64 and on two other batches):
+    - A span-reborn slot's variance is 24–42% outside the others' span on unseen frames. It is 100% only on the frames it was fit on. Plain residual rebirth gives 1–2%.
+    - Tracking of the residual is about the same (corr 0.19–0.20 vs 0.21).
+    - Restricting the search to well-measured directions of the projector's input didn't help, because that input itself has only about 40 directions at 99% of its variance (notes: 24).
+    - So the notes' low rank largely reflects the encoder: rewiring the last layer can add only a partial new axis. A full new axis needs the encoder to learn new features, which the reborn slot can at best invite through its gradient.
+  - **Tests:**
+    - on synthetic data, the new axis is still new on unseen data (> 0.95), and the plain residual direction is not (< 0.5)
+    - "no room" is reported when the other slots fill the sample space (tiny batches), falling back to plain residual rebirth with `span_k = -1`
+    - PC count and out-of-span share on known cases
+    - round-robin order, grace, cooldown, and no repeat before the round comes around
+    - full runs with both judges: every reborn slot gets its follow-up
+    - report lines; resume
+    - 4 deliberate breaks, all caught
+- **2026-12-18** **Direction: from judging slots to grounded teachers on fixed blocks (I13 "streams").** Caleb asked for a literature survey of brain mechanisms for sorting useful from useless information and a JEPA design built on it. Report: `docs/research/brain-inspired-jepa-encoder-signals.md`; design: `docs/ideas/I13-streams.md`; build brief: `docs/worker-briefs/streams.md`.
+  - **Why the change:** on real notes every slot is rebuilt from the other 191 (R² > 0.99) with no copy pairs, so per-slot fitness (SUR, Evo) ranks an arbitrary basis; Evo on top of IDM made 42 resets with no measurable change; fixed SUR lowers note rank by about a third. The one signal that brought rotation in was grounded in the real world (the action head), in a run not yet confirmed by clean seeds.
+  - **What the survey changed:**
+    - The cube-rotation gap is in LeWM's own probe table (block yaw r = 0.062), and Ren … LeCun (arXiv 2611.35007) study the same failure. It is a known property of the method, not our discovery.
+    - **Cube planning success checks position only.** `plan/turn_needed/success` does not show the cube was turned. The eval gets a pose-aware success (within 4 cm and turned to the goal angle); rotation claims rest on the yaw readers and that measure.
+    - The IDM paper we use as a baseline (Strohm et al. 2610.03137) reports no difference on OGBench cube-single in its own protocol. Our clean `sigreg + idm` seeds decide what we see.
+    - On expert-only data an inverse model can reduce to imitation (ACRO, Lemma B.1), so `sigreg + bc` (action from one frame) is added as a control.
+  - **Plan:** S1 `bc` control; S2 persistence block (variance-normalised slowness on a reserved 1/8 of the note); S3 progress block (hindsight temporal ranking); S4 both with IDM; S5 sleep phase on finished checkpoints; S6 a gate driven by the grounded heads' error, only if the oracle arm `cube-sigreg-idm-rs-s0` helps. One seed each first; three seeds only for what improves rotation readers or pose-aware success without worse drift.
+  - **No further SUR or slot-evolution variants** beyond the runs already queued (`evodj`, `evospan`, `surleakypred`), which finish and are scored.
+  - **No novelty claim:** every part of I13 exists in a 2026 JEPA paper. The combination, the ablation and the rotation measurement were not found in the searches made; that is "not found", pending a proper related-work pass.

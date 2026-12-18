@@ -33,6 +33,30 @@ def effective_rank(z: torch.Tensor, eps: float = 1e-12) -> float:
     return float(torch.exp(-(p * p.log()).sum()))
 
 
+def n_components(z: torch.Tensor, frac: float = 0.99) -> int:
+    """How many principal directions hold `frac` of the variance of the centered (N, d) matrix."""
+    z = _as_float64(z)
+    ev = torch.linalg.svdvals(z - z.mean(dim=0, keepdim=True)).pow(2)
+    if ev.sum() <= 0:
+        return 0
+    return int((ev.cumsum(0) / ev.sum() < frac).sum()) + 1
+
+
+def out_of_span_share(z: torch.Tensor, i: int, frac: float = 0.99) -> float:
+    """Share of slot i's variance OUTSIDE the top principal directions (holding `frac` of the
+    variance) of all the other slots. ~0: slot i is a blend of what the others already span;
+    ~1: it is a new axis."""
+    z = _as_float64(z)
+    z = z - z.mean(dim=0, keepdim=True)
+    others = torch.cat([z[:, :i], z[:, i + 1 :]], dim=1)
+    U, s, _ = torch.linalg.svd(others, full_matrices=False)
+    ev = s.pow(2)
+    k = int((ev.cumsum(0) / ev.sum().clamp_min(1e-300) < frac).sum()) + 1
+    zi = z[:, i]
+    inside = U[:, :k] @ (U[:, :k].T @ zi)
+    return float((zi - inside).pow(2).sum() / zi.pow(2).sum().clamp_min(1e-300))
+
+
 def slot_std(z: torch.Tensor) -> torch.Tensor:
     """Standard deviation of each slot across the N samples, shape (d,)."""
     return _as_float64(z).std(dim=0)
