@@ -436,7 +436,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                  cache_dir: str | None = None, dataset_name: str = "cube_single_expert",
                  video_dir: Path | None = None, log=print, only=None, distractor=None, fovea=None,
                  budget: int | None = None, track: bool = False, audit: bool = False,
-                 seeding: str = "batch", cem_seed: int | None = None) -> dict:
+                 seeding: str = "batch", cem_seed: int | None = None, solver_overrides: dict | None = None) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
     only: positions in the sampled list to run (default all). With `only`, every
@@ -448,6 +448,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     the goal row's RECORDED hand position (PlanningFovea).
     budget: env steps allowed per episode (default LeWM's 50). track: record per episode the
     closest gripper-cube distance and the first contact step (ReachTracker; diagnostic).
+    solver_overrides: e.g. {"num_samples": 600, "topk": 60} or {"n_steps": 60}: CEM budget checks.
     seeding: 'batch' = LeWM's (CEM's random numbers depend on batch composition; replays at another
     batch size differ), 'episode' = reseed per episode and step (EpisodeSeeding; cem_seed overrides the
     base seed, for replay-noise estimates with the same episodes).
@@ -479,6 +480,12 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         ])
     if budget is not None:
         cfg.eval.eval_budget = int(budget)
+    for k, v in (solver_overrides or {}).items():
+        if k not in ("num_samples", "topk", "n_steps", "var_scale"):
+            raise ValueError(f"solver override {k!r} not supported (num_samples, topk, n_steps, var_scale)")
+        cfg.solver[k] = v
+    if cfg.solver.topk > cfg.solver.num_samples:
+        raise ValueError(f"CEM topk {cfg.solver.topk} > num_samples {cfg.solver.num_samples}")
     cfg.world.max_episode_steps = 2 * cfg.eval.eval_budget
     cfg.world.num_envs = batch
     transform = {"pixels": lewm_eval.img_transform(cfg), "goal": lewm_eval.img_transform(cfg)}
