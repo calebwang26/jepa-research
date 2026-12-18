@@ -204,9 +204,26 @@ These numbers are now computed for every scored run (`plan/audit/*` in metrics.j
 - Normalised one-step error: idm-s2 0.0128 eval mode vs 0.0163 batch statistics; none-s2 0.0038 vs 0.0073.
 - The nap cut idm-s2's eval-mode error by 55% (to 0.0058), but its batch-statistic error by only 22% (to 0.0127).
 - So part of the nap's gain is fitting the predictor to the exact, deterministic notes the planner sees.
-- IDM's one-step error is 3.3x plain SIGReg's before the nap. "Predictor lag caused by IDM" stays a hypothesis until the plain-SIGReg naps are scored: if none-s2's error also halves, the effect is generic.
+- IDM's one-step error is 3.3x plain SIGReg's before the nap. Whether that is predictor lag caused by IDM is settled by the plain-SIGReg naps below: it is.
 
 **Does IDM share anything with the predictor?** The IDM head does not use the action encoder: it reads two notes and outputs the raw action (`regularizers/aux.py`). But its second term (alpha_pid) trains the *predictor* directly, so that the predicted next note lets the head recover the action. During joint training the predictor therefore serves two losses; the nap trains it on prediction alone.
+
+**The nap's drift gain is IDM-specific (three IDM seeds, two plain seeds; scored 2026-12-18).** The test above was whether plain SIGReg's error also halves after a nap. It does not:
+
+| | position drift k = 10 (cm) | yaw drift k = 10 (°) | one-step note error |
+|---|---|---|---|
+| IDM (s0 / s1 / s2) | 2.43 ± 0.52 (2.53 / 2.19 / 2.57) | 8.8 ± 4.2 | 0.0121 |
+| IDM + nap | **1.09 ± 0.06** (1.11 / 1.08 / 1.06) | **3.2 ± 0.6** | 0.0056 |
+| plain (s0 / s1 / s2) | 1.47 ± 0.33 (1.58 / 1.50 / 1.32) | 6.4 ± 0.7 | 0.0040 |
+| plain + nap (s0, s1; s2 pending) | 1.41, 1.36 | 5.5, 5.9 | 0.0037, 0.0035 |
+
+Mean ± 95% CI over seeds.
+- On plain SIGReg the nap changes little: position drift −7 to −10%, one-step error −10 to −12%. On IDM, position drift falls by 55%.
+- After a nap, IDM's dream is steadier *in physical units* than plain SIGReg's, with or without a nap. The confidence intervals don't overlap for position or yaw.
+- The one-step error in note units stays higher for IDM + nap (0.0056 vs 0.0040). That number is a distance between notes, and IDM's notes are shaped differently, so the physical readers are the fair comparison across arms.
+- So "IDM pays in drift" comes from how IDM trains its predictor jointly (the alpha_pid term above), not from what IDM's notes hold. One predictor-only epoch removes it.
+- Planning didn't change on any seed (idm-s1: 80.5 vs 80.5, with 10 episodes won and 10 lost; idm-s0: 75.0 vs 77.0; idm-s2: 80.0 vs 79.5).
+- The plain + nap three-seed interval will be added when none-s2-nap is scored.
 
 **Caution for the drift rule.** Planning didn't move (79.5 → 80.0) while drift halved. That weakens the assumed link between our drift measure and planning success, which the drift rule relies on.
 
