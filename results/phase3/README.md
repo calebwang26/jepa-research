@@ -74,30 +74,30 @@ A bigger CEM, by itself, would likely make things worse, since it would find eve
 
 Scripts: `scripts/diag/contact_budget.py`, `scripts/diag/expert_vs_cem_cost.py`. Raw numbers: `results/phase3/eval/diag/`. Caveat: one checkpoint (idm-s0) and 43 episodes; the expert's actions are scored after the planner's action normalisation and grouped 5 env steps per model step, as the planner does.
 
-**Direct measurement of the exploitation (added the same day).**
+**Direct measurement of the exploitation: 3 seeds, all 200 episodes (replaces a 60-episode first look that overstated the effect).**
 
-> **Correction (same evening):** the table below comes from the first 60 episodes only. On all 200 episodes the effect is much smaller: after the first block, failures diverge about 2x more than successes. idm-s0: 7.9x vs 4.3x; idm-s1: 9.8x vs 4.5x. The 3-seed version, with confidence intervals, will replace this section. Treat the 60-episode numbers as a first look that overstated the effect.
-- *Why the cost comparison alone wasn't enough.* The planner searches for the plan the model scores best, so on any imperfect model its plan will out-score almost any fixed plan, including the expert's. That is why item 3 above looked the same on successes and failures.
-- *What we measured instead.* The planner's first plan runs whole for 25 steps before it re-plans. After each 5-step block of that plan, the planner audit compares two notes:
-  - the note the model *dreamed* for that moment;
-  - the note of the frame the simulator *really* produced.
-- *The scale.* Distances are given in units of the model's own one-step error on the expert's actions (its typical error after a single prediction).
+**What we measured.** The planner's first plan runs whole for 25 steps before it re-plans. After its first 5-step block, we compare:
+- the note the model *dreamed* for that moment;
+- the note of the frame the simulator *really* produced.
 
-idm-s0, the first 60 of the 200 planning episodes, episodes still running at that point:
+Distances are in units of the model's own one-step error, so arms with different note scales are comparable. Only episodes still running at that point count. Mean ± 95% CI over seeds 0–2:
 
-| after the plan's block | successes | failures |
+| | IDM | plain SIGReg |
 |---|---|---|
-| 1 (5 steps) | 1.6x | 18.7x |
-| 2 (10 steps) | 4.1x | 34.8x |
-| 3 (15 steps) | 7.9x | 92.6x |
-| 5 (25 steps) | (all finished) | 186.5x |
+| dream-vs-reality after one block, successes | 4.4x ± 0.4 | 7.4x ± 3.5 |
+| the same, failures | 10.3x ± 6.4 | 15.3x ± 0.6 |
+| failures ÷ successes, per seed | 1.9, 2.2, 2.9 | 1.9, 2.6, 1.9 |
+| expert's plan beats CEM's on the model's own cost | 16% ± 5% | 47% ± 3% |
+| how unusual CEM's actions are: Mahalanobis distance per 5-step block, failures / successes (the expert's: 4.2) | 10.3 / 9.9 | 12.4 / 10.7 |
+| share of CEM blocks more unusual than 99% of recorded blocks, failures / successes | 14% / 5% | 29% / 14% |
 
-Episodes counted: about 8 to 15 successes per block and 17 failures; successes drop out of later blocks because they finish early.
+**What it shows.**
+- **Failures leave the dream about twice as fast as successes,** in all six runs (ratio at least 1.86). That is a moderate but consistent effect.
+- **Every CEM plan is unusual:** about 10 against 4.2 for the expert's recorded actions. Failures are only the more extreme end. So "the planner exploits model error" is real, but it isn't the whole story of why plans fail.
+- **On plain SIGReg the expert's plan out-scores CEM's in about half the episodes;** on IDM in only 16%. So with plain SIGReg, CEM often fails even to find the plan its own model prefers. That is a search failure as well as a model failure.
+- **A steadier dream is not harder to fool.** idm-slow-s0, whose dream drifts less, has the same failure gap as idm-s0 (7.8x vs 7.9x).
 
-**What the table shows.**
-- On the *expert's* actions, the dream stays close: 2.7x after 5 blocks.
-- On the plans that *failed*, reality leaves the dream almost at once: 18.7x after the first 5 steps.
-- So failures are plans that only work in the dream. The planner found actions outside what the model learned from, and the model mispredicted them as reaching the goal. That is exploitation of model error, measured directly.
+**Replay noise.** Re-planning the same checkpoint on the same 200 episodes moved success by +2, 0 and −2 points (IDM) and −0.5, +0.5 and +5 points (plain). CEM's random numbers depend on which episodes share a batch. A per-episode seeding fix is being tested. Until it's in, treat single-run planning differences under about 3 points as noise.
 
 These numbers are now computed for every scored run (`plan/audit/*` in metrics.json, five of them in summary.md):
 - `plan/audit/expert_rank`: the share of episodes where the expert's plan beats CEM's on the model's own cost. Higher means the model ranks the true plan better.
