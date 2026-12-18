@@ -265,6 +265,39 @@ class EpisodeSeeding:
         return solver
 
 
+def expert_action_plan(dataset, rows, process, horizon: int, block: int) -> np.ndarray:
+    """The expert's recorded actions from each start row, as a planner plan: (n, horizon, block * action_dim)
+    in the planner's normalised action space, time-major within a block (as the planner flattens)."""
+    rows = np.asarray(rows)
+    idx = (rows[:, None] + np.arange(horizon * block)).reshape(-1)
+    a = np.asarray(dataset.get_row_data(idx)["action"], np.float64)
+    a = process["action"].transform(a).astype(np.float32)
+    return a.reshape(len(rows), horizon, -1)
+
+
+class OracleInit:
+    """NOT A SCORE: ground truth. At each batch's first solve, CEM's initial mean is the expert's recorded
+    plan, so the expert's plan is CEM's first scored candidate and the search starts around it. (CEM returns
+    the mean of its elites, not the best candidate, so its final cost is not guaranteed to be at or below the
+    expert's.) Read as roughly what better search alone could give the same model."""
+
+    def __init__(self, plan: np.ndarray):
+        self.plan, self.used = plan, False
+
+    def wrap(self, solver):
+        import torch as T
+
+        orig = solver.solve
+
+        def solve(info_dict, init_action=None):
+            if not self.used and len(next(iter(info_dict.values()))) == len(self.plan):
+                self.used = True
+                init_action = T.from_numpy(self.plan)
+            return orig(info_dict, init_action)
+        solver.solve = solve
+        return solver
+
+
 class PlanAudit:
     """Is the planner exploiting model error? Diagnostic only: it never changes what the planner does.
     At each batch's first solve (t=0, every env replans) it scores three plans with the planner's own
@@ -296,11 +329,7 @@ class PlanAudit:
 
     def expert_actions(self) -> np.ndarray:
         """(n, horizon, block * action_dim) in the planner's normalised action space."""
-        steps = self.h * self.block
-        rows = (self.rows[:, None] + np.arange(steps)).reshape(-1)
-        a = np.asarray(self.dataset.get_row_data(rows)["action"], np.float64)
-        a = self.process["action"].transform(a).astype(np.float32)
-        return a.reshape(self.n, self.h, -1)  # time-major within a block, as the planner flattens
+        return expert_action_plan(self.dataset, self.rows, self.process, self.h, self.block)
 
     def wrap_solver(self, solver):
         orig = solver.solve
@@ -436,7 +465,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                  cache_dir: str | None = None, dataset_name: str = "cube_single_expert",
                  video_dir: Path | None = None, log=print, only=None, distractor=None, fovea=None,
                  budget: int | None = None, track: bool = False, audit: bool = False,
-                 seeding: str = "batch", cem_seed: int | None = None, solver_overrides: dict | None = None) -> dict:
+                 seeding: str = "batch", cem_seed: int | None = None, solver_overrides: dict | None = None,
+                 oracle_init: bool = False) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
     only: positions in the sampled list to run (default all). With `only`, every
@@ -448,6 +478,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     the goal row's RECORDED hand position (PlanningFovea).
     budget: env steps allowed per episode (default LeWM's 50). track: record per episode the
     closest gripper-cube distance and the first contact step (ReachTracker; diagnostic).
+    oracle_init: NOT A SCORE. CEM starts each episode from the expert's recorded plan (OracleInit): an
+    upper bound for better search on the same model.
     solver_overrides: e.g. {"num_samples": 600, "topk": 60} or {"n_steps": 60}: CEM budget checks.
     seeding: 'batch' = LeWM's (CEM's random numbers depend on batch composition; replays at another
     batch size differ), 'episode' = reseed per episode and step (EpisodeSeeding; cem_seed overrides the
@@ -522,7 +554,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                 info_dict = edit(info_dict)
             return super().get_action(info_dict, **kw)
 
-    def make_policy(painter=None, tracker=None, audit=None):
+    def make_policy(painter=None, tracker=None, audit=None, oracle=None):
         # A fresh planner per batch: the policy keeps internal state (planned-action
         # queue, frame history), and reusing it across batches lowered success
         # (68% -> 54% on the same 50 episodes).
@@ -531,6 +563,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         solver = hydra.utils.instantiate(cfg.solver, model=model)
         if seeding == "episode":  # inside the audit wrapper, so the audit scores the seeded plan
             EpisodeSeeding(seed if cem_seed is None else cem_seed).wrap(solver)
+        if oracle is not None:  # outside the seeding wrapper: it hands each env its slice of the plan
+            oracle.wrap(solver)
         if audit is not None:
             audit.wrap_solver(solver)
         kw = dict(solver=solver, config=swm.PlanConfig(**cfg.plan_config), process=process, transform=transform)
@@ -581,7 +615,11 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                                 edits=[PlanningFovea(fovea)] if fovea is not None else (),
                                 horizon=cfg.plan_config.horizon, block=cfg.plan_config.action_block,
                                 action_stats=action_stats)
-        world.set_policy(make_policy(painter, tracker, auditor))
+        oracle = None
+        if oracle_init and model is not None:
+            oracle = OracleInit(expert_action_plan(dataset, idx[sl], process, cfg.plan_config.horizon,
+                                                   cfg.plan_config.action_block))
+        world.set_policy(make_policy(painter, tracker, auditor, oracle))
         metrics = world.evaluate(
             dataset=dataset, start_steps=start["step_idx"][sl].tolist(), goal_offset=cfg.eval.goal_offset_steps,
             eval_budget=cfg.eval.eval_budget, episodes_idx=start[ep_col][sl].tolist(),

@@ -723,3 +723,26 @@ def test_episode_seeding_makes_each_episodes_samples_independent_of_its_batch():
     s3 = Solver()
     EpisodeSeeding(43).wrap(s3)
     assert not torch.equal(s3.solve(info([2]))["actions"][0], ep2_in_a)  # another cem_seed = another replay
+
+
+def test_oracle_init_feeds_expert_plan_once():
+    import numpy as np
+    import torch
+
+    from jepa_research.cube_planning import OracleInit
+
+    seen = []
+
+    class Solver:
+        def solve(self, info, init_action=None):
+            seen.append(None if init_action is None else init_action.clone())
+            return init_action
+
+    plan = np.arange(2 * 5 * 25, dtype=np.float32).reshape(2, 5, 25)
+    s = OracleInit(plan).wrap(Solver())
+    s.solve({"pixels": torch.zeros(1, 3)})          # subset of envs: not the batch's first solve, untouched
+    s.solve({"pixels": torch.zeros(2, 3)})          # first full solve: the expert's plan
+    s.solve({"pixels": torch.zeros(2, 3)}, torch.ones(2, 5, 25))  # later solves keep the planner's own
+    assert seen[0] is None
+    assert torch.equal(seen[1], torch.from_numpy(plan))
+    assert torch.equal(seen[2], torch.ones(2, 5, 25))
