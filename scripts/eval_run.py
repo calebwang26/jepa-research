@@ -64,6 +64,9 @@ def parse():
     ap.add_argument("--drift-batch", type=int, default=32)
     ap.add_argument("--plan-episodes", type=int, default=200)
     ap.add_argument("--plan-seed", type=int, default=42)
+    ap.add_argument("--cem-samples", type=int, default=None,
+                    help="CEM samples per iteration (default: LeWM's 300); topk scales to keep the 10%% elite fraction")
+    ap.add_argument("--cem-iters", type=int, default=None, help="CEM iterations (default: LeWM's 30)")
     ap.add_argument("--plan-extra", type=int, default=0,
                     help="plan this many more episodes after the usual --plan-episodes (first ones unchanged); "
                          "plan/* then covers all, plan/first<N>/* the usual N")
@@ -95,6 +98,15 @@ def load_cfg(args):
 
 def main():
     args = parse()
+    solver = {}
+    if args.cem_samples is not None:
+        if args.cem_samples < 10:
+            raise ValueError("--cem-samples must be at least 10 (topk = 10% of it)")
+        solver.update(num_samples=args.cem_samples, topk=args.cem_samples // 10)
+    if args.cem_iters is not None:
+        if args.cem_iters < 1:
+            raise ValueError("--cem-iters must be positive")
+        solver["n_steps"] = args.cem_iters
     cfg = load_cfg(args)
     name = args.name or (Path(args.run).name if args.run else args.hf.replace("/", "--"))
     out = Path(args.out) / name
@@ -262,11 +274,12 @@ def main():
         res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                            args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
                            log=lambda s: print(s, flush=True), fovea=fovea, audit=not args.no_audit,
-                           seeding=args.plan_seeding, cem_seed=args.cem_seed, extra_eval=args.plan_extra)
+                           seeding=args.plan_seeding, cem_seed=args.cem_seed, solver_overrides=solver, extra_eval=args.plan_extra)
         write_episodes_csv(res, out / "planning_episodes.csv")
         m.update(summarize(res["success"], res))
         m.update(summarize_audit(res))
-        result["plan_seeding"] = {"seeding": args.plan_seeding, "cem_seed": args.cem_seed, "extra": args.plan_extra}
+        result["plan_seeding"] = {"seeding": args.plan_seeding, "cem_seed": args.cem_seed, "extra": args.plan_extra,
+                                  "solver_overrides": solver}
         if args.plan_extra:
             first = subset_result(res, res["position"] < args.plan_episodes)
             pre = f"plan/first{args.plan_episodes}/"
@@ -295,7 +308,7 @@ def main():
             res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                                args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
                                log=lambda s: print(s, flush=True), distractor=distractor, fovea=fovea,
-                               seeding=args.plan_seeding, cem_seed=args.cem_seed)
+                               seeding=args.plan_seeding, cem_seed=args.cem_seed, solver_overrides=solver)
             write_episodes_csv(res, out / "planning_episodes_distractor.csv")
             m.update({"plan/distractor/" + k[len("plan/"):]: v for k, v in summarize(res["success"], res).items()})
             result["seconds"]["planning_distractor"] = res["seconds"]
@@ -311,7 +324,7 @@ def main():
             res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                                args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
                                log=lambda s: print(s, flush=True), fovea=ctl,
-                               seeding=args.plan_seeding, cem_seed=args.cem_seed)
+                               seeding=args.plan_seeding, cem_seed=args.cem_seed, solver_overrides=solver)
             write_episodes_csv(res, out / "planning_episodes_fovea_goal_current.csv")
             m.update({"plan/fovea_goal_current/" + k[len("plan/"):]: v for k, v in summarize(res["success"], res).items()})
             result["seconds"]["planning_fovea_goal_current"] = res["seconds"]

@@ -774,3 +774,29 @@ def test_subset_result_slices_per_episode_arrays_only():
            "gap_k1": np.array([1.0, 2.0, 3.0, 4.0])}
     s = subset_result(res, res["position"] < 2)
     assert s["success"].tolist() == [1, 0] and s["gap_k1"].tolist() == [1.0, 2.0] and s["seconds"] == 12.0
+
+
+def test_rescore_merge_keeps_legacy_once(tmp_path):
+    import json
+
+    from rescore_merge import merge
+
+    run, new = tmp_path / "run", tmp_path / "new"
+    run.mkdir(), new.mkdir()
+    (run / "metrics.json").write_text(json.dumps({"metrics": {"plan/all/success": 0.7, "plan/distractor/all/success": 0.5,
+                                                              "probe/x": 1.0}, "seconds": {"planning": 9}}))
+    (run / "planning_episodes.csv").write_text("old")
+    (new / "metrics.json").write_text(json.dumps({"metrics": {"plan/all/success": 0.8, "plan/all/n": 600},
+                                                  "plan_seeding": {"seeding": "episode"}, "seconds": {"planning": 30}}))
+    (new / "planning_episodes.csv").write_text("new")
+    m = merge(run, new)["metrics"]
+    assert m["plan/all/success"] == 0.8 and m["plan_legacy/all/success"] == 0.7
+    assert "plan/distractor/all/success" not in m and m["plan_legacy/distractor/all/success"] == 0.5
+    assert m["probe/x"] == 1.0
+    assert (run / "planning_episodes.csv").read_text() == "new"
+    assert (run / "planning_episodes_legacy.csv").read_text() == "old"
+    (new / "metrics.json").write_text(json.dumps({"metrics": {"plan/all/success": 0.9, "plan/all/n": 600},
+                                                  "plan_seeding": {"seeding": "episode"}}))
+    m = merge(run, new)["metrics"]  # a second rescore never overwrites the legacy numbers
+    assert m["plan/all/success"] == 0.9 and m["plan_legacy/all/success"] == 0.7
+    assert (run / "planning_episodes_legacy.csv").read_text() == "old"
