@@ -40,7 +40,7 @@ uv run python -m jepa_research.train configs/smoke.yaml                         
 ```
 
 Arguments apply left to right on top of `configs/base.yaml`: a `.yaml` file is merged, `key=value` overrides one setting.
-Switches: `anti_collapse` = `none | ema_target | vicreg | sigreg`, `aux_loss` = `none | idm`, `sur.enabled`, `evo.enabled` (needs `aux_loss=idm`).
+Switches: `anti_collapse` = `none | ema_target | vicreg | sigreg`, `aux_loss` = `none | idm | bc`, `sur.enabled`, `evo.enabled` (needs `aux_loss=idm`).
 Each run writes `outputs/<env>-<anti_collapse>-<aux_loss>-s<seed>/`: `train.csv`, `val.csv`, `config.yaml`, `meta.json` (code versions), `summary.yaml`, and `checkpoints/` (LeWM-format `weights_epoch_N.pt` + `config.json`, plus `resume.pt`). A rerun with the same name resumes. wandb: `wandb.enabled=true`, with the key in `WANDB_API_KEY` or `~/.netrc` (never in a config).
 
 The loop is plain PyTorch (`src/jepa_research/train.py`) around LeWM's own model, SIGReg and data code. `tests/test_parity.py` trains the same steps through LeWM's Lightning code and ours and requires identical losses, learning rates and weights. New loss terms (SUR) plug in as a `LossTerm` (`src/jepa_research/regularizers/base.py`).
@@ -251,3 +251,9 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - **Plan:** S1 `bc` control; S2 persistence block (variance-normalised slowness on a reserved 1/8 of the note); S3 progress block (hindsight temporal ranking); S4 both with IDM; S5 sleep phase on finished checkpoints; S6 a gate driven by the grounded heads' error, only if the oracle arm `cube-sigreg-idm-rs-s0` helps. One seed each first; three seeds only for what improves rotation readers or pose-aware success without worse drift.
   - **No further SUR or slot-evolution variants** beyond the runs already queued (`evodj`, `evospan`, `surleakypred`), which finish and are scored.
   - **No novelty claim:** every part of I13 exists in a 2026 JEPA paper. The combination, the ablation and the rotation measurement were not found in the searches made; that is "not found", pending a proper related-work pass.
+- **2026-12-18** **S1: behaviour-cloning control, `aux_loss=bc`** (I13 build step 1). Run name `cube-sigreg-bc-s0`.
+  - **What:** a head guesses the action chunk a_t from the note z_t alone (no next frame). Same head shape (3 linear layers, width 256, GELU), loss (mean squared error on the z-scored action) and weight (`bc.alpha` = `idm.alpha_inv` = 1) as IDM's encoder term, on the same frames z_0 .. z_{T-2}, so the only difference from IDM is whether z_{t+1} is seen. Gradient goes into the encoder.
+  - **Why:** on expert data the action is close to a function of the current state, so an inverse model can score well by imitating the expert rather than linking two frames (ACRO, Lemma B.1). If `sigreg + bc` matches `sigreg + idm` on the rotation probe, IDM's gain is not about what changed between frames.
+  - **Choice:** no counterpart of IDM's predictor term (BC never looks at a predicted note), so a bc run has no head gradient into the predictor. Noted, not tuned.
+  - **Cost:** the head is as cheap as IDM's (both about 3 ms forward+backward on a laptop CPU at batch 128; a small share of a GPU step), so the step time matches the IDM arm.
+  - Model and checkpoint format unchanged (the head lives with the loss terms, saved only in `resume.pt`).
