@@ -30,6 +30,11 @@ data:
   val_clips: 8192        # fixed random subset of val clips scored each epoch (ours)
   reader: frames         # frames: read only the frames a clip uses, uint8 pixels normalized on
                          # the GPU (ours, same values; tests/test_frame_reader.py). swm: LeWM's path.
+  distractor:            # I13 phase 2 (distractor.py): a square painted on every frame. Run name -dfixed/-ddrift/-dflicker
+    mode: none           # none | fixed (per episode) | drift (moves, bounces, ignores actions) | flicker (per frame)
+    size: 0.0714         # side as a fraction of the frame: 16 px on 224
+    region: [0.0, 0.78, 1.0, 1.0]  # x0 y0 x1 y1 (fractions): the bottom band, away from the arm (enters from the top)
+    speed: 0.01          # drift: 0.5-1x this per recorded step (frameskip 5: up to 0.05 = 11 px per model step)
 
 loader:
   batch_size: 128

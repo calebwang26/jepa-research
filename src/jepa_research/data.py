@@ -72,9 +72,15 @@ def load_dataset(cfg: DictConfig):
     prog = cfg.get("streams") and cfg.streams.get("prog") and cfg.streams.prog.enabled
     if prog and reader != "frames":
         raise ValueError("streams.prog needs data.reader=frames (it reads one extra later frame per clip)")
+    from .distractor import Distractor
+
+    distractor = Distractor.from_cfg(cfg)
+    if distractor is not None and reader != "frames":
+        raise ValueError("data.distractor needs data.reader=frames (it paints the raw uint8 frames)")
     if reader == "frames":
         dataset = FrameClips(dataset, spt.data.transforms.Compose(*normalizers) if normalizers else None,
-                             later_max=int(cfg.streams.prog.max_ahead) if prog else 0, later_seed=cfg.data_seed)
+                             later_max=int(cfg.streams.prog.max_ahead) if prog else 0, later_seed=cfg.data_seed,
+                             distractor=distractor)
     elif reader == "swm":
         img = get_img_preprocessor(source="pixels", target="pixels", img_size=cfg.img_size)
         dataset.transform = spt.data.transforms.Compose(img, *normalizers)
@@ -102,8 +108,10 @@ class FrameClips(torch.utils.data.Dataset):
     prepare_pixels() does LeWM's float/normalize/resize on the GPU.
     """
 
-    def __init__(self, base, transform=None, later_max: int = 0, later_seed: int = 0):
+    def __init__(self, base, transform=None, later_max: int = 0, later_seed: int = 0, distractor=None):
         self.base = base
+        # I13 phase 2: a square painted on every frame this reader returns (distractor.py). None = off.
+        self.distractor = distractor
         # streams.prog (I13 S3): one extra later frame of the same episode per clip, 1..later_max
         # clip frames after the clip's last frame, clipped at the episode end. 0 = off.
         self.later_max, self.later_seed = later_max, later_seed
@@ -144,10 +152,11 @@ class FrameClips(torch.utils.data.Dataset):
         finally:
             b._keys = keys
         rows = self.frame_rows(idx)
+        paint, truth = self._painter(int(ep)), {}
         for col in self.pixel_keys:
             d = b.h5_file[col]
             frames = np.stack([d[r] for r in rows])  # one read per kept frame
-            steps[col] = torch.from_numpy(frames).permute(0, 3, 1, 2)
+            steps[col] = torch.from_numpy(paint(frames, rows, truth, "")).permute(0, 3, 1, 2)
         # swm's order: transform per env step, THEN pack actions frameskip-at-a-time
         if self.transform:
             steps = self.transform(steps)
@@ -157,9 +166,25 @@ class FrameClips(torch.utils.data.Dataset):
             u = self.later_step(idx)
             row = rows[-1] + u * self.frameskip
             for col in self.pixel_keys:
-                steps[f"{col}_later"] = torch.from_numpy(b.h5_file[col][row][None]).permute(0, 3, 1, 2)  # (1, C, H, W)
+                later = paint(b.h5_file[col][row][None], [row], truth, "_later")
+                steps[f"{col}_later"] = torch.from_numpy(later).permute(0, 3, 1, 2)  # (1, C, H, W)
             steps["later_dt"] = torch.tensor(float(self.num_steps - 1 + u))  # clip frames after frame 0
+        steps.update(truth)
         return steps
+
+    def _painter(self, ep: int):
+        """frames (n, H, W, C) at recording rows -> frames with the distractor painted; records the
+        ground truth (distractor_xy, distractor_rgb, per frame) into `truth`. Identity when off."""
+        if self.distractor is None:
+            return lambda frames, rows, truth, tag: frames
+        off = int(self.base.offsets[ep])
+
+        def paint(frames, rows, truth, tag):
+            out, xy, rgb = self.distractor.apply(frames, ep, np.asarray(rows) - off)
+            truth[f"distractor_xy{tag}"], truth[f"distractor_rgb{tag}"] = torch.from_numpy(xy), torch.from_numpy(rgb)
+            return out
+
+        return paint
 
 
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
