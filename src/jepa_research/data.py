@@ -247,12 +247,19 @@ def train_loader(dataset, seed: int, shuffle: bool = True, **loader_kw) -> DataL
     )
 
 
-def build_data(cfg: DictConfig, dataset=None) -> Data:
+def build_data(cfg: DictConfig, dataset=None, val_episodes=None) -> Data:
+    """val_episodes: hold out exactly these episodes instead of drawing the split here
+    (the sleep phase: its longer clips must keep the source run's held-out episodes)."""
     dataset = dataset if dataset is not None else load_dataset(cfg)
     clip_episode = np.asarray(dataset.clip_indices)[:, 0]
-    train_idx, val_idx, n_tr, n_va = episode_split(
-        clip_episode, cfg.data.train_split, cfg.data_seed
-    )
+    if val_episodes is None:
+        train_idx, val_idx, n_tr, n_va = episode_split(
+            clip_episode, cfg.data.train_split, cfg.data_seed
+        )
+    else:
+        is_val = np.isin(clip_episode, val_episodes)
+        train_idx, val_idx = np.flatnonzero(~is_val), np.flatnonzero(is_val)
+        n_tr, n_va = len(np.unique(clip_episode[train_idx])), len(np.unique(clip_episode[val_idx]))
 
     # A fixed subset of validation clips (chosen by data_seed), so validation is
     # cheap and every run is scored on exactly the same clips.
