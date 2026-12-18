@@ -8,7 +8,7 @@ resume: true             # continue from outputs/<run_name>/checkpoints/resume.p
 
 # --- the two switches ---------------------------------------------------------
 anti_collapse: sigreg    # none | ema_target | vicreg | sigreg
-aux_loss: none           # none | idm
+aux_loss: none           # none | idm | bc
 # sur.enabled (below) is the third switch: SUR on top of whichever anti_collapse is set
 
 # --- seeds (ours: LeWM uses one seed, 3072, for everything) --------------------
@@ -75,6 +75,9 @@ idm:                     # Strohm et al. 2610.03137: head width 256, alpha_inv =
   hidden: 256
   alpha_inv: 1.0
   alpha_pid: 1.0
+bc:                      # ours: control for idm (action from z_t alone). Same width and weight as idm
+  hidden: 256            # (alpha = idm.alpha_inv); docs/ideas/I13-streams.md, S1
+  alpha: 1.0
 surprise:                # I02 "real surprise": weight clips by how much the world really changed (ours)
   enabled: false         # docs/ideas/I02-reality-surprise.md; src/jepa_research/surprise.py
   columns: []            # state columns measuring real change (used ONLY for weights), set per env
