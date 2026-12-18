@@ -13,8 +13,9 @@ the cube's position and turn stay readable. Three kinds, chosen to tempt differe
            drop it (the sanity arm).
 
 Placement: the square lies entirely inside `region` (fractions of the frame, x0 y0 x1 y1),
-by default the bottom band of the frame [0, 0.78, 1, 1]: the near edge of the table, away from
-the arm, which always enters from the top. The cube can still pass under it there.
+by default the bottom band of the frame [0, 0.85, 1, 1]: the near edge of the table, away from
+the arm, which always enters from the top. Measured on the Cube data (2026-12-18, eval box):
+no cube or gripper pixel lies below y = 0.82 in any of the 2M frames, so the square never covers them.
 
 Deterministic: everything is a function of (data_seed, episode, step in the episode), so every
 worker, epoch and resumed run draws the same pixels, and the later frame (streams.prog) and
@@ -49,7 +50,7 @@ def _reflect(x: np.ndarray, lo: float, hi: float) -> np.ndarray:
 
 
 class Distractor:
-    def __init__(self, mode: str, seed: int, size: float = 16 / 224, region=(0.0, 0.78, 1.0, 1.0),
+    def __init__(self, mode: str, seed: int, size: float = 16 / 224, region=(0.0, 0.85, 1.0, 1.0),
                  speed: float = 0.01):
         if mode not in MODES:
             raise ValueError(f"data.distractor.mode must be one of {MODES}, got {mode!r}")
