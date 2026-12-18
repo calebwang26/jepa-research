@@ -3,7 +3,9 @@
 base.py           the plug-in interface (LossTerm, Forward) every extra loss uses
 anti_collapse.py  none / ema_target / vicreg / sigreg
 aux.py            none / idm (inverse dynamics, Strohm et al.) / bc (action from one note)
-streams.py        I13 blocks with their own job: slow (streams.slow.enabled)
+streams.py        I13 blocks with their own job: slow, prog (streams.<block>.enabled); I17's body block range
+body.py           I17: body block loss (streams.body.enabled), contact-gate BCE (predictor.contact_gate.enabled)
+ring.py           I15 compass ring block: unit-circle pairs + circular uniformity (streams.ring.enabled)
 sur.py            SUR: slot-usefulness floor + growth ceiling (sur.enabled)
 evo.py            evo: per-slot fitness judged by the IDM head + reset of unfit slots (evo.enabled)
 """

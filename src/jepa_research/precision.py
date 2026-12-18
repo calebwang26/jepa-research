@@ -55,6 +55,13 @@ from torch import nn
 EPS = 1e-6
 DEFAULT_CLIP = (0.25, 4.0)
 
+# The selection rule (docs/ideas/I16-precision-planning.md, "Protocol"). Fit mode, basis, cost mode
+# and penalty are all choices; choosing them by their score on the 200 reported planning rows would
+# be tuning on the test set. eval_run.py writes this into metrics.json next to plan/precision/*.
+PRECISION_PROTOCOL = ("settings (fit mode, basis, head input, cost mode, penalty) are chosen on a dev split = "
+                      "rows 200-599 of a 600-row planning pass (--plan-extra 400, seeding episode) and reported once "
+                      "on rows 0-199; rows 0-199 are never used to choose")
+
 
 # ----------------------------------------------------------------------------- imagination
 
@@ -142,11 +149,14 @@ class Precision:
     head      PrecisionHead or None; head_input 'real' (current real note) or 'pred'
     """
 
-    def __init__(self, var, U=None, head=None, head_input="real", settings=None):
+    def __init__(self, var, U=None, head=None, head_input="real", settings=None, provenance=None):
         self.var = torch.as_tensor(var, dtype=torch.float32)
         self.U = None if U is None else torch.as_tensor(U, dtype=torch.float32)
         self.head, self.head_input = head, head_input
         self.settings = dict(settings or {})
+        # what it was fitted on (fit episodes + their hash, excluded episodes, checkpoint and recording
+        # identity); eval_run.py checks it before planning. None for an object built in code.
+        self.provenance = None if provenance is None else dict(provenance)
 
     @property
     def horizon(self) -> int:
@@ -180,16 +190,18 @@ class Precision:
         return self.head(z.float(), k).to(z.dtype)
 
     def save(self, path: Path, extra_json: dict | None = None) -> None:
+        """<path> (.pt, what planning loads) and <path>.json (the report). The provenance goes in
+        both; the .pt's copy is the one eval_run.py trusts."""
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         blob = {"var": self.var.cpu(), "U": None if self.U is None else self.U.cpu(), "head_input": self.head_input,
-                "settings": self.settings, "head": None}
+                "settings": self.settings, "head": None, "provenance": self.provenance}
         if self.head is not None:
             blob["head"] = {"state": self.head.state_dict(), "dim": self.head.dim, "horizon": self.head.horizon,
                             "hidden": self.head.hidden}
         torch.save(blob, path)
         info = {"mode": self.mode, "basis": "raw" if self.U is None else "pca", "head_input": self.head_input,
-                **self.settings, "var_per_dim": self.var.cpu().tolist(), **(extra_json or {})}
+                **self.settings, **(self.provenance or {}), "var_per_dim": self.var.cpu().tolist(), **(extra_json or {})}
         path.with_suffix(".json").write_text(json.dumps(info, indent=2))
 
     @classmethod
@@ -201,7 +213,8 @@ class Precision:
             head = PrecisionHead(h["dim"], h["horizon"], h["hidden"])
             head.load_state_dict(h["state"])
             head.eval()
-        return cls(blob["var"], blob.get("U"), head, blob.get("head_input", "real"), blob.get("settings"))
+        return cls(blob["var"], blob.get("U"), head, blob.get("head_input", "real"), blob.get("settings"),
+                   blob.get("provenance"))
 
 
 # ----------------------------------------------------------------------------- weights and costs
@@ -395,6 +408,70 @@ def episode_hash(episodes) -> str:
     return hashlib.sha256(",".join(str(int(e)) for e in sorted(episodes)).encode()).hexdigest()[:16]
 
 
+def file_sha256(path, chunk: int = 1 << 20) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(chunk), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def checkpoint_identity(ckpt, epoch=None, step=None) -> dict:
+    """Which weights file a precision was fitted on. Matched at eval by size + sha256 of the file
+    (path and mtime are recorded but not compared: the run folder may be copied to the eval box)."""
+    p = Path(ckpt).expanduser().resolve()
+    st = p.stat()
+    return {"path": str(p), "name": p.name, "run": p.parent.parent.name, "epoch": epoch, "step": step,
+            "size": int(st.st_size), "mtime": float(st.st_mtime), "sha256": file_sha256(p)}
+
+
+def recording_identity(h5, n_sample: int = 4096) -> dict:
+    """Which recording the episode ids refer to: its episode index (ep_len, ep_offset) plus the
+    action column at up to n_sample evenly spaced rows, hashed. Cheap (no pixels read). Matched at
+    eval by file size + this hash (path and mtime recorded, not compared)."""
+    import hashlib
+
+    import h5py
+    import hdf5plugin  # noqa: F401
+
+    p = Path(str(h5)).expanduser().resolve()
+    st = p.stat()
+    h = hashlib.sha256()
+    with h5py.File(p, "r") as f:
+        lens, offs = np.asarray(f["ep_len"][:], np.int64), np.asarray(f["ep_offset"][:], np.int64)
+        h.update(lens.tobytes())
+        h.update(offs.tobytes())
+        if "action" in f and len(f["action"]):
+            rows = np.unique(np.linspace(0, len(f["action"]) - 1, min(n_sample, len(f["action"]))).astype(np.int64))
+            h.update(np.ascontiguousarray(f["action"][rows], dtype=np.float32).tobytes())
+    return {"path": str(p), "size": int(st.st_size), "mtime": float(st.st_mtime), "n_episodes": int(len(lens)),
+            "index_sha256": h.hexdigest()}
+
+
+def same_checkpoint(fitted: dict | None, current: dict) -> str | None:
+    """None if `fitted` (from the precision file) and `current` are the same weights file, else why not."""
+    if not fitted:
+        return "the precision file does not record which checkpoint it was fitted on"
+    for k in ("size", "sha256"):
+        if fitted.get(k) != current.get(k):
+            return (f"it was fitted on {fitted.get('path')} (run {fitted.get('run')}, epoch {fitted.get('epoch')}), "
+                    f"but this eval scores {current.get('path')} (epoch {current.get('epoch')}): the weights differ ({k})")
+    return None
+
+
+def same_recording(fitted: dict | None, current: dict) -> str | None:
+    """None if `fitted` and `current` are the same recording, else why not."""
+    if not fitted:
+        return "the precision file does not record which recording its episode ids come from"
+    for k in ("size", "index_sha256"):
+        if fitted.get(k) != current.get(k):
+            return (f"its episode ids come from {fitted.get('path')}, but this eval reads {current.get('path')}: a "
+                    f"different recording ({k} differs)")
+    return None
+
+
 def fit_data(cfg, context: int, horizon: int, plan_episodes: int = 200, plan_seed: int = 42):
     """Training and held-out clips of history_size + num_preds >= context + horizon frames.
 
@@ -435,16 +512,41 @@ def fit_data(cfg, context: int, horizon: int, plan_episodes: int = 200, plan_see
 
 
 def check_no_leak(info: dict, scored_episodes, what: str = "this eval") -> None:
-    """Raise if a fitted precision (its .json, `info`) was fitted on any episode in
-    scored_episodes, or does not list its fit episodes (then it cannot be checked)."""
+    """Raise if a fitted precision (its provenance or .json, `info`) was fitted on any episode in
+    scored_episodes, does not list its fit episodes (then it cannot be checked), lists none, or its
+    list does not match the hash recorded at fit time."""
     fit = info.get("train_episodes")
     if fit is None:
         raise RuntimeError("the precision file lists no fit episodes, so leakage cannot be ruled out: refit it with "
                            "scripts/precision_fit.py")
+    if len(fit) == 0:
+        raise RuntimeError("the precision file lists an empty set of fit episodes: nothing can have been fitted on "
+                           "that; refit it with scripts/precision_fit.py")
+    want = info.get("train_episodes_sha256")
+    if want is None:
+        raise RuntimeError("the precision file has no hash of its fit episodes: refit it with scripts/precision_fit.py")
+    if episode_hash(fit) != want:
+        raise RuntimeError("the precision file's fit-episode list does not match the hash recorded when it was "
+                           "fitted (edited or mixed up): refit it")
     leak = set(int(e) for e in fit) & set(int(e) for e in scored_episodes)
     if leak:
         raise RuntimeError(f"precision leak: it was fitted on {len(leak)} episodes that {what} scores (e.g. "
                            f"{sorted(leak)[:5]}); refit with the same --plan-episodes/--plan-seed as the eval")
+
+
+def check_provenance(prov: dict | None, scored_episodes, checkpoint: dict, recording: dict,
+                     what: str = "this eval") -> None:
+    """Everything eval_run.py checks before planning with a precision file: it was fitted on THIS
+    checkpoint, its episode ids come from THIS recording, and none of its (non-empty, hash-checked)
+    fit episodes is scored. Raises RuntimeError with the reason."""
+    if not prov:
+        raise RuntimeError("the precision file records no provenance (fit episodes, checkpoint, recording): refit "
+                           "it with scripts/precision_fit.py")
+    for why in (same_checkpoint(prov.get("checkpoint_identity"), checkpoint),
+                same_recording(prov.get("recording"), recording)):
+        if why:
+            raise RuntimeError(f"precision file mismatch: {why}; refit it on this run's checkpoint and recording")
+    check_no_leak(prov, scored_episodes, what)
 
 
 def fit_precision(run, mode: str = "static", horizon: int = 5, basis: str = "raw", head_input: str = "real",
@@ -471,15 +573,21 @@ def fit_precision(run, mode: str = "static", horizon: int = 5, basis: str = "raw
     cfg = OmegaConf.merge(OmegaConf.load(BASE_CONFIG), OmegaConf.load(run / "config.yaml"))
     device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
     ckpt = pick_checkpoint(run)
-    model, _ = load_model(ckpt, device)
-    split = {}
+    model, minfo = load_model(ckpt, device)
+    # which weights this precision belongs to: eval_run.py refuses it for any other checkpoint
+    prov = {"checkpoint_identity": checkpoint_identity(ckpt, minfo.get("epoch"), minfo.get("step"))}
     if data is None:
         if cfg.get("surprise"):
             cfg.surprise.enabled = False  # as scripts/eval_run.py: clip weights only matter for training
         data, train_eps, held_out, plan_eps = fit_data(cfg, context, horizon, plan_episodes, plan_seed)
-        split = {"train_episodes": [int(e) for e in train_eps], "heldout_episodes": [int(e) for e in held_out],
-                 "excluded_planning": {"plan_episodes": plan_episodes, "plan_seed": plan_seed,
-                                       "episodes": [int(e) for e in plan_eps], "sha256": episode_hash(plan_eps)}}
+        if len(train_eps) == 0:
+            raise RuntimeError("no training episodes left to fit on after keeping out the held-out and planning ones")
+        prov.update({"train_episodes": [int(e) for e in train_eps], "train_episodes_sha256": episode_hash(train_eps),
+                     "heldout_episodes": [int(e) for e in held_out],
+                     "excluded_planning": {"plan_episodes": plan_episodes, "plan_seed": plan_seed,
+                                           "episodes": [int(e) for e in plan_eps], "sha256": episode_hash(plan_eps)},
+                     # the episode ids above are rows of THIS recording's ep_len/ep_offset
+                     "recording": recording_identity(cfg.data.dataset.name)})
         log(f"[precision] fitting on {len(train_eps)} training episodes ({len(held_out)} held out for calibration, "
             f"{len(plan_eps)} planning-start episodes (seed {plan_seed}, {plan_episodes} starts) kept out)")
     bs = data.train.batch_size or 1
@@ -487,7 +595,7 @@ def fit_precision(run, mode: str = "static", horizon: int = 5, basis: str = "raw
         f"training clips, {val_clips} held-out")
     train = collect(model, data.train, context, horizon, window, cfg.img_size, device, -(-max_clips // bs))
     val = collect(model, data.val, context, horizon, window, cfg.img_size, device, -(-val_clips // bs))
-    extra = dict(split)
+    extra = {}
     if mode == "static":
         prec = fit_static(train, basis)
     else:
@@ -497,6 +605,7 @@ def fit_precision(run, mode: str = "static", horizon: int = 5, basis: str = "raw
     prec.settings = {"run": str(run.resolve()), "checkpoint": ckpt.name, "horizon": horizon, "context": context,
                      "window": window, "train_clips": len(train["now"]), "val_clips": len(val["now"]),
                      **({"head_steps": steps} if mode == "head" else {})}
+    prec.provenance = prov
     extra["calibration_train"] = calibration(prec, train)
     extra["calibration_val"] = calibration(prec, val)
     # how uneven the imagination is at the planning horizon, and what the weights look like

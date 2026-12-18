@@ -549,3 +549,177 @@ def test_summary_lists_distractor_planning_next_to_clean(tmp_path):
     assert "| cube-sigreg-none-ddrift-s0 | 70 [" in md
     assert "| cube-sigreg-none-ddrift-s0 + distractor | 50 [" in md
     assert "| plan/distractor/all/success | 50.0 (n=1) |" in md
+
+
+def test_reach_tracker_records_closest_approach_and_first_contact():
+    from jepa_research.cube_planning import ReachTracker
+
+    tr = ReachTracker(2)
+    cube = np.array([[0.5, 0.0, 0.02], [0.4, 0.1, 0.02]])
+    for t, (ee, contact) in enumerate([([[0.5, 0.1, 0.02], [0.4, 0.3, 0.02]], [0, 0]),
+                                       ([[0.5, 0.02, 0.02], [0.4, 0.2, 0.02]], [1, 0]),
+                                       ([[0.5, 0.05, 0.02], [0.4, 0.2, 0.02]], [1, 0])]):
+        tr({"proprio_effector_pos": np.array(ee)[:, None], "privileged_block_0_pos": cube[:, None],
+            "proprio_gripper_contact": np.array(contact, float)[:, None, None]})
+    assert np.allclose(tr.min_cm, [2.0, 10.0])
+    assert tr.first_contact.tolist() == [1, -1]
+
+
+def test_reach_tracker_reads_the_env_info_key_names():
+    from jepa_research.cube_planning import ReachTracker
+
+    tr = ReachTracker(1)
+    tr({"proprio/effector_pos": np.array([[[0.5, 0.03, 0.02]]]), "privileged/block_0_pos": np.array([[[0.5, 0.0, 0.02]]]),
+        "proprio/gripper_contact": np.array([[[1.0]]])})
+    assert np.allclose(tr.min_cm, [3.0]) and tr.first_contact.tolist() == [0]
+
+
+def test_plan_audit_scores_expert_vs_cem_and_executed_gap():
+    """Fake model whose dream after block j is the j-th block of actions and whose note of a frame is
+    the frame itself; dataset frames r+5j equal the expert's block j, so the expert's dream is exact."""
+    import torch
+    from jepa_research.cube_planning import PlanAudit, summarize_audit
+
+    D, n, H, B = 25, 2, 5, 5
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.p = torch.nn.Parameter(torch.zeros(1))
+
+        def get_cost(self, infos, cand):  # cand (1, 3, H, D)
+            pred = torch.zeros(1, 3, H + 1, D)
+            pred[:, :, 1:] = cand
+            infos["predicted_emb"] = pred
+            return pred[:, :, -1].pow(2).sum(-1)
+
+        def encode(self, info):
+            px = info["pixels"].float()
+            info["emb"] = px.reshape(*px.shape[:2], -1)[..., :D]
+            return info
+
+    rows = np.array([100, 300])
+    frame = lambda r: np.full(D, float(r % 7))  # recorded frame r's note
+
+    class Dataset:
+        def get_row_data(self, idx):
+            idx = np.asarray(idx)
+            # action at row r: frame(r') for the block r belongs to, so a block of 5 actions,
+            # flattened time-major, is not needed exactly; build blocks directly below instead
+            return {"action": np.stack([self.act.get(int(i), np.zeros(D // B)) for i in idx]), "pixels": np.stack([frame(int(i)) for i in idx])}
+
+    ds = Dataset()
+    ds.act = {}
+    for r in rows:
+        for j in range(1, H + 1):  # block j (actions r+5(j-1) .. r+5j-1) flattened = frame(r + 5j)
+            blk = frame(r + B * j).reshape(B, D // B)
+            for k in range(B):
+                ds.act[int(r + B * (j - 1) + k)] = blk[k]
+
+    class Ident:
+        def transform(self, x):
+            return x
+
+    class Solver:
+        device, dtype = "cpu", torch.float32
+
+        def solve(self, info_dict, init_action=None):
+            return {"actions": torch.ones(len(info_dict["pixels"]), H, D)}
+
+    class Policy:
+        def _prepare_info(self, d):
+            return {k: torch.as_tensor(v) for k, v in d.items()}
+
+    a = PlanAudit(Model(), ds, rows, {"action": Ident()}, horizon=H, block=B)
+    pol, sol = Policy(), a.wrap_solver(Solver())
+    sol.solve({"pixels": torch.zeros(n, 1, D)})
+    for t in range(H * B + 1):
+        real = np.stack([np.ones(D), np.zeros(D)])[:, None]  # env 0 really reaches the dreamed note, env 1 does not
+        a.on_step(pol, {"pixels": real})
+    a.finish()
+    r = a.result()
+    assert np.allclose(r["cost_cem"], D) and np.allclose(r["cost_zero"], 0)
+    assert np.allclose(r["cost_expert"], [frame(r_ + 25).dot(frame(r_ + 25)) for r_ in rows])
+    assert np.allclose(r["gap_k5"], [0.0, D])
+    assert np.allclose(np.stack([r[f"expert_err_k{j}"] for j in range(1, 6)]), 0)  # expert dream is exact
+    s = summarize_audit({**r, "expert_err_k1": np.ones(2), "success": np.array([True, False])})
+    assert s["plan/audit/n"] == 2 and s["plan/audit/gap_k5_n_failure"] == 1
+    assert s["plan/audit/gap_k1_over_onestep_failure"] == D and s["plan/audit/gap_k1_over_onestep_success"] == 0
+
+
+def test_audit_refuses_distractor_planning():
+    from jepa_research.cube_planning import run_planning
+
+    with pytest.raises(ValueError, match="clean planning"):
+        run_planning("x", 1, 0, 1, "/nonexistent", distractor=object(), audit=True)
+
+
+def test_summary_shows_a_consolidated_run_beside_its_source_with_its_readers(tmp_path):
+    """I19: <run>-cons averages the encoder too, so its readers differ by design: shown, not flagged."""
+    from eval_summary import summarize
+
+    def put(name, arm, seed, metrics):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "metrics.json").write_text(json.dumps({"name": name, "arm": arm, "seed": seed, "metrics": metrics}))
+
+    base = {"probe/rotation_mean/linear": 0.6, "health/effective_rank": 76.0, "plan/all/success": 0.795,
+            "pdrift/k10/pos_self_cm/model": 2.4}
+    put("cube-sigreg-idm-s0", "cube-sigreg-idm", 0, base)
+    put("cube-sigreg-idm-s0-cons", "cube-sigreg-idm-s0-cons", None,
+        {**base, "probe/rotation_mean/linear": 0.65, "pdrift/k10/pos_self_cm/model": 2.0})
+    put("cube-sigreg-idm-s0-conspred", "cube-sigreg-idm-s0-conspred", None, base)
+    md = summarize(tmp_path)
+    assert "slow average (all) (seed 0)" in md and "slow average (predictor) (seed 0)" in md
+    assert next(l for l in md.splitlines() if l.startswith("| probe/rotation_mean/linear | 0.600 | 0.650"))
+    assert "cube-sigreg-idm-s0-cons: encoder averaged too" in md and "CHECK FAILED" not in md
+    assert "cube-sigreg-idm-s0-conspred: all 2 reader and health values equal" in md
+
+
+def test_action_stats_fit_excludes_episodes_and_flags_unusual_blocks():
+    from jepa_research.action_prior import action_blocks, fit_action_stats
+
+    rng = np.random.default_rng(0)
+    eps = np.repeat(np.arange(60), 50)
+    acts = rng.normal(size=(len(eps), 5))
+    acts[49::50] = np.nan  # last action of each episode, as in the recording
+    b, be = action_blocks(acts, eps, 5)
+    assert b.shape[1] == 25 and len(b) == 60 * 9  # the 10th block of each episode has the NaN
+    st = fit_action_stats(acts, eps, exclude=[3, 7])
+    assert not np.isin([3, 7], st.fit_episodes).any() and len(st.fit_episodes) == 58
+    typical = st.mahalanobis(b[:100])
+    assert 3.5 < np.median(typical) < 6.5  # about sqrt(25)
+    assert st.mahalanobis(np.full(25, 4.0)) > st.q99  # a block the robot never did
+
+
+def test_episode_seeding_makes_each_episodes_samples_independent_of_its_batch():
+    import torch
+    from jepa_research.cube_planning import EpisodeSeeding
+
+    class Solver:  # draws each env's "plan" from one shared generator, envs in order (like CEMSolver)
+        batch_size = 1
+
+        def __init__(self):
+            self.torch_gen = torch.Generator().manual_seed(1234)
+
+        def solve(self, info_dict, init_action=None):
+            n = len(info_dict["step_idx"])
+            a = torch.stack([torch.randn(5, 25, generator=self.torch_gen) for _ in range(n)])
+            return {"costs": [0.0] * n, "actions": a, "mean": [a], "var": [a.abs()]}
+
+    def info(eps):
+        e = torch.tensor(eps)[:, None]
+        return {"goal_ep_idx": e, "goal_step_idx": e * 10 + 25, "step_idx": torch.zeros_like(e)}
+
+    plain_a = Solver().solve(info([2, 3]))["actions"][0]
+    plain_b = Solver().solve(info([7, 2]))["actions"][1]
+    assert not torch.equal(plain_a, plain_b)  # LeWM's: episode 2's samples depend on its batch
+
+    s1, s2 = Solver(), Solver()
+    EpisodeSeeding(42).wrap(s1), EpisodeSeeding(42).wrap(s2)
+    ep2_in_a = s1.solve(info([1, 2, 3]))["actions"][1]
+    ep2_in_b = s2.solve(info([7, 2]))["actions"][1]
+    assert torch.equal(ep2_in_a, ep2_in_b)
+    s3 = Solver()
+    EpisodeSeeding(43).wrap(s3)
+    assert not torch.equal(s3.solve(info([2]))["actions"][0], ep2_in_a)  # another cem_seed = another replay
