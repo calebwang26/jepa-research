@@ -46,3 +46,30 @@ In plain words:
 - 5 training epochs per run; our own protocol, not a published benchmark.
 - Extra arms have one seed only.
 - The "sur" (old rule) runs: SUR's weight hit 0 by about step 4k, so they are effectively not SUR. The real SUR arms are "surleaky".
+
+## Why IDM still fails on "no contact" episodes (diagnosis, 2026-12-18)
+
+**The question.** With IDM, planning succeeds 82–87% of the time when the gripper already touches the cube at the start, but only 21–40% when it doesn't (idm s0–s2, must-move episodes). 24 of those 43 no-contact episodes fail on all three seeds. Is that the planner running out of steps, the planner failing to find a good plan, or the model itself being wrong? Three checks on idm-s0's 43 no-contact, not-lifted must-move episodes (same seed, same episodes):
+
+1. **More steps don't help.** Planning budgets of 50, 100 and 150 env steps give exactly the same outcome, episode for episode: 12/43 succeed (27.9%). The 31 failures end as far from the goal as they started (median 19.0 cm).
+2. **The arm goes to the cube and stalls.** A tracker (`ReachTracker` in `src/jepa_research/cube_planning.py`) records the closest gripper-to-cube distance and the first contact step from the simulator's own state.
+   - The 12 successes all touch the cube, at about step 3–4.
+   - The 31 failures get close (median closest 3.9 cm; 87% come within 6 cm) and half of them touch it (first contact around step 14), yet the cube does not end up moved.
+3. **The model rates its own wrong plans above the real one.** For each episode we took the expert's 25 recorded actions from the same start. Their real end state *is* the goal frame. We scored them with the planner's own cost (how far the dreamed final note is from the goal note) and compared that with the plan CEM settled on.
+   - The expert plan scored **worse than CEM's plan in 40 of 43 episodes (93%)**, with median cost 2.55 vs 1.17. Doing nothing scores about 270, so both are far better than standing still.
+   - This holds for successes (11/12) and failures (29/31) alike.
+
+**What that means, in plain words.**
+- The search is not the problem: CEM does find plans the model likes *more* than the real answer.
+- The problem is that the model's dream can be fooled. Some action sequences make the dreamed future look like the goal without doing what the goal needs in the real world, and the planner, which is built to find whatever the model scores best, finds exactly those.
+- When that fooling plan happens to also work physically (cube already in hand), we succeed. When it needs a real grasp or push, the fooling plan approaches the cube but never does the hard part.
+- This is a known failure for planners on learned models: the optimizer exploits the model's errors.
+
+**What it points to.** Fixes that make the dream harder to fool:
+- a model that sees contact clearly (fovea #58, body + contact gate #56);
+- keeping imagined notes on the manifold of real ones (snap-back #59);
+- trusting the dream less where it is unreliable (precision #60).
+
+A bigger CEM, by itself, would likely make things worse, since it would find even better fooling plans.
+
+Scripts: `scripts/diag/contact_budget.py`, `scripts/diag/expert_vs_cem_cost.py`. Raw numbers: `results/phase3/eval/diag/`. Caveat: one checkpoint (idm-s0) and 43 episodes; the expert's actions are scored after the planner's action normalisation and grouped 5 env steps per model step, as the planner does.
