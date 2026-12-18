@@ -24,7 +24,10 @@
 #
 # Env: AWS_PROFILE=jepa (default), SNAPSHOT (required for launch), INSTANCE (g5.xlarge),
 #      MAX_HOURS (24), CONFIG (configs/cube.yaml), MARKET (spot|ondemand, default spot),
-#      SETUP_ONLY=1 (box, data and code only, no training: used by scripts/aws/eval.sh).
+#      SETUP_ONLY=1 (box, data and code only, no training: used by scripts/aws/eval.sh),
+#      SLEEP_SOURCE=<finished run> (I13 S5: run `python -m jepa_research.sleep` on that run instead of
+#      training; <run_name> must be the name sleep.py gives its output, <source>-sleep or <source>-nap;
+#      overrides go to sleep.py, e.g. sleep.mode=nap).
 set -euo pipefail
 
 export AWS_PROFILE=${AWS_PROFILE:-jepa} AWS_REGION=${AWS_REGION:-us-west-2}
@@ -34,6 +37,7 @@ INSTANCE=${INSTANCE:-g5.xlarge}
 MAX_HOURS=${MAX_HOURS:-24}
 CONFIG=${CONFIG:-configs/cube.yaml}
 MARKET=${MARKET:-spot}
+SLEEP_SOURCE=${SLEEP_SOURCE:-}
 REPO=$(git rev-parse --show-toplevel)
 SSH=(ssh -i "$KEY" -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o ServerAliveInterval=30)
 
@@ -56,7 +60,11 @@ case $cmd in
 launch)
   : "${SNAPSHOT:?set SNAPSHOT=snap-... (the rechunked Cube data)}"
   mkdir -p "$REPO/outputs/$run"
-  printf 'SNAPSHOT=%q\nINSTANCE=%q\nMAX_HOURS=%q\nCONFIG=%q\nMARKET=%q\nARGS=%q\n' "$SNAPSHOT" "$INSTANCE" "$MAX_HOURS" "$CONFIG" "$MARKET" "$*" > "$REPO/outputs/$run/launch.env"
+  if [ -n "$SLEEP_SOURCE" ]; then
+    case $run in "$SLEEP_SOURCE"-sleep*|"$SLEEP_SOURCE"-nap*) ;; *) echo "SLEEP_SOURCE=$SLEEP_SOURCE: run name must be $SLEEP_SOURCE-sleep or $SLEEP_SOURCE-nap, got $run"; exit 1 ;; esac
+    [ -f "$REPO/outputs/$SLEEP_SOURCE/config.yaml" ] || { echo "no finished run at outputs/$SLEEP_SOURCE"; exit 1; }
+  fi
+  printf 'SNAPSHOT=%q\nINSTANCE=%q\nMAX_HOURS=%q\nCONFIG=%q\nMARKET=%q\nSLEEP_SOURCE=%q\nARGS=%q\n' "$SNAPSHOT" "$INSTANCE" "$MAX_HOURS" "$CONFIG" "$MARKET" "$SLEEP_SOURCE" "$*" > "$REPO/outputs/$run/launch.env"
   # every step below checks whether it is already done, so re-running `launch` on a
   # half-set-up box just continues
   id=$(box_id)
@@ -126,6 +134,18 @@ launch)
     rsync -az -e "${SSH[*]}" "$REPO/outputs/$run/" "ubuntu@$ip:/scratch/outputs/$run/"
     echo "pushed resume.pt"
   fi
+  # what the box runs: training, or (SLEEP_SOURCE set) the sleep phase on a finished run
+  pycmd="-m jepa_research.train $CONFIG run_name=$run output_dir=/scratch/outputs data.dataset.name=/scratch/cube_single_expert.h5 $*"
+  if [ -n "$SLEEP_SOURCE" ]; then
+    src="$REPO/outputs/$SLEEP_SOURCE"
+    w=$(ls "$src"/checkpoints/weights_epoch_*.pt 2>/dev/null | awk -F'weights_epoch_' '{print $NF+0, $0}' | sort -n | tail -1 | cut -d' ' -f2-)
+    [ -n "$w" ] || { echo "outputs/$SLEEP_SOURCE has no weights_epoch_*.pt"; exit 1; }
+    "${SSH[@]}" ubuntu@"$ip" "mkdir -p /scratch/outputs/$SLEEP_SOURCE/checkpoints" </dev/null
+    rsync -az -e "${SSH[*]}" "$src/config.yaml" "ubuntu@$ip:/scratch/outputs/$SLEEP_SOURCE/"
+    rsync -az -e "${SSH[*]}" "$src/checkpoints/config.json" "$w" "ubuntu@$ip:/scratch/outputs/$SLEEP_SOURCE/checkpoints/"
+    echo "pushed sleep source $SLEEP_SOURCE ($(basename "$w"))"
+    pycmd="-m jepa_research.sleep /scratch/outputs/$SLEEP_SOURCE sleep.out_dir=/scratch/outputs data.dataset.name=/scratch/cube_single_expert.h5 $*"
+  fi
   "${SSH[@]}" ubuntu@"$ip" "set -e; cd /scratch/repo && tar xzf ../code.tgz && tar xzf ../lewm.tgz
     curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null 2>&1; export PATH=\$HOME/.local/bin:\$PATH
     UV_CACHE_DIR=/scratch/uvcache uv sync -q
@@ -134,7 +154,7 @@ launch)
     # not via uv run: on a spot reclaim the shutdown sends SIGTERM to every process, the trainer
     # finishes its step, writes resume.pt and exits 143 (= resume me). Exit code lands in train.exit.
     rm -f /scratch/train.exit
-    nohup bash -c 'cd /scratch/repo && unset LD_LIBRARY_PATH && .venv/bin/python -m jepa_research.train $CONFIG run_name=$run output_dir=/scratch/outputs data.dataset.name=/scratch/cube_single_expert.h5 $*; echo \$? > /scratch/train.exit' > /scratch/train.log 2>&1 &
+    nohup bash -c 'cd /scratch/repo && unset LD_LIBRARY_PATH && .venv/bin/python $pycmd; echo \$? > /scratch/train.exit' > /scratch/train.log 2>&1 &
     echo \$! > /scratch/train.pid
     nohup bash -c 'mkdir -p /home/ubuntu/keep; while :; do s=0; [ -f /scratch/train.exit ] && s=1; rsync -a /scratch/outputs /scratch/train.log /home/ubuntu/keep/; [ \$s = 1 ] && cp /scratch/train.exit /home/ubuntu/keep/ && sync && break; sync; sleep 300; done' > /scratch/keep.log 2>&1 &
     echo started" </dev/null
