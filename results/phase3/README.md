@@ -127,6 +127,14 @@ These numbers are now computed for every scored run (`plan/audit/*` in metrics.j
 - The planner, the readers and the drift eval use the running statistics instead.
 - The nap retrains the predictor on exactly the eval-mode notes, which would close that train/eval gap.
 
+**BatchNorm gap: checked and rejected.** The original models predict *better* on the eval-mode notes than on batch-statistic notes (`scripts/diag/bn_gap.py`; raw numbers in `results/phase3/eval/diag/bn_gap_*`).
+- Normalised one-step error: idm-s2 0.0128 eval mode vs 0.0163 batch statistics; none-s2 0.0038 vs 0.0073.
+- The nap cut idm-s2's eval-mode error by 55% (to 0.0058), but its batch-statistic error by only 22% (to 0.0127).
+- So part of the nap's gain is fitting the predictor to the exact, deterministic notes the planner sees.
+- IDM's one-step error is 3.3x plain SIGReg's before the nap. "Predictor lag caused by IDM" stays a hypothesis until the plain-SIGReg naps are scored: if none-s2's error also halves, the effect is generic.
+
+**Does IDM share anything with the predictor?** The IDM head does not use the action encoder: it reads two notes and outputs the raw action (`regularizers/aux.py`). But its second term (alpha_pid) trains the *predictor* directly, so that the predicted next note lets the head recover the action. During joint training the predictor therefore serves two losses; the nap trains it on prediction alone.
+
 **Caution for the drift rule.** Planning didn't move (79.5 → 80.0) while drift halved. That weakens the assumed link between our drift measure and planning success, which the drift rule relies on.
 
 **Encoder frozen, as intended.** Every reader and health value matches idm-s2: linear and kNN readers exactly, tree readers within 0.0002 (they vary slightly across machines).
