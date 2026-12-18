@@ -97,14 +97,11 @@ Distances are in units of the model's own one-step error, so arms with different
 - **On plain SIGReg the expert's plan out-scores CEM's in about half the episodes;** on IDM in only 16%. So with plain SIGReg, CEM often fails even to find the plan its own model prefers. That is a search failure as well as a model failure.
 - **A steadier dream is not harder to fool.** idm-slow-s0, whose dream drifts less, has the same failure gap as idm-s0 (7.8x vs 7.9x).
 
-**Two kinds of failure.** For each failed episode we compare, on the model's own cost, the plan CEM settled on with the expert's recorded plan:
-- **candidate search failure:** the expert's plan scores *better* than CEM's. CEM didn't find a plan its own model prefers.
-- **model failure:** CEM's plan scores better than the expert's, yet fails in the simulator. The model was fooled.
-
-| failed episodes per 200 | IDM (s0 / s1 / s2) | plain SIGReg (s0 / s1 / s2) |
-|---|---|---|
-| candidate search failures | 16 / 11 / 18 (35% ± 15% of failures) | 44 / 45 / 47 (67% ± 8%) |
-| model failures | 29 / 28 / 27 | 25 / 20 / 21 |
+**Model failure, not search failure (plain SIGReg).** For each failed episode we compared, on the model's own cost, the plan the planner settled on with the expert's recorded plan.
+- On IDM, the planner's plan usually scores better than the expert's, and still fails: a plain model failure (65% of IDM's failures).
+- On plain SIGReg, the expert's plan scored better in about two-thirds of failures. That first looked like the planner not searching enough.
+- The budget check below rules that out. With twice the search rounds, the planner finds plans the model scores better than the expert's in 74% of episodes, and success doesn't move.
+- **So plain SIGReg's cost has wrong plans as cheap as right ones.** Those failures are the model's, not the search's.
 
 **Budget check on plain SIGReg (none-s0): mostly not a search-budget problem.** Same 200 episodes and planner seed, compared episode by episode (`results/phase3/eval/diag/budget_none_s0/`):
 
@@ -116,7 +113,6 @@ Distances are in units of the model's own one-step error, so arms with different
 | 2× rounds | 64.5 / 43.2 / 20.8 | +5 / −4 (p = 1.0) | 0.80 | 26% |
 | *oracle: search starts at the expert's plan (not a score)* | *97.5 / 96.0 / 97.9* | *+67 / −0* | *0.74* | *7.5%* |
 
-- **More samples help a little** (about 4 points, not significant alone) and stop helping after 2×.
 - **More rounds find much cheaper plans, but success doesn't move.**
   - The planner now beats the expert's plan on the model's own cost in most episodes, and still fails.
   - 37 of the 71 failures are plans the model scores *better* than the expert's.
@@ -127,6 +123,8 @@ Distances are in units of the model's own one-step error, so arms with different
   - So the right answer sits in a good valley of the model's cost landscape, and the planner stays there once inside. From a blind start it usually settles in a different, equally deep valley that fails.
   - (Not a score: it uses the recorded answer. The planner returns the average of its best samples, so its final plan isn't guaranteed to cost less than the expert's.)
 - **Implication:** plain SIGReg's planning gap to IDM is mostly *which valley the planner lands in*, not too little search. The same check on idm-s0 is running.
+
+*Footnote:* 2× or 4× samples add about 4 points (+14/−6 and +13/−5 episodes, p ≈ 0.1). That's suggestive, not significant, and it stops growing after 2×. The rescoring pass keeps LeWM's default budget (300 samples × 30 rounds) so results stay comparable with LeWM's protocol.
 
 **Replay noise.** Re-planning the same checkpoint on the same 200 episodes moved success by +2, 0 and −2 points (IDM) and −0.5, +0.5 and +5 points (plain). The cause: the planner (CEM) draws random numbers, and which numbers an episode got depended on which other episodes shared its batch.
 

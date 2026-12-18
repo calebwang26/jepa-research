@@ -800,3 +800,64 @@ def test_rescore_merge_keeps_legacy_once(tmp_path):
     m = merge(run, new)["metrics"]  # a second rescore never overwrites the legacy numbers
     assert m["plan/all/success"] == 0.9 and m["plan_legacy/all/success"] == 0.7
     assert (run / "planning_episodes_legacy.csv").read_text() == "old"
+
+
+def test_plan_audit_end_costs_map_the_second_solve_to_running_envs():
+    import torch
+    from jepa_research.cube_planning import PlanAudit
+
+    D, H, B = 4, 5, 5
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.p = torch.nn.Parameter(torch.zeros(1))
+
+        def get_cost(self, infos, cand):  # (1, S, H, D): cost = the plan's last block, squared
+            return cand[:, :, -1].pow(2).sum(-1)
+
+        def encode(self, info):
+            px = info["pixels"].float()
+            info["emb"] = px.reshape(*px.shape[:2], -1)[..., :D]
+            return info
+
+    class Solver:
+        device, dtype = "cpu", torch.float32
+
+        def solve(self, info_dict, init_action=None):
+            m = len(info_dict["pixels"])
+            return {"actions": torch.arange(1, m + 1, dtype=torch.float32)[:, None, None].expand(m, H, D).clone()}
+
+    class Policy:
+        def _prepare_info(self, d):
+            return {k: torch.as_tensor(v) for k, v in d.items()}
+
+    a = PlanAudit(Model(), None, np.array([0, 10, 20]), {}, horizon=H, block=B)
+    sol = a.wrap_solver(Solver())
+    a.scored = True  # skip the first-solve scoring (needs the dataset); this test is about the end audit
+    sol.solve({"pixels": torch.zeros(3, 1, D)})
+    for t in range(H * B + 1):
+        term = np.array([False, t >= 10, False])  # env 1 succeeded early
+        a.on_step(Policy(), {"pixels": np.zeros((3, 1, D)), "terminated": term})
+        if t == H * B:
+            sol.solve({"pixels": torch.zeros(2, 1, D)})  # the second solve: envs 0 and 2 only
+    assert a.replan_idx.tolist() == [0, 2]
+    assert np.allclose(a.pred_end_cost, [D * 1.0, np.nan, D * 4.0], equal_nan=True)
+    a.goal_note = torch.zeros(3, D)
+    a.finish_end({"pixels": np.stack([np.ones((1, D)), np.zeros((1, D)), 2 * np.ones((1, D))]), "other": 1})
+    assert np.allclose(a.real_end_cost, [D, 0, 4 * D])
+
+
+def test_end_split_classifies_failures_against_the_successes_yardstick():
+    from jepa_research.cube_planning import end_split
+
+    succ = np.array([1] * 10 + [0] * 4, bool)
+    real = np.r_[np.linspace(0.1, 1.0, 10), [0.5, 5.0, 5.0, 5.0]]
+    pred = np.r_[np.full(10, 0.3), [0.2, 0.4, 7.0, np.nan]]
+    out = end_split({"success": succ, "real_end_cost": real, "pred_end_cost": pred})
+    assert out["plan/audit/end/failures"] == 4
+    assert (out["plan/audit/end/aliasing"], out["plan/audit/end/dream_wrong"], out["plan/audit/end/both_far"],
+            out["plan/audit/end/unscored"]) == (1, 1, 1, 1)
+    sub = end_split({"success": succ, "real_end_cost": real, "pred_end_cost": pred},
+                    mask=np.r_[np.ones(10, bool), [True, False, False, False]], prefix="x/")
+    assert sub["x/failures"] == 1 and sub["x/aliasing"] == 1 and sub["x/yardstick"] == out["plan/audit/end/yardstick"]

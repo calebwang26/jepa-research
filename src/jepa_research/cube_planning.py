@@ -331,7 +331,14 @@ class PlanAudit:
     - expert_err_k<j>: squared distance between the expert plan's dream after j model steps and the
       note of the recorded frame j*action_block steps later. expert_err_k1 is the model's one-step error
       on these episodes, the natural scale for the costs (all costs are squared note distances, LeWM's
-      criterion)."""
+      criterion).
+    - End of the episode ("was the dream wrong, or is the cost blind?"):
+      pred_end_cost = the model's predicted cost of the plan made at the second solve (step h*block, when
+      every env still running replans; that plan then runs to the end of the episode). NaN for envs that
+      had already succeeded. real_end_cost = the planner's criterion on the REAL final frame: squared
+      distance between its note and the goal frame's note (an env that succeeded is frozen at its success
+      frame). Failure with real_end_cost low = the note cannot tell the reached state from the goal;
+      real high but predicted low = the plan did not do what the model said."""
 
     def __init__(self, model, dataset, rows, process, edits=(), horizon: int = 5, block: int = 5,
                  action_stats=None):
@@ -346,6 +353,8 @@ class PlanAudit:
         self.gap, self.expert_err, self.real_goal_gap = nan(self.h), nan(self.h), nan()
         self.real_exec = None
         self.cem_dream = self.expert_dream = None
+        self.solves, self.replan_idx, self.goal_note = 0, None, None
+        self.pred_end_cost, self.real_end_cost = nan(), nan()
 
     def expert_actions(self) -> np.ndarray:
         """(n, horizon, block * action_dim) in the planner's normalised action space."""
@@ -356,10 +365,14 @@ class PlanAudit:
 
         def solve(info_dict, init_action=None):
             out = orig(info_dict, init_action)
+            self.solves += 1
+            m = len(next(iter(info_dict.values())))
             if not self.scored:
                 self.scored = True
-                if len(next(iter(info_dict.values()))) == self.n:
+                if m == self.n:
                     self._score(solver, info_dict, out)
+            elif self.solves == 2 and self.replan_idx is not None and m == len(self.replan_idx):
+                self._score_end(solver, info_dict, out)
             return out
         solver.solve = solve
         return solver
@@ -392,6 +405,30 @@ class PlanAudit:
         self.cem_dream, self.expert_dream = T.stack(cems), T.stack(dreams)
 
     @torch.no_grad()
+    def _score_end(self, solver, info_dict, out):
+        """Predicted cost of the second plan (the one the episode ends on), per env that replanned."""
+        import torch as T
+        dev, dt = solver.device, solver.dtype
+        plan = out["actions"].to(dev, dt)
+        for i, env in enumerate(self.replan_idx):
+            infos = {}
+            for k, v in info_dict.items():
+                v = v[i:i + 1]
+                if T.is_tensor(v):
+                    v = v.to(dev, dt if v.is_floating_point() else None)
+                    infos[k] = v.unsqueeze(1)
+                elif isinstance(v, np.ndarray):
+                    infos[k] = v[:, None]
+            self.pred_end_cost[env] = float(self.model.get_cost(infos, plan[i:i + 1, None]).float().cpu()[0, 0])
+
+    def finish_end(self, final_info: dict) -> None:
+        """After world.evaluate: the planner's criterion on each env's real final frame (world.infos)."""
+        if self.goal_note is None or self.policy is None:
+            return
+        real = self._encode({k: v for k, v in final_info.items() if k in ("pixels", "fovea_xy")})
+        self.real_end_cost = ((real - self.goal_note) ** 2).sum(-1).numpy()
+
+    @torch.no_grad()
     def _encode(self, info: dict) -> "torch.Tensor":
         """Notes of the frames in a raw (n, history, ...) info dict, preprocessed as the planner does."""
         for e in self.edits:
@@ -414,6 +451,9 @@ class PlanAudit:
             self.gap[:, j - 1] = np.where(term, np.nan, gap)
             if j == self.h:
                 self.real_exec, self.alive = real, ~term
+        if self.t == self.h * self.block:  # every env still running replans now: the second solve, in order
+            term = np.asarray(info.get("terminated", np.zeros(self.n)), bool).reshape(self.n, -1).any(1)
+            self.replan_idx = np.nonzero(~term)[0]
         self.t += 1
 
     def finish(self) -> None:
@@ -425,6 +465,8 @@ class PlanAudit:
                     if k == "pixels" or "effector" in k}
             enc = self._encode(info)
             self.expert_err[:, j - 1] = ((self.expert_dream[:, j - 1] - enc) ** 2).sum(-1).numpy()
+            if j == self.h:
+                self.goal_note = enc  # rows + h*block = the goal frame (run_planning checks goal_offset)
             if j == self.h and self.real_exec is not None:  # enc = the goal frame's note
                 g = ((self.real_exec - enc) ** 2).sum(-1).numpy()
                 self.real_goal_gap = np.where(self.alive, g, np.nan)
@@ -432,13 +474,14 @@ class PlanAudit:
     def result(self) -> dict:
         r = {"cost_cem": self.cost[:, 0], "cost_expert": self.cost[:, 1], "cost_zero": self.cost[:, 2],
              "real_goal_gap": self.real_goal_gap,
+             "pred_end_cost": self.pred_end_cost, "real_end_cost": self.real_end_cost,
              "ood_cem": self.ood[:, 0], "ood_expert": self.ood[:, 1], "ood_cem_q99frac": self.ood[:, 2]}
         r.update({f"gap_k{j + 1}": self.gap[:, j] for j in range(self.h)})
         r.update({f"expert_err_k{j + 1}": self.expert_err[:, j] for j in range(self.h)})
         return r
 
 
-AUDIT_COLS = ("cost_cem", "cost_expert", "cost_zero", "real_goal_gap", "ood_cem", "ood_expert", "ood_cem_q99frac", *(f"gap_k{j}" for j in range(1, 6)), *(f"expert_err_k{j}" for j in range(1, 6)))
+AUDIT_COLS = ("cost_cem", "cost_expert", "cost_zero", "real_goal_gap", "pred_end_cost", "real_end_cost", "ood_cem", "ood_expert", "ood_cem_q99frac", *(f"gap_k{j}" for j in range(1, 6)), *(f"expert_err_k{j}" for j in range(1, 6)))
 
 
 def summarize_audit(res: dict) -> dict:
@@ -479,7 +522,42 @@ def summarize_audit(res: dict) -> dict:
             for name, m in (("success", ok & s), ("failure", ok & ~s)):
                 out[f"plan/audit/gap_k{j}_over_onestep_{name}"] = med(g, m)
                 out[f"plan/audit/gap_k{j}_n_{name}"] = int((m & np.isfinite(g)).sum())
+    out.update(end_split(res))
+    if "move_cm" in res and "goal_yaw_change_deg" in res:
+        masks = subset_masks(res["move_cm"], res["goal_yaw_change_deg"])
+        for name in ("must_move", "turn_needed"):
+            if name in masks:
+                out.update(end_split(res, mask=masks[name], prefix=f"plan/audit/end_{name}/"))
     return out
+
+
+def end_split(res: dict, quantile: float = 0.9, mask=None, prefix: str = "plan/audit/end/") -> dict:
+    """"Was the dream wrong, or is the cost blind?" for the failed episodes. Yardstick: the `quantile`
+    of the successes' real final cost (how close to the goal note a solved episode ends). A failure is
+      aliasing        real_end_cost <= yardstick: the note says goal reached, the task says no
+      dream_wrong     real > yardstick, predicted <= yardstick: the plan did not do what the model said
+      both_far        real and predicted > yardstick: even the model did not expect to reach the goal
+    Failures without a predicted cost (none expected: every failure replans) count as unscored."""
+    if "real_end_cost" not in res:
+        return {}
+    s = np.asarray(res["success"], bool)
+    keep = np.ones(len(s), bool) if mask is None else np.asarray(mask, bool)
+    real, pred = np.asarray(res["real_end_cost"], float), np.asarray(res["pred_end_cost"], float)
+    yard_src = real[s & np.isfinite(real)]  # yardstick from ALL successes, also when mask is a subset
+    if len(yard_src) < 5:
+        return {}
+    yard = float(np.quantile(yard_src, quantile))
+    f = ~s & keep & np.isfinite(real)
+    out = {prefix + "yardstick": yard, prefix + "failures": int(f.sum()),
+           prefix + "real_median_success": float(np.median(yard_src)),
+           prefix + "real_median_failure": float(np.median(real[f])) if f.any() else float("nan")}
+    lo_real, lo_pred = real <= yard, pred <= yard
+    kinds = {"aliasing": f & lo_real, "dream_wrong": f & ~lo_real & np.isfinite(pred) & lo_pred,
+             "both_far": f & ~lo_real & np.isfinite(pred) & ~lo_pred, "unscored": f & ~lo_real & ~np.isfinite(pred)}
+    for k, m in kinds.items():
+        out[prefix + k] = int(m.sum())
+    return out
+
 
 def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 25,
                  cache_dir: str | None = None, dataset_name: str = "cube_single_expert",
@@ -660,6 +738,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         succ += list(np.asarray(metrics["episode_successes"]).astype(bool))
         if auditor is not None:
             auditor.finish()
+            if cfg.eval.goal_offset_steps == cfg.plan_config.horizon * cfg.plan_config.action_block:
+                auditor.finish_end(world.infos)  # else the audit's goal frame is not the planner's goal
             audits.append(auditor.result())
         if tracker is not None:
             reach_cm.append(tracker.min_cm.copy())

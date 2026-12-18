@@ -299,6 +299,11 @@ def main():
                   f"expert cost = {m['plan/audit/cost_expert_over_onestep']:.1f}x one-step error; CEM plan's "
                   f"dream-vs-reality gap after 1 block {m['plan/audit/gap_k1_over_onestep_success']:.1f}x "
                   f"(successes) vs {m['plan/audit/gap_k1_over_onestep_failure']:.1f}x (failures)", flush=True)
+        if "plan/audit/end/failures" in m:
+            e = "plan/audit/end/"
+            print(f"[eval] end of episode, {m[e + 'failures']} failures: aliasing (note says goal reached) "
+                  f"{m[e + 'aliasing']}, dream wrong {m[e + 'dream_wrong']}, both far {m[e + 'both_far']}"
+                  f" (yardstick = successes' q90 real cost {m[e + 'yardstick']:.3g})", flush=True)
         result["seconds"]["planning"] = res["seconds"]
         print("[eval] planning: " + "  ".join(f"{s} {m[f'plan/{s}/success']:.1%} (n={m[f'plan/{s}/n']})"
                                               for s in ("all", "must_move", "turn_needed")), flush=True)
