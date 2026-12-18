@@ -97,6 +97,21 @@ Distances are in units of the model's own one-step error, so arms with different
 - **On plain SIGReg the expert's plan out-scores CEM's in about half the episodes;** on IDM in only 16%. So with plain SIGReg, CEM often fails even to find the plan its own model prefers. That is a search failure as well as a model failure.
 - **A steadier dream is not harder to fool.** idm-slow-s0, whose dream drifts less, has the same failure gap as idm-s0 (7.8x vs 7.9x).
 
+**Two kinds of failure.** For each failed episode we compare, on the model's own cost, the plan CEM settled on with the expert's recorded plan:
+- **candidate search failure:** the expert's plan scores *better* than CEM's. CEM didn't find a plan its own model prefers.
+- **model failure:** CEM's plan scores better than the expert's, yet fails in the simulator. The model was fooled.
+
+| failed episodes per 200 | IDM (s0 / s1 / s2) | plain SIGReg (s0 / s1 / s2) |
+|---|---|---|
+| candidate search failures | 16 / 11 / 18 (35% ± 15% of failures) | 44 / 45 / 47 (67% ± 8%) |
+| model failures | 29 / 28 / 27 | 25 / 20 / 21 |
+
+**What it suggests, and what it doesn't yet show.**
+- Model failures are about as common in both arms.
+- Plain SIGReg's extra failures are almost all candidate search failures. So part of "IDM plans better than plain" may be IDM making the planner's search easier, rather than plain's model being wrong.
+- But "the expert scores better" does not yet show that a bigger search would find a plan that *succeeds*. A CEM budget check on none-s0 and idm-s0 (2x and 4x samples, 2x iterations) is the test.
+- Until it's in, these are *candidate* search failures.
+
 **Replay noise.** Re-planning the same checkpoint on the same 200 episodes moved success by +2, 0 and −2 points (IDM) and −0.5, +0.5 and +5 points (plain). CEM's random numbers depend on which episodes share a batch. A per-episode seeding fix is being tested. Until it's in, treat single-run planning differences under about 3 points as noise.
 
 These numbers are now computed for every scored run (`plan/audit/*` in metrics.json, five of them in summary.md):
