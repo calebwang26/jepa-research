@@ -39,6 +39,7 @@ Lit checks aren't exhaustive. "Open" means "not found yet", never a novelty clai
 |---|---|---|---|---|---|
 | [I01](I01-neurogenesis.md) | Neurogenesis: recycle useless latent slots | 🧠 adult neurogenesis + pruning | partial collapse | Partly done (Plastic-JEPA, unverified) | built as Evo; runs in eval |
 | [I12](I12-keep-what-matters.md) | Keep what matters: reversible, multi-judge slot turnover | 🧠 sleep downscaling, tagging, neurogenesis, consolidation, degeneracy | partial collapse without losing information | Partly done (Plastic-JEPA overlaps) | ⭐ first step: redundancy group-removal test (free) |
+| [I13](I13-streams.md) | Streams: blocks of the note with jobs, each taught by a signal it can't fake (action, persistence, hindsight progress), plus a grounded gate and a sleep phase | 🧠 specialised areas, efference copy, object permanence, critic, neuromodulation, sleep | partial collapse, then dropping the useless | Partly done (each piece is in a 2026 JEPA paper; combination, ablation and rotation measurement not found) | ⭐ design; first flags being built |
 | [I02](I02-reality-surprise.md) | Learn harder from *real* surprise | 🧠 dopamine / norepinephrine | partial collapse, grounding | Partly done | 🔧 switch built (`surprise.enabled`), awaiting GPU arm |
 | [I07](I07-look-where-you-act.md) | Look where you act: a foveal second view | 🧠 foveal vision, eye-hand coordination | partial collapse (small objects), efficiency | Partly done | ⭐ candidate |
 | [I08](I08-blur-to-sharp.md) | Blur-to-sharp developmental curriculum | 🧠 infant visual acuity | partial collapse | Partly done | candidate (pairs with I01) |
@@ -94,3 +95,6 @@ graph LR
 - **2026-12-17 (evening)**:
   - I12 added: Caleb's goal is to never lose anything important, so pruning should be reversible and judged by several real-world signals.
   - Lit sweep of 7 searches: Plastic-JEPA (2026-12-15, code only) overlaps I01/I12. I01 moved to Partly done.
+- **2026-12-18**:
+  - I13 added after a five-strand literature survey (report in `docs/research/`). The cube-rotation gap is in LeWM's own probe table, and a LeCun-group paper (2611.35007) studies the same failure; SUR/Evo's unit (single slots) has no identity, so I13 gives fixed blocks of the note a job each.
+  - Correction for all idea files: Cube planning success checks position only. Rotation claims need the yaw readers or the pose-aware success measure.

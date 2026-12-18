@@ -241,3 +241,13 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
     - full runs with both judges: every reborn slot gets its follow-up
     - report lines; resume
     - 4 deliberate breaks, all caught
+- **2026-12-18** **Direction: from judging slots to grounded teachers on fixed blocks (I13 "streams").** Caleb asked for a literature survey of brain mechanisms for sorting useful from useless information and a JEPA design built on it. Report: `docs/research/brain-inspired-jepa-encoder-signals.md`; design: `docs/ideas/I13-streams.md`; build brief: `docs/worker-briefs/streams.md`.
+  - **Why the change:** on real notes every slot is rebuilt from the other 191 (R² > 0.99) with no copy pairs, so per-slot fitness (SUR, Evo) ranks an arbitrary basis; Evo on top of IDM made 42 resets with no measurable change; fixed SUR lowers note rank by about a third. The one signal that brought rotation in was grounded in the real world (the action head), in a run not yet confirmed by clean seeds.
+  - **What the survey changed:**
+    - The cube-rotation gap is in LeWM's own probe table (block yaw r = 0.062), and Ren … LeCun (arXiv 2611.35007) study the same failure. It is a known property of the method, not our discovery.
+    - **Cube planning success checks position only.** `plan/turn_needed/success` does not show the cube was turned. The eval gets a pose-aware success (within 4 cm and turned to the goal angle); rotation claims rest on the yaw readers and that measure.
+    - The IDM paper we use as a baseline (Strohm et al. 2610.03137) reports no difference on OGBench cube-single in its own protocol. Our clean `sigreg + idm` seeds decide what we see.
+    - On expert-only data an inverse model can reduce to imitation (ACRO, Lemma B.1), so `sigreg + bc` (action from one frame) is added as a control.
+  - **Plan:** S1 `bc` control; S2 persistence block (variance-normalised slowness on a reserved 1/8 of the note); S3 progress block (hindsight temporal ranking); S4 both with IDM; S5 sleep phase on finished checkpoints; S6 a gate driven by the grounded heads' error, only if the oracle arm `cube-sigreg-idm-rs-s0` helps. One seed each first; three seeds only for what improves rotation readers or pose-aware success without worse drift.
+  - **No further SUR or slot-evolution variants** beyond the runs already queued (`evodj`, `evospan`, `surleakypred`), which finish and are scored.
+  - **No novelty claim:** every part of I13 exists in a 2026 JEPA paper. The combination, the ablation and the rotation measurement were not found in the searches made; that is "not found", pending a proper related-work pass.
