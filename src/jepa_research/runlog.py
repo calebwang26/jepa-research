@@ -19,6 +19,7 @@ import json
 import os
 import platform
 import subprocess
+import warnings
 from pathlib import Path
 
 import torch
@@ -52,6 +53,7 @@ class RunLog:
         self.run_dir = Path(run_dir)
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self._files: dict[str, tuple] = {}
+        self._dropped: set[str] = set()
 
         OmegaConf.save(cfg, self.run_dir / "config.yaml", resolve=True)
         (self.run_dir / "meta.json").write_text(json.dumps(run_metadata(), indent=2))
@@ -82,18 +84,25 @@ class RunLog:
             writer = csv.DictWriter(f, fieldnames=fields)
             if new:
                 writer.writeheader()
-            self._files[split] = (f, writer)
-        f, writer = self._files[split]
+            self._files[split] = (f, writer, new)
+        f, writer, new = self._files[split]
         unknown = set(row) - set(writer.fieldnames)
-        if unknown:
+        if unknown and new:
             raise KeyError(f"{split}.csv: new columns {sorted(unknown)} after the header was written")
+        if unknown:
+            # Resuming a file an older version of the code started (a spot box relaunched on a
+            # newer main): keep its columns and drop the new ones, rather than crash the run.
+            if split not in self._dropped:
+                warnings.warn(f"{split}.csv was started by older code: not logging {sorted(unknown)}")
+                self._dropped.add(split)
+            row = {k: v for k, v in row.items() if k not in unknown}
         writer.writerow(row)
         f.flush()
         if self.wandb is not None:
             self.wandb.log({f"{split}/{k}": v for k, v in row.items() if k != "step"}, step=step)
 
     def close(self) -> None:
-        for f, _ in self._files.values():
+        for f, *_ in self._files.values():
             f.close()
         if self.wandb is not None:
             self.wandb.finish()
