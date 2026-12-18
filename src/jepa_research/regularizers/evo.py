@@ -95,6 +95,21 @@ Off by default; each part can be switched on alone.
             singular vector, so two reborn slots don't copy each other. Scaled to the median
             slot std, mean 0. Readers are still zeroed, so the new slot starts neutral.
 
+Span rebirth + oldest-first selection (evo.rebirth=span, evo.select=oldest; run name "-evospan").
+  Why: on real notes every slot is ~99.9% rebuilt from the others (the notes live in a 25-73
+  direction subspace and each slot is a blend), so per-slot fitness has no stable ranking and
+  replacing any slot costs ~nothing. What can help is what the replacement ADDS.
+  span      Like residual, but the new note H @ w must be uncorrelated (on the current batch)
+            with the top principal directions (99% of the variance) of every slot not reborn
+            in this round: a new axis outside the current span, aimed at the judge's residual.
+  oldest    Round robin: every `period` steps replace the `rank_k` slots longest since their
+            last rebirth (fixed random tie-break), same gate/grace/cooldown/cutoff as rank.
+  Logged per reset, on the half of the batch's clips the direction was NOT fit on: effective rank
+  and #PCs for 99% variance of the notes before and after the round, and the new slot's share of
+  variance outside the others' span.
+  `followup` steps later an action="followup" event re-measures that share: does the new axis
+  survive, or fold back into the span? train.csv also logs z_pcs99_batch every logged row.
+
 Known limits:
   - Without the veto, real but action-unrelated slots can be erased (see above).
     With it, junk the dream happens to use is kept: the veto is the model's own opinion.
@@ -112,6 +127,7 @@ from omegaconf import DictConfig
 from torch import nn
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
+from ..metrics.rank import effective_rank, n_components, out_of_span_share
 from .base import Forward, LossTerm, StepContext
 from .sur import SURTerm, _EvalMode, spread
 
@@ -169,6 +185,29 @@ def residual_direction(dH: torch.Tensor, r: torch.Tensor) -> torch.Tensor:
     return U.to(dH.dtype)
 
 
+def span_direction(H: torch.Tensor, dH: torch.Tensor, r: torch.Tensor, z_others: torch.Tensor,
+                   frac: float = 0.99) -> tuple[torch.Tensor, int]:
+    """Like residual_direction, but only over w whose new note H @ w is uncorrelated, on these
+    rows, with the top principal directions (holding `frac` of the variance) of z_others: a new
+    axis, not a re-blend of what the other slots already span. Returns ((hidden, A), k).
+    H: (N, hidden) features, dH: (N', hidden) their frame-to-frame change, r: (N', A) residual."""
+    Hc = (H - H.mean(0)).double()
+    Zc = (z_others - z_others.mean(0)).double()
+    U, s, _ = torch.linalg.svd(Zc, full_matrices=False)
+    ev = s.pow(2)
+    k = int((ev.cumsum(0) / ev.sum().clamp_min(1e-300) < frac).sum()) + 1
+    if k >= min(len(H) - 1, H.size(1)) - 1:
+        # the others already span (nearly) every direction these rows allow: no new axis to
+        # find (only with fewer frames than slots, e.g. tiny test batches). k = -1 says so.
+        return residual_direction(dH, r), -1
+    M = U[:, :k].T @ Hc                                                # (k, hidden): Hc w in the span <=> M w != 0
+    Q, _ = torch.linalg.qr(M.T)                                        # orthonormal basis of the forbidden w's
+    C = ((dH - dH.mean(0)).T @ (r - r.mean(0)) / len(dH)).double()    # (hidden, A)
+    C = C - Q @ (Q.T @ C)                                              # keep only allowed directions
+    Uc, _, _ = torch.linalg.svd(C, full_matrices=False)
+    return Uc.to(H.dtype), k
+
+
 def clear_optimizer_state(opt: torch.optim.Optimizer, entries: list[Entry]) -> None:
     """Zero AdamW's running averages for exactly these entries."""
     for p, idx in entries:
@@ -206,6 +245,8 @@ class EvoTerm(LossTerm):
         rank_k: int = 2,
         unique_ema: float = 0.99,
         unique_ridge: float = 1e-3,
+        followup: int = 1000,
+        span_frac: float = 0.99,
         seed: int = 0,
     ):
         super().__init__()
@@ -228,10 +269,13 @@ class EvoTerm(LossTerm):
                 torch.manual_seed(seed + 7919)
                 self.judge = IDMHead(embed_dim, action_dim, judge_hidden)
 
-        assert fitness in ("jvp", "unique") and select in ("patience", "rank") and rebirth in ("random", "residual")
+        assert fitness in ("jvp", "unique") and select in ("patience", "rank", "oldest")
+        assert rebirth in ("random", "residual", "span")
         self.fitness_mode, self.select, self.rebirth = fitness, select, rebirth
         self.competitive = (fitness, select, rebirth) != ("jvp", "patience", "random")
-        if select == "rank":  # the round length and cap of rank selection
+        self.span = rebirth == "span"  # also logs rank/PCs around each round and a follow-up per reborn slot
+        self.followup, self.span_frac = followup, span_frac
+        if select in ("rank", "oldest"):  # the round length and cap of rank / round-robin selection
             self.interval, self.max_resets = period, rank_k
         self.unique_ema, self.unique_ridge = unique_ema, unique_ridge
 
@@ -247,8 +291,14 @@ class EvoTerm(LossTerm):
             self.register_buffer("mom_xx", torch.zeros(2 * D, 2 * D))      # E[x x']
             self.register_buffer("mom_xy", torch.zeros(2 * D, action_dim)) # E[x a']
             self.register_buffer("mom_yy", torch.zeros(()))                # E[|a|^2]
-        if select == "rank":
+        if select in ("rank", "oldest"):
             self.register_buffer("gate_open", torch.zeros((), dtype=torch.long))  # steps the R^2 gate was open
+        if select == "oldest":
+            self.register_buffer("born_step", torch.zeros(D, dtype=torch.long))   # step of the slot's last rebirth
+            # fixed random tie-break among equally old slots (own seed: shifts no other randomness)
+            self._tiebreak = torch.randperm(D, generator=torch.Generator().manual_seed(seed + 31))
+        if self.span:
+            self.register_buffer("followup_due", torch.zeros(D, dtype=torch.long))  # 0 = none pending
         self.register_buffer("fitness", torch.full((D,), float("nan")))     # running f_i; NaN = not measured yet
         self.register_buffer("judge_err", torch.tensor(float("nan")))       # running error / spread(a)
         self.register_buffer("threshold", torch.tensor(float("nan")))
@@ -359,12 +409,19 @@ class EvoTerm(LossTerm):
         unfit = (self.fitness < self.threshold) & (self.cooldown_left == 0) & (self.skill() >= self.min_skill)
         self.unfit_steps.copy_(torch.where(unfit, self.unfit_steps + 1, 0))
         self.cooldown_left.sub_(1).clamp_min_(0)
-        if self.select == "rank":
+        if self.select in ("rank", "oldest"):
             self.gate_open.add_(int(self.skill() >= self.min_skill))
 
     def condemned(self) -> list[int]:
         """Every slot that is out of patience, least fit first. Rank selection: every slot
-        out of cooldown, least fit first, once the judge's gate has been open `patience` steps."""
+        out of cooldown, least fit first, once the judge's gate has been open `patience` steps.
+        Oldest: the same gate, every slot out of cooldown, longest since its last rebirth first."""
+        if self.select == "oldest":
+            if self.gate_open < self.patience or not self.skill() >= self.min_skill:
+                return []
+            out = (self.cooldown_left == 0).nonzero().flatten().cpu()
+            key = self.born_step.cpu()[out] * self.D + self._tiebreak[out]
+            return out[key.argsort()].tolist()
         if self.select == "rank":
             if self.gate_open < self.patience or not self.skill() >= self.min_skill:
                 return []
@@ -391,47 +448,91 @@ class EvoTerm(LossTerm):
     # ---------------------------------------------------------------- 3. variation
     @torch.no_grad()
     def edit_weights(self, ctx: StepContext) -> list[dict]:
+        events = self._followups(ctx) if self.span else []
         if not self.max_resets or ctx.step % self.interval or ctx.step > self.last_reset_step:
-            return []  # max_resets=0: measure only (scripts/slot_census.py reads the result)
+            return events  # max_resets=0: measure only (scripts/slot_census.py reads the result)
         condemned = self.condemned()
         if not condemned:
-            return []
+            return events
         head = self._judge(terms=ctx.terms)
+        proj = _last_linear(ctx.model.projector, self.D, "model.projector")
         hidden = self._projector_hidden(ctx)
-        z = _last_linear(ctx.model.projector, self.D, "model.projector")(hidden)
+        z = proj(hidden)
         typical_std = z.std(dim=0).median()
 
         # Decide first, then operate: every veto is judged on the model before this round's resets
         verdicts = self._verdicts(ctx, z, condemned)
-        dirs = self._residual_directions(ctx, head) if self.rebirth == "residual" else None
-        events, n_reborn = [], 0
+        reborn = [i for i, spare, _, _ in verdicts if not spare]
+        dirs = self._rebirth_directions(ctx, head, reborn) if self.rebirth in ("residual", "span") and reborn else None
+        if dirs is not None and self.span:
+            Z0 = dirs[5]  # held-out half of the batch
+            before = {"rank_before": effective_rank(Z0), "pcs99_before": n_components(Z0, self.span_frac)}
+        n_reborn = 0
         for i, spare, use, bar in verdicts:
             events.append({"slot": i, "action": "spared" if spare else "reset",
                            "fitness": self.fitness[i].item(), "threshold": self.threshold.item(),
                            "judge_skill": self.skill().item(), "unfit_steps": self.unfit_steps[i].item(),
                            "dream_use": use, "dream_bar": bar,
                            "times_reset": self.resets[i].item() + (not spare)})
-            if self.competitive:  # 0 = least fit of the slots that could be replaced
+            if self.competitive:  # 0 = least fit (rank) or oldest (oldest) of the slots that could be replaced
                 events[-1].update(rank=condemned.index(i), n_candidates=len(condemned), max_cos=float("nan"))
+            if self.span:
+                events[-1].update(self._span_blank())
             self.unfit_steps[i] = 0
             if spare:
                 self.spared[i] += 1
                 continue
             if dirs is not None:
-                u, h_full = dirs
+                u, h_full = dirs[0], dirs[1]
                 self._rebirth(ctx, head, i, h_full, typical_std, direction=u[:, n_reborn % u.size(1)])
             else:
                 self._rebirth(ctx, head, i, hidden, typical_std)
             n_reborn += 1
             if self.competitive:
-                W = _last_linear(ctx.model.projector, self.D, "model.projector").weight
+                W = proj.weight
                 cos = torch.nn.functional.cosine_similarity(W, W[i : i + 1], dim=1)
                 cos[i] = 0
                 events[-1]["max_cos"] = cos.abs().max().item()
+            if self.select == "oldest":
+                self.born_step[i] = ctx.step
             self.fitness[i] = float("nan")
             self.cooldown_left[i] = self.cooldown
             self.resets[i] += 1
+
+        if dirs is not None and self.span:  # what the round did to the notes' span, same frames
+            Z1 = proj(dirs[4])
+            after = {"rank_after": effective_rank(Z1), "pcs99_after": n_components(Z1, self.span_frac), "span_k": dirs[3]}
+            for e in events:
+                if e["action"] == "reset":
+                    e.update(before, **after, out_share=out_of_span_share(Z1, e["slot"], self.span_frac))
+                    self.followup_due[e["slot"]] = ctx.step + self.followup
         return events
+
+    def _span_blank(self) -> dict:
+        nan = float("nan")
+        return dict.fromkeys(("rank_before", "rank_after", "pcs99_before", "pcs99_after", "span_k", "out_share"), nan)
+
+    def _followups(self, ctx: StepContext) -> list[dict]:
+        """`followup` steps after a slot's rebirth: is it still a new axis, or folded back into
+        the span of the others? One event per slot, out_share measured on the current batch."""
+        due = ((self.followup_due > 0) & (self.followup_due <= ctx.step)).nonzero().flatten().tolist()
+        if not due:
+            return []
+        proj = _last_linear(ctx.model.projector, self.D, "model.projector")
+        Z = proj(self._projector_hidden(ctx, n=ctx.batch["pixels"].size(0)))
+        nan, out = float("nan"), []
+        rank, pcs = effective_rank(Z), n_components(Z, self.span_frac)
+        for i in due:
+            e = {"slot": i, "action": "followup", "fitness": self.fitness[i].item(), "threshold": self.threshold.item(),
+                 "judge_skill": self.skill().item(), "unfit_steps": self.unfit_steps[i].item(),
+                 "dream_use": nan, "dream_bar": nan, "times_reset": self.resets[i].item()}
+            if self.competitive:
+                e.update(rank=nan, n_candidates=nan, max_cos=nan)
+            e.update(self._span_blank(), rank_after=rank, pcs99_after=pcs,
+                     out_share=out_of_span_share(Z, i, self.span_frac))
+            out.append(e)
+            self.followup_due[i] = 0
+        return out
 
     def _verdicts(self, ctx: StepContext, z, condemned) -> list[tuple]:
         """(slot, spared?, dream use, bar) for condemned slots, least fit first, until
@@ -473,6 +574,15 @@ class EvoTerm(LossTerm):
         """Directions in the projector's input whose frame-to-frame change best explains the
         judge's residual on the WHOLE current batch: (hidden, A) singular vectors, best first,
         and the hidden features (N, hidden) for scaling."""
+        u, H, *_ = self._rebirth_directions(ctx, head, [])
+        return u, H
+
+    @torch.no_grad()
+    def _rebirth_directions(self, ctx: StepContext, head, reborn: list[int]):
+        """(directions (hidden, A) best first, hidden features (N, hidden), notes (N, D), span k,
+        and for span: held-out features and notes, the half of the clips the direction was not fit on).
+        residual: aimed at the judge's residual. span: the same, restricted to directions whose
+        notes are uncorrelated (on this batch) with the top PCs of every slot not reborn now."""
         px = ctx.batch["pixels"]
         B, T = px.shape[:2]
         H = self._projector_hidden(ctx, n=B).view(B, T, -1)
@@ -480,8 +590,16 @@ class EvoTerm(LossTerm):
         act = torch.nan_to_num(ctx.batch["action"][:, : T - 1].float(), 0.0)
         with _EvalMode(head), torch.autocast(z.device.type, enabled=False):
             r = act - head(z[:, :-1], z[:, 1:])
-        u = residual_direction((H[:, 1:] - H[:, :-1]).flatten(0, 1), r.flatten(0, 1))
-        return u, H.flatten(0, 1)
+        dH = H[:, 1:] - H[:, :-1]
+        if not self.span:
+            return residual_direction(dH.flatten(0, 1), r.flatten(0, 1)), H.flatten(0, 1), z.flatten(0, 1), float("nan")
+        # fit the direction on the first half of the clips; the round's measurements (rank, PCs,
+        # out-of-span share at birth) use the other half, so they are not true by construction
+        h = B // 2
+        keep = [j for j in range(self.D) if j not in set(reborn)]
+        u, k = span_direction(H[:h].flatten(0, 1), dH[:h].flatten(0, 1), r[:h].flatten(0, 1),
+                              z[:h].flatten(0, 1)[:, keep], self.span_frac)
+        return u, H.flatten(0, 1), z.flatten(0, 1), k, H[h:].flatten(0, 1), z[h:].flatten(0, 1)
 
     def _projector_hidden(self, ctx: StepContext, n: int | None = None) -> torch.Tensor:
         """What the projector's last layer sees on (part of) the current batch, (N, hidden)."""
@@ -531,4 +649,5 @@ def build_evo(cfg: DictConfig, total_steps: int, action_dim: int | None = None) 
     return [EvoTerm(cfg.embed_dim, total_steps, seed=cfg.seed, **kw)]
 
 
-__all__ = ["EvoTerm", "build_evo", "slot_entries", "clear_optimizer_state", "unique_fitness", "residual_direction"]
+__all__ = ["EvoTerm", "build_evo", "slot_entries", "clear_optimizer_state", "unique_fitness", "residual_direction",
+           "span_direction"]

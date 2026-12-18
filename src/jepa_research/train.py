@@ -34,7 +34,7 @@ from omegaconf import DictConfig, OmegaConf
 
 from .data import build_data, prepare_pixels
 from .lewm import REPO_ROOT, build_model, model_config
-from .metrics import dead_slots, effective_rank
+from .metrics import dead_slots, effective_rank, n_components
 from .regularizers import (
     EMATarget,
     Forward,
@@ -69,7 +69,8 @@ def load_config(args: list[str]) -> DictConfig:
             evo += "dj"  # evo's own judge on stop-gradient notes: -evodj, -evodjveto
         if evo and (cfg.evo.get("fitness", "jvp"), cfg.evo.get("select", "patience"),
                     cfg.evo.get("rebirth", "random")) != ("jvp", "patience", "random"):
-            evo += "comp"  # competitive evo: -evocomp, -evodjcomp, -evocompveto
+            # rebirth into a new axis: -evospan, -evodjspan; other competitive parts: -evocomp, -evodjcomp
+            evo += "span" if cfg.evo.get("rebirth") == "span" else "comp"
         if evo and cfg.evo.get("dream_veto"):
             evo += "veto"
         rs = "-rs" if cfg.get("surprise") and cfg.surprise.get("enabled") else ""
@@ -169,7 +170,9 @@ def compute_losses(model, terms: list[LossTerm], batch, cfg, ema=None, rank: boo
         logs.update({f"{term.name}/{k}": v.detach() for k, v in res.items()})
     logs["loss"] = total.detach()
     if rank:
-        logs["z_eff_rank_batch"] = effective_rank(fwd.emb.detach().flatten(0, 1))
+        z = fwd.emb.detach().flatten(0, 1)
+        logs["z_eff_rank_batch"] = effective_rank(z)
+        logs["z_pcs99_batch"] = n_components(z, 0.99)  # directions holding 99% of the variance
     return total, logs
 
 
