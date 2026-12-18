@@ -129,13 +129,22 @@ def main():
         readers = () if args.probe_readers == "none" else tuple(args.probe_readers.split(","))
         m.update(ev.run_probes(d["z"], targets, d["episode"], readers))
         m.update(ev.note_redundancy(d["z"], d["episode"], d["privileged_block_0_pos"], d["privileged_block_0_yaw"]))
+        blocks = ev.stream_blocks(OmegaConf.to_container(cfg.streams, resolve=True) if "streams" in cfg else None,
+                                  d["z"].shape[1])
+        if blocks and readers:
+            m.update(ev.block_probes(d["z"], targets, d["episode"], blocks, readers))
+            for part in ("whole", *[p for b in blocks for p in (b, f"{b}_rest")]):
+                pb = f"probe_block/{part}/"
+                print(f"[eval] block {part} ({m[pb + 'dims']} dims): cube yaw {m.get(pb + 'cube_yaw_mean/linear', float('nan')):.3f} "
+                      f"linear / {m.get(pb + 'cube_yaw_mean/trees', float('nan')):.3f} trees, cube position "
+                      f"{m.get(pb + 'cube_pos_mean/linear', float('nan')):.3f} linear", flush=True)
         result["probe_frames"] = int(len(d["z"]))
         result["probe_episodes"] = [int(e) for e in eps]
         result["seconds"]["probes"] = time.time() - t0
         with open(out / "probes.csv", "w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["metric", "value"])
-            w.writerows(sorted((k, v) for k, v in m.items() if k.startswith(("probe/", "health/"))))
+            w.writerows(sorted((k, v) for k, v in m.items() if k.startswith(("probe/", "probe_block/", "health/"))))
         rd = "health/redundancy/"
         print(f"[eval] redundancy: slots R2>0.9 from the rest {m[rd + 'slots_r2_gt_0.9']}, "
               f"pairs |corr|>0.9 {m[rd + 'pairs_corr_gt_0.9']}, PCs 90/99% {m[rd + 'pcs_90']}/{m[rd + 'pcs_99']}, "

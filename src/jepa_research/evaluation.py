@@ -336,6 +336,59 @@ def run_probes(z: np.ndarray, targets: dict, episodes: np.ndarray, readers=("lin
     return {k: float(v) for k, v in out.items()}
 
 
+def stream_blocks(streams, dim: int, log=print) -> dict:
+    """Index ranges of the note reserved as blocks (I13 streams), read from a run's config.
+    Accepted per block: `name: [lo, hi]`, or a mapping with `range: [lo, hi]` or
+    `start`/`end` (half-open, negative = from the end, as in Python); a mapping with
+    `enabled: false` is skipped. Blocks without an explicit range are reported, not guessed."""
+    out = {}
+    for name, spec in dict(streams or {}).items():
+        rng = spec
+        if isinstance(spec, dict):
+            if spec.get("enabled", True) is False:
+                continue
+            rng = spec.get("range", spec.get("dims"))
+            if rng is None and "start" in spec and "end" in spec:
+                rng = [spec["start"], spec["end"]]
+        if not (isinstance(rng, (list, tuple)) and len(rng) == 2):
+            log(f"[eval] streams.{name}: no explicit index range in the config, so no block readers for it")
+            continue
+        lo, hi = (int(v) + dim if int(v) < 0 else int(v) for v in rng)
+        if hi == 0 and int(rng[1]) == 0 and int(rng[0]) < 0:  # [-24, 0] = the last 24
+            hi = dim
+        if not 0 <= lo < hi <= dim:
+            raise ValueError(f"streams.{name}: range {list(rng)} is outside a {dim}-number note")
+        out[str(name)] = np.arange(lo, hi)
+    return out
+
+
+def block_probes(z: np.ndarray, targets: dict, episodes: np.ndarray, blocks: dict,
+                 readers=("linear", "knn", "trees")) -> dict:
+    """The probes on each block's dims alone and on the rest of the note, next to the
+    whole note (same held-out split as run_probes). Keys probe_block/<part>/<target>/<reader>
+    with part = whole, <block>, <block>_rest; plus per reader the means used to compare:
+    rotation_mean (as in run_probes), cube_yaw_mean (cos/sin 4x) and cube_pos_mean (x, y, z)."""
+    if not blocks:
+        return {}
+    keep = {k: v for k, v in targets.items() if k in ROTATION_TARGETS or k.startswith("cube_pos_")}
+    parts = {"whole": np.arange(z.shape[1])}
+    for name, idx in blocks.items():
+        parts[name] = idx
+        parts[f"{name}_rest"] = np.setdiff1d(np.arange(z.shape[1]), idx)
+    out = {}
+    for part, idx in parts.items():
+        r = run_probes(z[:, idx], keep, episodes, readers)
+        for reader in readers:
+            for group, names in (("cube_yaw_mean", ("cube_yaw_cos4x", "cube_yaw_sin4x")),
+                                 ("cube_pos_mean", ("cube_pos_x", "cube_pos_y", "cube_pos_z"))):
+                vals = [r[f"probe/{t}/{reader}"] for t in names if f"probe/{t}/{reader}" in r]
+                if vals:
+                    r[f"probe/{group}/{reader}"] = float(np.mean(vals))
+        out.update({f"probe_block/{part}/" + k[len("probe/"):]: v for k, v in r.items()})
+        out[f"probe_block/{part}/dims"] = int(len(idx))
+    return out
+
+
 @torch.no_grad()
 def encode_frames_h5(model, h5_path, episodes, stride: int, img_size: int, device, batch: int = 256,
                      columns=("observation", "privileged_block_0_pos", "privileged_block_0_yaw")) -> dict:

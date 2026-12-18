@@ -423,3 +423,34 @@ def test_summary_lists_planning_per_run_with_wilson_ci(tmp_path):
     row = next(l for l in md.splitlines() if l.startswith("| cube-sigreg-none-s0 |"))
     assert "50 [36–64] (48)" in row and "14.2 / 19.0" in row and row.count("–") >= 2  # pose10/30 missing
     assert "| plan/turn_needed/success_pose15 | 25.0 (n=1) |" in md
+
+
+def test_stream_blocks_reads_ranges_and_skips_the_rest():
+    msgs = []
+    b = ev.stream_blocks({"slow": {"enabled": True, "range": [-24, 0], "weight": 1.0}, "prog": [144, 168],
+                          "off": {"enabled": False, "range": [0, 8]}, "nosize": {"enabled": True, "size": 24},
+                          "se": {"start": 0, "end": 4}}, 192, log=msgs.append)
+    assert list(b) == ["slow", "prog", "se"]
+    assert b["slow"][0] == 168 and b["slow"][-1] == 191 and len(b["prog"]) == 24 and len(b["se"]) == 4
+    assert any("nosize" in m for m in msgs)
+    assert ev.stream_blocks(None, 192) == {}
+    with pytest.raises(ValueError):
+        ev.stream_blocks({"bad": [180, 200]}, 192)
+
+
+def test_block_probes_find_the_block_that_holds_rotation():
+    rng = np.random.default_rng(0)
+    n, eps = 1200, np.repeat(np.arange(60), 20)
+    yaw = rng.uniform(0, 2 * np.pi, n)
+    pos = rng.normal(size=(n, 3))
+    z = rng.normal(size=(n, 32))
+    z[:, 28], z[:, 29] = np.cos(4 * yaw), np.sin(4 * yaw)  # rotation only in the block (last 4 dims)
+    z[:, 0:3] = pos  # position only outside it
+    obs = np.zeros((n, 19))
+    t = ev.probe_targets(obs, pos, yaw)
+    out = ev.block_probes(z, t, eps, {"slow": np.arange(28, 32)}, readers=("linear",))
+    assert out["probe_block/slow/dims"] == 4 and out["probe_block/slow_rest/dims"] == 28
+    assert out["probe_block/slow/cube_yaw_mean/linear"] > 0.95 and out["probe_block/slow_rest/cube_yaw_mean/linear"] < 0.1
+    assert out["probe_block/slow_rest/cube_pos_mean/linear"] > 0.95 and out["probe_block/slow/cube_pos_mean/linear"] < 0.1
+    assert out["probe_block/whole/cube_yaw_mean/linear"] > 0.95
+    assert ev.block_probes(z, t, eps, {}) == {}
