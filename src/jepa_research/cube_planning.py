@@ -299,7 +299,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     pos = np.arange(len(idx)) if only is None else np.asarray(only, dtype=int)
     for b in range(0, len(pos), batch):
         sl = pos[b : b + batch]
-        world = swm.World(**cfg.world, image_shape=(224, 224))
+        world = swm.World(**{**cfg.world, "num_envs": len(sl)}, image_shape=(224, 224))  # last batch may be smaller
         painter = None
         if distractor is not None and model is not None:
             painter = PlanningPainter(distractor, start[ep_col][sl], start["step_idx"][sl], cfg.eval.goal_offset_steps)
