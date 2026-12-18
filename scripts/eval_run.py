@@ -90,6 +90,11 @@ def main():
     # a published model is its own arm (the --config's default run_name says nothing about it)
     arm, seed = ev.arm_and_seed(cfg.get("run_name") or name) if args.run else (f"published {args.hf}", None)
     result = {"name": name, "arm": arm, "seed": seed, **info, "metrics": {}, "seconds": {}}
+    old = out / "metrics.json"
+    if old.exists():  # parts run in separate calls (planning needs its own process's memory): merge
+        prev = json.loads(old.read_text())
+        if prev.get("checkpoint") == info["checkpoint"]:
+            result = {**prev, **result, "metrics": prev.get("metrics", {}), "seconds": prev.get("seconds", {})}
     if info.get("partial"):
         print(f"[eval] NOTE: {source} is a mid-epoch checkpoint (epoch {info['epoch']}, step {info['step']})", flush=True)
     m = result["metrics"]
@@ -104,8 +109,6 @@ def main():
         val_eps = ev.val_episodes(base, cfg)
         print(f"[eval] {len(val_eps)} held-out episodes ({time.time() - t0:.0f}s to index)", flush=True)
 
-    if not args.skip_probes:
-        t0 = time.time()
         if args.probe_from == "val":
             rng = np.random.default_rng(cfg.data_seed + 3)
             eps = np.sort(rng.choice(val_eps, size=min(args.probe_episodes, len(val_eps)), replace=False))
@@ -115,6 +118,10 @@ def main():
             with h5py.File(h5, "r") as f:
                 n_eps = len(f["ep_len"])
             eps = np.sort(np.random.default_rng(1).choice(n_eps, size=min(args.probe_episodes, n_eps), replace=False))
+    d = None  # notes of the probe episodes: for the probes, and to fit the drift reader
+
+    if not args.skip_probes:
+        t0 = time.time()
         d = ev.encode_frames_h5(model, h5, eps, args.probe_stride, cfg.img_size, device)
         m.update(ev.note_health(d["z"]))
         targets = ev.probe_targets(d["observation"], d["privileged_block_0_pos"], d["privileged_block_0_yaw"])
@@ -155,6 +162,38 @@ def main():
         print("[eval] drift (0 = perfect, 1 = average-note guess): "
               + "  ".join(f"k={k} {r['model'][k - 1]:.3f} (copy {r['copy_last'][k - 1]:.3f})" for k in (1, 5, 10) if k <= args.drift_k)
               + f" ({result['seconds']['drift']:.0f}s)", flush=True)
+
+        # the same drift in physical units (cm, degrees): a reader fitted on the probe
+        # episodes, scored on clips from the OTHER held-out episodes
+        t0 = time.time()
+        if d is None:
+            d = ev.encode_frames_h5(model, h5, eps, args.probe_stride, cfg.img_size, device)
+        read = ev.StateReader(d["z"], d["privileged_block_0_pos"], d["privileged_block_0_yaw"])
+        state_eps = np.setdiff1d(val_eps, eps)
+        if len(state_eps) == 0:
+            sys.exit("no held-out episodes left outside the probe episodes for physical drift: lower --probe-episodes")
+        sidx = ev.drift_clip_indices(long, state_eps, args.drift_clips, cfg.data_seed + 4)
+        true_pos, _ = ev.clip_states(long, sidx, h5)
+        sloader = torch.utils.data.DataLoader(torch.utils.data.Subset(long, sidx.tolist()),
+                                              batch_size=args.drift_batch, shuffle=False, **kw)
+        s = ev.measure_state_drift(model, sloader, read, true_pos, cfg.history_size, args.drift_k, cfg.img_size, device)
+        for key, v in s.items():
+            if key != "n_clips":
+                for k in range(1, args.drift_k + 1):
+                    unit, ref = key.split("/")
+                    m[f"pdrift/k{k}/{unit}/{ref}"] = float(v[k - 1])
+        result["state_drift_clips"] = int(s["n_clips"])
+        result["state_drift_episodes"] = [int(e) for e in np.unique(np.asarray(long.clip_indices)[sidx, 0])]
+        result["seconds"]["state_drift"] = time.time() - t0
+        cols = [key for key in s if key != "n_clips"]
+        with open(out / "drift_physical.csv", "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["k", *cols])
+            w.writerows([(k, *(s[c][k - 1] for c in cols)) for k in range(1, args.drift_k + 1)])
+        print("[eval] drift in cube position (cm, imagined vs real world): "
+              + "  ".join(f"k={k} {s['pos_cm/model'][k - 1]:.2f} (copy {s['pos_cm/copy_last'][k - 1]:.2f}, "
+                          f"reader floor {s['pos_cm/reader'][k - 1]:.2f})" for k in (1, 5, 10) if k <= args.drift_k)
+              + f" ({result['seconds']['state_drift']:.0f}s)", flush=True)
 
     if not args.skip_planning:
         from jepa_research.cube_planning import planner_cache_dir, run_planning, summarize, write_episodes_csv

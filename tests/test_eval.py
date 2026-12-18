@@ -147,6 +147,19 @@ def test_summary_table_and_drift_rule(tmp_path):
     assert "not a win" in next(l for l in lines if "vs cube-sigreg-idm:" in l)  # probes up, drift 0.45 > 0.41
 
 
+def test_summary_flags_when_the_two_drift_measures_disagree(tmp_path):
+    for s in range(2):
+        write_metrics(tmp_path, f"cube-sigreg-none-s{s}", "cube-sigreg-none", s,
+                      **{"probe/rotation_mean/linear": 0.1, "drift/k10/model": 0.03, "pdrift/k10/pos_cm/model": 2.0})
+        write_metrics(tmp_path, f"cube-sigreg-none-x-s{s}", "cube-sigreg-none-x", s,  # normalized worse, cm better
+                      **{"probe/rotation_mean/linear": 0.2, "drift/k10/model": 0.05, "pdrift/k10/pos_cm/model": 1.5})
+    md = eval_summary.summarize(tmp_path)
+    line = next(l for l in md.splitlines() if l.startswith("- cube-sigreg-none-x vs"))
+    assert "drift k=10 +0.020: **not a win**" in line
+    assert "position drift k=10 -0.50 cm: ok by the drift rule" in line and "disagree" in line
+    assert "| pdrift/k10/pos_cm/model |" in md
+
+
 def test_arm_and_seed():
     assert ev.arm_and_seed("cube-sigreg-idm-evo-rs-s2") == ("cube-sigreg-idm-evo-rs", 2)
     assert ev.arm_and_seed("quentinll--lewm-cube") == ("quentinll--lewm-cube", None)
@@ -217,10 +230,15 @@ def test_eval_run_end_to_end(smoke_cfg, tmp_path):
     OmegaConf.save(cfg, run / "config.yaml")
     out = tmp_path / "eval"
     res = subprocess.run([sys.executable, str(REPO_ROOT / "scripts/eval_run.py"), "--run", str(run), "--out", str(out),
-                          "--skip-planning", "--probe-episodes", "6", "--probe-stride", "3", "--probe-readers", "linear,knn",
+                          "--skip-planning", "--probe-episodes", "4", "--probe-stride", "3", "--probe-readers", "linear,knn",
                           "--drift-clips", "16", "--drift-k", "3", "--drift-batch", "8", "--device", "cpu"],
                          capture_output=True, text=True, cwd=REPO_ROOT)
     assert res.returncode == 0, res.stderr[-3000:]
+    # a second call that adds nothing must keep the first call's results (parts run as separate processes)
+    res2 = subprocess.run([sys.executable, str(REPO_ROOT / "scripts/eval_run.py"), "--run", str(run), "--out", str(out),
+                           "--skip-planning", "--skip-probes", "--skip-drift", "--device", "cpu"],
+                          capture_output=True, text=True, cwd=REPO_ROOT)
+    assert res2.returncode == 0, res2.stderr[-3000:]
     r = json.loads((out / "cube-sigreg-none-s3" / "metrics.json").read_text())
     assert (r["arm"], r["seed"], r["epoch"], r["partial"]) == ("cube-sigreg-none", 3, 1, False)
     m = r["metrics"]
@@ -233,8 +251,78 @@ def test_eval_run_end_to_end(smoke_cfg, tmp_path):
 
     val = set(ev.val_episodes(load_dataset(cfg), cfg))
     assert len(val) == data.n_val_episodes == 6
-    assert set(r["probe_episodes"]) <= val and len(r["probe_episodes"]) == 6
+    assert set(r["probe_episodes"]) <= val and len(r["probe_episodes"]) == 4
     assert (out / "cube-sigreg-none-s3" / "drift.csv").exists()
+    # drift in physical units: reader fitted on the probe episodes, scored on OTHER held-out episodes
+    assert {"pdrift/k1/pos_cm/model", "pdrift/k3/pos_cm/reader", "pdrift/k3/pos_self_cm/copy_last",
+            "pdrift/k2/yaw_self_deg/model"} <= set(m)
+    assert r["state_drift_clips"] > 0 and set(r["state_drift_episodes"]) <= val
+    assert not set(r["state_drift_episodes"]) & set(r["probe_episodes"])
+    # a drift-only rescore (no probes in that call) rebuilds the same reader: same numbers
+    res3 = subprocess.run([sys.executable, str(REPO_ROOT / "scripts/eval_run.py"), "--run", str(run), "--out", str(out),
+                           "--skip-planning", "--skip-probes", "--probe-episodes", "4", "--probe-stride", "3",
+                           "--drift-clips", "16", "--drift-k", "3", "--drift-batch", "8", "--device", "cpu"],
+                          capture_output=True, text=True, cwd=REPO_ROOT)
+    assert res3.returncode == 0, res3.stderr[-3000:]
+    m3 = json.loads((out / "cube-sigreg-none-s3" / "metrics.json").read_text())["metrics"]
+    assert m3["probe/rotation_mean/linear"] == m["probe/rotation_mean/linear"]
+    for k in ("drift/k3/model", "pdrift/k3/pos_cm/model", "pdrift/k3/yaw_self_deg/model"):
+        assert m3[k] == pytest.approx(m[k], rel=1e-5), k
+
+
+def test_clip_states_read_the_loaders_frames(smoke_cfg, tmp_path):
+    h5 = make_cube_like_h5(tmp_path / "cube_like.h5")
+    with h5py.File(h5, "a") as f:  # cube x position = row number, so we can see which rows were read
+        pos = f["privileged_block_0_pos"][:]
+        pos[:, 0] = np.arange(len(pos))
+        f["privileged_block_0_pos"][:] = pos
+        px = f["pixels"][:]
+    cfg = smoke_cfg(f"data.dataset.name={h5}", "data.dataset.frameskip=3", "img_size=32", "num_preds=4",
+                    "data.dataset.keys_to_load=[pixels,action,observation]",
+                    "data.dataset.keys_to_cache=[action,observation]")
+    from jepa_research.data import load_dataset
+
+    ds = load_dataset(cfg)
+    idx = np.array([0, 5, len(ds) - 1])
+    true_pos, yaw = ev.clip_states(ds, idx, h5)
+    assert true_pos.shape == (3, cfg.history_size + 4, 3) and yaw.shape == true_pos.shape[:2]
+    for j, i in enumerate(idx):
+        rows = true_pos[j, :, 0].astype(int)
+        assert np.array_equal(ds[int(i)]["pixels"].permute(0, 2, 3, 1).numpy(), px[rows])
+        ep, start = ds.clip_indices[int(i)]
+        assert rows[0] == ep * 60 + start and np.all(np.diff(rows) == 3)
+
+
+def test_state_reader_and_drift_units():
+    rng = np.random.default_rng(0)
+    z = rng.normal(size=(2000, 8))
+    pos = z[:, :3] @ rng.normal(size=(3, 3)) * 0.05
+    yaw = rng.uniform(-np.pi, np.pi, len(z))
+    z[:, 3], z[:, 4] = np.cos(4 * yaw), np.sin(4 * yaw)  # (cos 4y, sin 4y) exactly linear in the note
+    read = ev.StateReader(z, pos, yaw)
+    p, y = read(z[:50])
+    assert np.abs(p - pos[:50]).max() < 1e-3 and ev.yaw_gap_deg(y, yaw[:50]).max() < 5
+    assert ev.yaw_gap_deg(np.radians(89.0), 0.0) == pytest.approx(1.0)
+    assert ev.yaw_gap_deg(np.radians(45.0), 0.0) == pytest.approx(45.0)
+
+    # stub reader: position = first 3 slots (m), yaw = slot 3 (rad)
+    stub = lambda n: (n[..., :3], n[..., 3])  # noqa: E731
+    B, H, K = 4, 3, 2
+    real = np.zeros((B, H + K, 4))
+    real[:, H:, 0] = 0.02  # the cube moved 2 cm in x after the history
+    real[:, H:, 3] = np.radians(10)
+    truth = real[..., :3].copy()
+    pred = real[:, H:].copy()
+    pred[..., 1] += 0.01  # imagination 1 cm off in y
+    pred[..., 3] += np.radians(3)
+    acc = ev.StateDriftAccumulator(K)
+    acc.add(stub, real, pred, H, truth)
+    r = acc.result()
+    assert np.allclose(r["pos_cm/model"], 1.0) and np.allclose(r["pos_self_cm/model"], 1.0)
+    assert np.allclose(r["pos_cm/reader"], 0.0) and np.allclose(r["pos_cm/copy_last"], 2.0)
+    assert np.allclose(r["pos_self_cm/copy_last"], 2.0)
+    assert np.allclose(r["yaw_self_deg/model"], 3.0) and np.allclose(r["yaw_self_deg/copy_last"], 10.0)
+    assert r["n_clips"] == B
 
 
 def test_video_episodes_are_fixed_and_cover_both_subsets():
@@ -258,3 +346,10 @@ def test_planner_cache_dir(tmp_path):
     (tmp_path / "datasets").mkdir()
     (tmp_path / "datasets" / "a.h5").write_bytes(b"y")
     assert planner_cache_dir(tmp_path / "datasets" / "a.h5") == str(tmp_path.resolve())
+
+
+def test_summary_arm_notes(tmp_path):
+    write_metrics(tmp_path, "cube-sigreg-idm-sur-s0", "cube-sigreg-idm-sur", 0, **{"plan/all/success": 0.5})
+    (tmp_path / "arm_notes.json").write_text(json.dumps({"cube-sigreg-idm-sur": "old rule, 1 seed", "unused": "x"}))
+    md = eval_summary.summarize(tmp_path)
+    assert "- **cube-sigreg-idm-sur**: old rule, 1 seed" in md and "unused" not in md

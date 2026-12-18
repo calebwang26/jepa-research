@@ -1,0 +1,12 @@
+{
+  "cube-sigreg-none-sur": "SUR old rule (its weight went to 0 by ~step 4k, so effectively off), 1 seed",
+  "cube-sigreg-idm-sur": "SUR old rule (its weight went to 0 by ~step 4k, so effectively off), 1 seed",
+  "cube-sigreg-none-surleaky": "SUR (fixed weight update): the real SUR arm",
+  "cube-sigreg-idm-surleaky": "SUR (fixed weight update) + IDM: the real SUR arm",
+  "cube-sigreg-idm-surleaky-evo": "SUR (fixed) + IDM + evo, 1 seed",
+  "cube-sigreg-idm-surleakyfloor": "SUR (fixed) floor only + IDM, ablation, 1 seed",
+  "cube-sigreg-idm-evo75": "evo with a stricter bar, exploratory, 1 seed",
+  "cube-sigreg-idm-evoveto": "evo with the SUR-usefulness veto, 1 seed",
+  "cube-sigreg-idm-rs": "IDM + real-surprise weighting (I02, rotation only), 1 seed",
+  "cube-sigreg-none-evodj": "evolution with a detached judge: selection without IDM's gradient; compare against cube-sigreg-none"
+}
