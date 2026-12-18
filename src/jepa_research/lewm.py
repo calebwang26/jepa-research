@@ -62,7 +62,22 @@ def model_config(cfg: DictConfig, action_dim: int) -> DictConfig:
     resolved = OmegaConf.to_container(scope, resolve=True)["model"]
     from .contact_gate import gate_model_args  # I17 (B): the gated JEPA subclass; {} when off
 
-    resolved.update(gate_model_args(cfg))
+    gate_args = gate_model_args(cfg)
+
+    # I15 compass ring (streams.ring.enabled): the same parts, built as jepa_research.ring.RingJEPA.
+    # Off: nothing added, the config is LeWM's exactly.
+    from .regularizers.ring import model_overrides
+
+    ring_args = model_overrides(cfg, resolved["action_encoder"]["emb_dim"])
+    # Fovea, the contact gate and the ring each swap in their own JEPA subclass, written separately.
+    # Two at once would silently build only the last one, so refuse the combination.
+    swaps = [name for name, on in (("data.fovea", bool(fov and fov.get("enabled"))),
+                                   ("predictor.contact_gate", bool(gate_args)),
+                                   ("streams.ring", bool(ring_args))) if on]
+    if len(swaps) > 1:
+        raise ValueError(f"{' + '.join(swaps)}: each builds its own model class and they are not combined yet; enable one")
+    resolved.update(gate_args)
+    resolved.update(ring_args)
     return OmegaConf.create(resolved)
 
 

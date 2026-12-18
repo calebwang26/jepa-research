@@ -290,3 +290,21 @@ def test_training_smoke(over, smoke_cfg, fake, tmp_path):
         assert 0 < float(r["cgate/gate_mean"]) < 1 and float(r["cgate/bce"]) > 0
     val = list(csv.DictReader(open(tmp_path / "val.csv")))
     assert ("body/fwd_mse" in val[0]) == bool(cfg.streams.body.enabled)
+
+
+def test_model_class_swaps_refuse_each_other():
+    """Fovea, the contact gate and the ring each build their own JEPA subclass: two at once is an error, not a silent pick."""
+    import pytest
+
+    from jepa_research.lewm import REPO_ROOT, model_config
+    from jepa_research.train import load_config
+
+    cube = str(REPO_ROOT / "configs" / "cube.yaml")
+    gate = ["streams.body.enabled=true", "predictor.contact_gate.enabled=true"]
+    ring = ["streams.ring.enabled=true"]
+    fovea = ["data.fovea.enabled=true"]
+    for one in (gate, ring, fovea):
+        model_config(load_config([cube, *one]), action_dim=5)  # each alone builds its config
+    for a, b in ((gate, fovea), (ring, fovea)):
+        with pytest.raises(ValueError, match="own model class"):
+            model_config(load_config([cube, *a, *b]), action_dim=5)

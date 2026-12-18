@@ -409,6 +409,8 @@ class Trainer:
                 xy = batch["fovea_xy"][:, 0] if "fovea_xy" in batch else None
                 cls = cls_features(self.model, batch["pixels"][:, 0].float(), xy)
                 z = self.model.projector(cls)
+                if hasattr(self.model, "normalize_ring"):  # I15 ring: the note as model.encode returns it
+                    z = self.model.normalize_ring(z)
             bsz = batch["pixels"].size(0)
             for k, v in logs.items():
                 sums[k] = sums.get(k, 0.0) + float(v) * bsz

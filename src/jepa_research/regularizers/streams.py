@@ -81,7 +81,7 @@ from omegaconf import DictConfig
 from ..metrics.rank import effective_rank
 from .base import Forward, LossTerm
 
-BLOCKS = ("slow", "prog", "body")  # body: I17, its loss lives in body.py
+BLOCKS = ("slow", "prog", "body", "ring")  # body: I17, its loss lives in body.py; ring: I15, regularizers/ring.py
 
 
 def resolve_range(rng, D: int) -> list[int]:
@@ -110,10 +110,13 @@ def resolve_streams(cfg: DictConfig) -> None:
                 if b.range[0] < hi and lo < b.range[1]:
                     raise ValueError(f"streams.{name} {b.range} overlaps streams.{other} {[lo, hi]}")
             taken.append((name, b.range))
+    from .ring import check_ring
+
+    check_ring(cfg)
 
 
 def run_suffix(cfg: DictConfig) -> str:
-    """-slow, -prog, -body, -slow-prog, ...: one part per enabled block, so arms can't collide."""
+    """-slow, -prog, -body, -ring, -slow-prog, ...: one part per enabled block, so arms can't collide."""
     st = cfg.get("streams") or {}
     return "".join(f"-{n}" for n in BLOCKS if st.get(n) and st[n].enabled)
 
@@ -221,4 +224,8 @@ def build_streams(cfg: DictConfig, action_dim_packed: int | None = None) -> list
         from .body import build_body
 
         terms += build_body(cfg, action_dim_packed)
+    if st.get("ring") and st.ring.enabled:
+        from .ring import build_ring
+
+        terms += build_ring(cfg)
     return terms

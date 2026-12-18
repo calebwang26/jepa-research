@@ -24,22 +24,32 @@ from torch import nn
 
 from ..lewm import sigreg_class
 from .base import Forward, LossTerm
+from .ring import ring_normalize, ring_range
 
 CHOICES = ("none", "ema_target", "vicreg", "sigreg")
 
 
+def _drop(z: torch.Tensor, skip: tuple[int, int] | None) -> torch.Tensor:
+    """z without the dims [lo, hi) (the I15 ring block, which lives on circles, not a Gaussian)."""
+    if skip is None:
+        return z
+    lo, hi = skip
+    return torch.cat([z[..., :lo], z[..., hi:]], dim=-1)
+
+
 class SIGRegTerm(LossTerm):
-    """LeWM's SIGReg on all notes of the clip, exactly as in third_party/le-wm/train.py."""
+    """LeWM's SIGReg on all notes of the clip, exactly as in third_party/le-wm/train.py.
+    skip=(lo, hi): leave those dims out (streams.ring); None = the whole note."""
 
     name = "sigreg"
 
-    def __init__(self, weight: float, knots: int, num_proj: int):
+    def __init__(self, weight: float, knots: int, num_proj: int, skip: tuple[int, int] | None = None):
         super().__init__()
-        self.weight = weight
+        self.weight, self.skip = weight, skip
         self.sigreg = sigreg_class()(knots=knots, num_proj=num_proj)
 
     def forward(self, model, fwd: Forward):
-        raw = self.sigreg(fwd.emb.transpose(0, 1))  # LeWM's SIGReg wants (T, B, D)
+        raw = self.sigreg(_drop(fwd.emb, self.skip).transpose(0, 1))  # LeWM's SIGReg wants (T, B, D)
         return {"loss": self.weight * raw, "raw": raw.detach()}
 
 
@@ -72,12 +82,13 @@ class VICRegTerm(LossTerm):
 
     name = "vicreg"
 
-    def __init__(self, var_weight: float, cov_weight: float, std_target: float):
+    def __init__(self, var_weight: float, cov_weight: float, std_target: float, skip=None):
         super().__init__()
-        self.var_weight, self.cov_weight, self.std_target = var_weight, cov_weight, std_target
+        self.var_weight, self.cov_weight, self.std_target, self.skip = var_weight, cov_weight, std_target, skip
 
     def forward(self, model, fwd: Forward):
-        var_l, cov_l = zip(*(vicreg_terms(fwd.emb[:, t], self.std_target) for t in range(fwd.emb.size(1))))
+        emb = _drop(fwd.emb, self.skip)
+        var_l, cov_l = zip(*(vicreg_terms(emb[:, t], self.std_target) for t in range(emb.size(1))))
         var_l, cov_l = torch.stack(var_l).mean(), torch.stack(cov_l).mean()
         loss = self.var_weight * var_l + self.cov_weight * cov_l
         return {"loss": loss, "var": var_l.detach(), "cov": cov_l.detach()}
@@ -97,6 +108,8 @@ class EMATarget(nn.Module):
 
     def __init__(self, model: nn.Module, momentum_start: float, momentum_end: float, total_steps: int):
         super().__init__()
+        # I15 ring (RingJEPA): the target notes get the same unit-circle pairs as the online ones
+        self.ring = (model.ring_lo, model.ring_hi, model.ring_eps) if hasattr(model, "ring_lo") else None
         self.encoder = copy.deepcopy(model.encoder)
         self.projector = copy.deepcopy(model.projector)
         for p in self.parameters():
@@ -113,7 +126,8 @@ class EMATarget(nn.Module):
         b, t = pixels.shape[:2]
         x = pixels.float().flatten(0, 1)
         cls = self.encoder(x, interpolate_pos_encoding=True).last_hidden_state[:, 0]
-        return self.projector(cls).view(b, t, -1)
+        z = self.projector(cls).view(b, t, -1)
+        return z if self.ring is None else ring_normalize(z, *self.ring)
 
     @torch.no_grad()
     def update(self, model: nn.Module, step: int) -> float:
@@ -131,12 +145,13 @@ def build_anti_collapse(cfg: DictConfig, model: nn.Module, total_steps: int):
     choice = cfg.anti_collapse
     if choice not in CHOICES:
         raise ValueError(f"anti_collapse must be one of {CHOICES}, got {choice!r}")
+    skip = ring_range(cfg)  # I15: the ring block has its own circular anti-collapse (regularizers/ring.py)
     if choice == "sigreg":
         s = cfg.sigreg
-        return [SIGRegTerm(s.weight, s.knots, s.num_proj)], None
+        return [SIGRegTerm(s.weight, s.knots, s.num_proj, skip)], None
     if choice == "vicreg":
         v = cfg.vicreg
-        return [VICRegTerm(v.var_weight, v.cov_weight, v.std_target)], None
+        return [VICRegTerm(v.var_weight, v.cov_weight, v.std_target, skip)], None
     if choice == "ema_target":
         e = cfg.ema
         return [], EMATarget(model, e.momentum_start, e.momentum_end, total_steps)

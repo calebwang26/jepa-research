@@ -173,6 +173,18 @@ streams:                 # I13: fixed blocks of the note, each with its own grou
                          # Cube yet: scripts/stream_grad_norms.py <run> streams.body.enabled=true streams.body.weight=1.0
     readout_frac: 0.25   # same-time readout (block_t -> body_t) counts this much relative to the forward model
     hidden: 128          # forward-model head: [block_t, action_t] -> hidden -> body_{t+1}
+  ring:                  # I15 compass ring: angle pairs on the unit circle, turned by a learned angle per step. Run name -ring
+    enabled: false       # docs/ideas/I15-compass-ring.md; regularizers/ring.py (math, loss), ring.py (RingJEPA)
+    range: [-64, -48]    # 16 dims = 8 pairs, the 16 before prog's default block, so all three blocks fit at once.
+                         # Even size. Left out of SIGReg / VICReg; the planner and probes see it
+    note_view: 16        # theta sees the step's action embedding + a linear view of the note this wide (0 = action only)
+    hidden: 64           # theta MLP width: small on purpose, so it turns the ring rather than predicts it
+    theta_max: 3.14159   # theta = theta_max * tanh(.): at most half a turn per model step (5 env steps)
+    uniform_weight: 0.1  # circular uniformity (|m1|^2 + |m2|^2 per pair over the batch). Ours, small, not swept
+    second_moment: true  # also push the 2nd circular moment to 0 (rules out two opposite clumps)
+    sparse_weight: 0.0   # optional mean |theta| penalty: each step turns few pairs (Quessard et al., HAE). Off
+    zero_tol: 0.01       # logs ring/theta_zero_frac = share of |theta| below this (rad): the "never turns" failure
+    eps: 1.0e-6          # in pair / max(|pair|, eps)
 
 predictor:               # I17 (B); contact_gate.py
   contact_gate:          # world dims predicted to stay put unless the gripper touches: z_t + g * (pred - z_t). Run name -cgate
