@@ -110,3 +110,23 @@ These numbers are now computed for every scored run (`plan/audit/*` in metrics.j
   - **The drift drop is the firmer part.** On the 43 no-contact must-move episodes: 33% vs 21%.
   - Seeds 1 and 2 are training.
 - **Plain + slow (none-slow-s0)** has the steadiest dream of any run (pos_self 1.08 cm), but plans worse than none-s0 (61.5 vs 66.0; 10 wins, 19 losses, p = 0.14). The note still carries no cube yaw, so steadier dreams don't help without IDM.
+
+## Sleep and nap (seed 2), scored 2026-12-18
+
+**What they are.** Both take the finished idm-s2 model, freeze its encoder, and train only the predictor for one more epoch.
+- *Sleep* practises on the model's own open-loop dreams.
+- *Nap* is the control: ordinary one-step training, no dreams.
+
+**Result.** One more epoch of predictor-only training on a frozen encoder halves drift at unchanged planning:
+- position drift 2.57 → 1.06 cm at k = 10, yaw 10.5 → 3.3°;
+- open-loop dreams (sleep) add nothing over the one-step control (nap); nap matches or beats sleep on every row;
+- n = 1, seed 2. Repeats on idm-s0/s1, none-s0/s1/s2 and idm-slow-s2 are training.
+
+**Why that's surprising.** The drop is already there at the first step (2.09 → 0.86 cm at k = 1), so it isn't about errors piling up over a long dream. One candidate explanation, being checked now:
+- During joint training, BatchNorm layers normalise with each batch's own statistics.
+- The planner, the readers and the drift eval use the running statistics instead.
+- The nap retrains the predictor on exactly the eval-mode notes, which would close that train/eval gap.
+
+**Caution for the drift rule.** Planning didn't move (79.5 → 80.0) while drift halved. That weakens the assumed link between our drift measure and planning success, which the drift rule relies on.
+
+**Encoder frozen, as intended.** Every reader and health value matches idm-s2: linear and kNN readers exactly, tree readers within 0.0002 (they vary slightly across machines).
