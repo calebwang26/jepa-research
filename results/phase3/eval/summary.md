@@ -7,16 +7,16 @@ Mean ± 95% CI over seeds (t-distribution). Planning success in %. Drift: error 
 | plan/all/success | 79.5 (n=1) | 76.5 (n=1) | 73.0 (n=1) | 63.5 ± 31.8 | 67.5 (n=1) | 60.0 (n=1) |
 | plan/must_move/success | 67.2 (n=1) | 62.4 (n=1) | 56.8 (n=1) | 41.6 ± 50.8 | 48.0 (n=1) | 36.0 (n=1) |
 | plan/turn_needed/success | 62.5 (n=1) | 56.2 (n=1) | 52.1 (n=1) | 24.0 ± 39.7 | 29.2 (n=1) | 20.8 (n=1) |
-| plan/all/success_pose15 | 74.0 (n=1) | 73.5 (n=1) | 70.0 (n=1) | 60.2 ± 22.2 |  |  |
-| plan/must_move/success_pose15 | 59.2 (n=1) | 58.4 (n=1) | 52.8 (n=1) | 37.2 ± 35.6 |  |  |
-| plan/turn_needed/success_pose10 | 50.0 (n=1) | 52.1 (n=1) | 52.1 (n=1) | 15.6 ± 13.2 |  |  |
-| plan/turn_needed/success_pose15 | 52.1 (n=1) | 56.2 (n=1) | 52.1 (n=1) | 17.7 ± 13.2 |  |  |
-| plan/turn_needed/success_pose30 | 62.5 (n=1) | 56.2 (n=1) | 52.1 (n=1) | 20.8 ± 26.5 |  |  |
-| plan/turn_needed/yaw_err_end_median | 6.842 (n=1) | 5.809 (n=1) | 4.785 (n=1) | 13.613 ± 17.544 |  |  |
-| plan/turn_needed/yaw_err_start_median | 13.605 (n=1) | 13.605 (n=1) | 13.605 (n=1) | 13.605 ± 0.000 |  |  |
-| plan/turn_needed/yaw_err_end_mean | 9.803 (n=1) | 9.528 (n=1) | 8.230 (n=1) | 16.715 ± 11.050 |  |  |
-| plan/turn_needed/yaw_err_start_mean | 17.176 (n=1) | 17.176 (n=1) | 17.176 (n=1) | 17.176 ± 0.000 |  |  |
-| plan/turn_needed/yaw_err_halved | 54.2 (n=1) | 54.2 (n=1) | 58.3 (n=1) | 26.0 ± 13.2 |  |  |
+| plan/all/success_pose15 | 74.0 (n=1) | 73.5 (n=1) | 70.0 (n=1) | 60.2 ± 22.2 | 64.0 (n=1) | 57.0 (n=1) |
+| plan/must_move/success_pose15 | 59.2 (n=1) | 58.4 (n=1) | 52.8 (n=1) | 37.2 ± 35.6 | 43.2 (n=1) | 32.0 (n=1) |
+| plan/turn_needed/success_pose10 | 50.0 (n=1) | 52.1 (n=1) | 52.1 (n=1) | 15.6 ± 13.2 | 12.5 (n=1) | 14.6 (n=1) |
+| plan/turn_needed/success_pose15 | 52.1 (n=1) | 56.2 (n=1) | 52.1 (n=1) | 17.7 ± 13.2 | 20.8 (n=1) | 16.7 (n=1) |
+| plan/turn_needed/success_pose30 | 62.5 (n=1) | 56.2 (n=1) | 52.1 (n=1) | 20.8 ± 26.5 | 27.1 (n=1) | 18.8 (n=1) |
+| plan/turn_needed/yaw_err_end_median | 6.842 (n=1) | 5.809 (n=1) | 4.785 (n=1) | 13.613 ± 17.544 | 15.367 (n=1) | 16.998 (n=1) |
+| plan/turn_needed/yaw_err_start_median | 13.605 (n=1) | 13.605 (n=1) | 13.605 (n=1) | 13.605 ± 0.000 | 13.605 (n=1) | 13.605 (n=1) |
+| plan/turn_needed/yaw_err_end_mean | 9.803 (n=1) | 9.528 (n=1) | 8.230 (n=1) | 16.715 ± 11.050 | 18.760 (n=1) | 19.807 (n=1) |
+| plan/turn_needed/yaw_err_start_mean | 17.176 (n=1) | 17.176 (n=1) | 17.176 (n=1) | 17.176 ± 0.000 | 17.176 (n=1) | 17.176 (n=1) |
+| plan/turn_needed/yaw_err_halved | 54.2 (n=1) | 54.2 (n=1) | 58.3 (n=1) | 26.0 ± 13.2 | 22.9 (n=1) | 29.2 (n=1) |
 | probe/rotation_mean/linear | 0.625 (n=1) | 0.617 (n=1) | 0.653 (n=1) | 0.129 ± 0.046 | 0.249 (n=1) | 0.103 (n=1) |
 | probe/rotation_mean/knn | 0.563 (n=1) | 0.558 (n=1) | 0.592 (n=1) | -0.020 ± 0.113 | 0.097 (n=1) | -0.169 (n=1) |
 | probe/rotation_mean/trees | 0.581 (n=1) | 0.577 (n=1) | 0.612 (n=1) | 0.080 ± 0.087 | 0.174 (n=1) | 0.015 (n=1) |
@@ -129,12 +129,12 @@ Mean ± 95% CI over seeds (t-distribution). Planning success in %. Drift: error 
 | pdrift/k9/yaw_self_deg/copy_last | 12.145 (n=1) | 12.419 (n=1) | 11.979 (n=1) | 15.247 ± 3.001 | 15.418 (n=1) | 15.673 (n=1) |
 | pdrift/k9/yaw_self_deg/model | 9.647 (n=1) | 9.030 (n=1) | 6.334 (n=1) | 6.315 ± 1.448 | 10.934 (n=1) | 7.535 (n=1) |
 | plan/all/n | 200 (n=1) | 200 (n=1) | 200 (n=1) | 200 ± 0.000 | 200 (n=1) | 200 (n=1) |
-| plan/all/success_pose10 | 71.5 (n=1) | 68.5 (n=1) | 67.5 (n=1) | 57.8 ± 22.2 |  |  |
-| plan/all/success_pose30 | 78.5 (n=1) | 76.5 (n=1) | 72.0 (n=1) | 61.7 ± 28.6 |  |  |
-| plan/check/final_pos_matches_success | 1.000 (n=1) | 1.000 (n=1) | 1.000 (n=1) | 1.000 ± 0.000 |  |  |
+| plan/all/success_pose10 | 71.5 (n=1) | 68.5 (n=1) | 67.5 (n=1) | 57.8 ± 22.2 | 57.0 (n=1) | 54.0 (n=1) |
+| plan/all/success_pose30 | 78.5 (n=1) | 76.5 (n=1) | 72.0 (n=1) | 61.7 ± 28.6 | 67.0 (n=1) | 58.5 (n=1) |
+| plan/check/final_pos_matches_success | 1.000 (n=1) | 1.000 (n=1) | 1.000 (n=1) | 1.000 ± 0.000 | 1.000 (n=1) | 1.000 (n=1) |
 | plan/must_move/n | 125 (n=1) | 125 (n=1) | 125 (n=1) | 125 ± 0.000 | 125 (n=1) | 125 (n=1) |
-| plan/must_move/success_pose10 | 56.0 (n=1) | 51.2 (n=1) | 49.6 (n=1) | 34.0 ± 35.6 |  |  |
-| plan/must_move/success_pose30 | 65.6 (n=1) | 62.4 (n=1) | 55.2 (n=1) | 38.8 ± 45.7 |  |  |
+| plan/must_move/success_pose10 | 56.0 (n=1) | 51.2 (n=1) | 49.6 (n=1) | 34.0 ± 35.6 | 33.6 (n=1) | 28.0 (n=1) |
+| plan/must_move/success_pose30 | 65.6 (n=1) | 62.4 (n=1) | 55.2 (n=1) | 38.8 ± 45.7 | 47.2 (n=1) | 33.6 (n=1) |
 | plan/turn_needed/n | 48.000 (n=1) | 48.000 (n=1) | 48.000 (n=1) | 48.000 ± 0.000 | 48.000 (n=1) | 48.000 (n=1) |
 | probe/cube_pos_x/knn | 0.948 (n=1) | 0.951 (n=1) | 0.951 (n=1) | 0.968 ± 0.012 | 0.979 (n=1) | 0.969 (n=1) |
 | probe/cube_pos_x/linear | 0.997 (n=1) | 0.996 (n=1) | 0.996 (n=1) | 0.983 ± 0.026 | 0.990 (n=1) | 0.991 (n=1) |
@@ -183,8 +183,8 @@ Success = cube within 4 cm of the goal (LeWM/OGBench's rule; it ignores the cube
 | cube-sigreg-idm-sur-s0 | 73 [66–79] (200) | 57 [48–65] (125) | 52 [38–66] (48) | 52 [38–66] | 52 [38–66] | 52 [38–66] | 4.8 / 13.6 | 58 [44–71] |
 | cube-sigreg-none-s0 | 66 [59–72] (200) | 46 [37–54] (125) | 27 [17–41] (48) | 15 [7–27] | 17 [9–30] | 23 [13–37] | 15.0 / 13.6 | 25 [15–39] |
 | cube-sigreg-none-s2 | 61 [54–67] (200) | 38 [30–46] (125) | 21 [12–34] (48) | 17 [9–30] | 19 [10–32] | 19 [10–32] | 12.2 / 13.6 | 27 [17–41] |
-| cube-sigreg-none-sur-s1 | 68 [61–74] (200) | 48 [39–57] (125) | 29 [18–43] (48) | – | – | – | – / – | – |
-| published-lewm-cube | 60 [53–67] (200) | 36 [28–45] (125) | 21 [12–34] (48) | – | – | – | – / – | – |
+| cube-sigreg-none-sur-s1 | 68 [61–74] (200) | 48 [39–57] (125) | 29 [18–43] (48) | 12 [6–25] | 21 [12–34] | 27 [17–41] | 15.4 / 13.6 | 23 [13–37] |
+| published-lewm-cube | 60 [53–67] (200) | 36 [28–45] (125) | 21 [12–34] (48) | 15 [7–27] | 17 [9–30] | 19 [10–32] | 17.0 / 13.6 | 29 [18–43] |
 
 ## Drift rule (CLAUDE.md)
 
