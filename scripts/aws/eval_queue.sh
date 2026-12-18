@@ -74,7 +74,7 @@ ensure_box() {
     SNAPSHOT=$SNAPSHOT MAX_HOURS=14 scripts/aws/eval.sh setup "$box" >> "$HOME/jepa-eval-logs/setup-$box.log" 2>&1 && r "touch /scratch/READY" || return 1
   fi
   # 16 GB RAM is not enough when planning overlaps another job: keep 24 GB swap on the NVMe
-  r "swapon --show | grep -q swapfile || { sudo fallocate -l 24G /opt/dlami/nvme/swapfile && sudo chmod 600 /opt/dlami/nvme/swapfile && sudo mkswap -q /opt/dlami/nvme/swapfile && sudo swapon /opt/dlami/nvme/swapfile; }
+  r "swapon --show | grep -q swapfile || { sudo fallocate -l 24G /opt/dlami/nvme/swapfile && sudo chmod 600 /opt/dlami/nvme/swapfile && sudo mkswap /opt/dlami/nvme/swapfile >/dev/null && sudo swapon /opt/dlami/nvme/swapfile; }
      mkdir -p /scratch/jobs /scratch/repo/$OUT/videos; sudo shutdown -c 2>/dev/null; sudo shutdown -h +600" >/dev/null 2>&1
 }
 
