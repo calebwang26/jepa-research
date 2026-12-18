@@ -6,7 +6,8 @@ CI: t-distribution, mean +/- t(0.975, n-1) * sd / sqrt(n), sd with n-1. With one
 there is no CI ("n=1"). CLAUDE.md rule, checked against each baseline arm
 (*-sigreg-none, *-sigreg-idm): if the rotation probes improve but dream drift at
 k=10 gets worse, the arm is marked "not a win". The rule is checked twice, with
-normalized drift and with drift in cube position (cm), and disagreements are flagged.
+normalized drift and with the imagination's drift in cube position (pos_self_cm, cm),
+and disagreements are flagged.
 """
 from __future__ import annotations
 
@@ -19,7 +20,18 @@ from pathlib import Path
 # The rows of the table, in order (any other metric found is listed after them).
 HEADLINE = [
     "plan/all/success", "plan/must_move/success", "plan/turn_needed/success",
+    "plan/all/success_pose15", "plan/must_move/success_pose15", "plan/turn_needed/success_pose10",
+    "plan/turn_needed/success_pose15", "plan/turn_needed/success_pose30",
+    "plan/turn_needed/yaw_err_end_median", "plan/turn_needed/yaw_err_start_median",
+    "plan/turn_needed/yaw_err_end_mean", "plan/turn_needed/yaw_err_start_mean", "plan/turn_needed/yaw_err_halved",
+    # same checkpoint, the run's distractor painted on the planner's frames (runs trained with one)
+    "plan/distractor/all/success", "plan/distractor/must_move/success", "plan/distractor/turn_needed/success",
+    "plan/distractor/all/success_pose15", "plan/distractor/must_move/success_pose15",
+    "plan/distractor/turn_needed/success_pose15", "plan/distractor/turn_needed/yaw_err_end_median",
     "probe/rotation_mean/linear", "probe/rotation_mean/knn", "probe/rotation_mean/trees",
+    "probe/cube_pos_mean/linear", "probe/cube_pos_mean/trees", "probe/cube_yaw_mean/linear", "probe/cube_yaw_mean/trees",
+    "probe/distractor_xy_mean/linear", "probe/distractor_xy_mean/knn", "probe/distractor_xy_mean/trees",
+    "probe/distractor_rgb_mean/linear", "probe/distractor_rgb_mean/knn", "probe/distractor_rgb_mean/trees",
     "drift/k1/model", "drift/k5/model", "drift/k10/model",
     "drift/k1/copy_last", "drift/k5/copy_last", "drift/k10/copy_last",
     "pdrift/k1/pos_cm/model", "pdrift/k5/pos_cm/model", "pdrift/k10/pos_cm/model",
@@ -28,9 +40,68 @@ HEADLINE = [
     "pdrift/k10/pos_self_cm/copy_last",
     "pdrift/k10/yaw_self_deg/model", "pdrift/k10/yaw_self_deg/copy_last",
     "health/effective_rank", "health/dead_slots",
+    "health/redundancy/slots_r2_gt_0.9", "health/redundancy/slots_r2_gt_0.99", "health/redundancy/pairs_corr_gt_0.9",
+    "health/redundancy/pcs_90", "health/redundancy/pcs_99",
+    "health/redundancy/loo_pos_droppable", "health/redundancy/loo_yaw_droppable", "health/redundancy/loo_both_droppable",
 ]
-PROBE_KEY, DRIFT_KEY, POS_DRIFT_KEY = "probe/rotation_mean/linear", "drift/k10/model", "pdrift/k10/pos_cm/model"
+PROBE_KEY, DRIFT_KEY, POS_DRIFT_KEY = "probe/rotation_mean/linear", "drift/k10/model", "pdrift/k10/pos_self_cm/model"
 BASELINE_SUFFIXES = ("-sigreg-none", "-sigreg-idm")
+SUBSETS = ("all", "must_move", "turn_needed")
+
+
+def is_pct(key: str) -> bool:
+    return key.startswith("plan/") and ("/success" in key or key.endswith("/yaw_err_halved"))
+
+
+def wilson(p: float, n: int, z: float = 1.959964) -> tuple[float, float]:
+    """95% Wilson interval for a proportion p observed on n episodes."""
+    if n <= 0:
+        return float("nan"), float("nan")
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return c - h, c + h
+
+
+def planning_per_run(arms: dict) -> list[str]:
+    """One row per run: the planning numbers over its own episodes, with a 95% Wilson
+    interval and n, so a single-seed difference can be judged against episode noise."""
+    runs = sorted((r for a in arms for r in arms[a]), key=lambda r: r["name"])
+    runs = [r for r in runs if "plan/all/success" in r["metrics"]]
+    if not runs:
+        return []
+
+    def prop(m, key, n):
+        p = m.get(key)
+        if p is None or n is None:
+            return "–"
+        lo, hi = wilson(p, int(n))
+        return f"{100 * p:.0f} [{100 * lo:.0f}–{100 * hi:.0f}]"
+
+    def deg(m, key):
+        return f"{m[key]:.1f}" if key in m else "–"
+
+    out = ["", "## Planning per run (95% Wilson CI over episodes)", "",
+           "Success = cube within 4 cm of the goal (LeWM/OGBench's rule; it ignores the cube's rotation). "
+           "pose<d> = that AND the cube's final yaw within d degrees of the goal's (folded to the cube's 90-degree "
+           "symmetry, so errors run 0-45 and a random yaw averages 22.5). Yaw error on turn_needed: median at the "
+           "end vs at the start (= what doing nothing leaves); halved = share of turn_needed episodes whose yaw "
+           "error ended below half its starting value.", "",
+           "| run | " + " | ".join(f"{s} (n)" for s in SUBSETS)
+           + " | turn pose10 | turn pose15 | turn pose30 | turn yaw err end / start (median °) | turn halved |",
+           "|---|" + "---|" * (len(SUBSETS) + 5)]
+    for r in runs:
+        for p, label in (("plan/", r["name"]), ("plan/distractor/", f"{r['name']} + distractor")):
+            m = r["metrics"]
+            if f"{p}all/success" not in m:
+                continue
+            n = {s: m.get(f"{p}{s}/n") for s in SUBSETS}
+            tn = n["turn_needed"]
+            out.append(f"| {label} | " + " | ".join(f"{prop(m, f'{p}{s}/success', n[s])} ({n[s]})" for s in SUBSETS)
+                       + " | " + " | ".join(prop(m, f"{p}turn_needed/success_pose{d}", tn) for d in (10, 15, 30))
+                       + f" | {deg(m, p + 'turn_needed/yaw_err_end_median')} / {deg(m, p + 'turn_needed/yaw_err_start_median')}"
+                       + f" | {prop(m, p + 'turn_needed/yaw_err_halved', tn)} |")
+    return out
 
 
 def t975(df: int) -> float:
@@ -56,10 +127,33 @@ def mean_ci(values) -> tuple[float, float | None, int]:
     return mu, t975(n - 1) * sd / math.sqrt(n), n
 
 
+# probe means over target groups, added at load time: R^2 averaged over the group's targets, per reader
+PROBE_GROUPS = {
+    "cube_pos_mean": ("cube_pos_x", "cube_pos_y", "cube_pos_z"),
+    "cube_yaw_mean": ("cube_yaw_cos4x", "cube_yaw_sin4x"),
+    "distractor_xy_mean": ("distractor_x", "distractor_y"),       # I13 phase 2: lower = the note dropped it
+    "distractor_rgb_mean": ("distractor_r", "distractor_g", "distractor_b"),
+}
+
+
+def label(key: str) -> str:
+    return key + " (lower is better)" if "/distractor_" in key else key
+
+
+def add_probe_means(m: dict) -> dict:
+    for group, targets in PROBE_GROUPS.items():
+        for reader in ("linear", "knn", "trees"):
+            vals = [m[f"probe/{t}/{reader}"] for t in targets if f"probe/{t}/{reader}" in m]
+            if len(vals) == len(targets):
+                m.setdefault(f"probe/{group}/{reader}", float(sum(vals) / len(vals)))
+    return m
+
+
 def load(folder: Path) -> dict[str, list[dict]]:
     arms = defaultdict(list)
     for p in sorted(Path(folder).glob("*/metrics.json")):
         r = json.loads(p.read_text())
+        add_probe_means(r["metrics"])
         arms[r["arm"]].append(r)
     return arms
 
@@ -91,11 +185,73 @@ def verdicts(stats: dict) -> list[str]:
             if q and bq and not math.isnan(q[0]) and not math.isnan(bq[0]):
                 dq = q[0] - bq[0]
                 tag2 = "**not a win** (probes up, drift worse)" if dp > 0 and dq > 0 else "ok by the drift rule"
-                line += f"; position drift k=10 {dq:+.2f} cm: {tag2}"
+                line += f"; imagination drift in cube position k=10 {dq:+.2f} cm: {tag2}"
                 if tag2 != tag:
                     line += " (**the two drift measures disagree**)"
             lines.append(line)
     return lines
+
+
+DERIVED_LABELS = {"sleep": "idm + sleep", "nap": "idm + nap"}
+DERIVED_PLAN = [
+    "plan/all/success", "plan/must_move/success", "plan/turn_needed/success",
+    "plan/all/success_pose15", "plan/must_move/success_pose15", "plan/turn_needed/success_pose10",
+    "plan/turn_needed/success_pose15", "plan/turn_needed/success_pose30",
+    "plan/turn_needed/yaw_err_end_median", "plan/turn_needed/yaw_err_end_mean", "plan/turn_needed/yaw_err_halved",
+]
+# what only the encoder decides: with the encoder frozen these must equal the source run's
+FROZEN_PREFIXES = ("probe/", "probe_block/", "health/")
+
+
+def derived_runs(arms: dict) -> list[str]:
+    """Runs made from one finished run (name <source>-<kind>, e.g. cube-sigreg-idm-s2-sleep: the source's
+    encoder frozen, only the predictor retrained). Each is shown next to its source run, not pooled as a seed:
+    drift at every horizon and the pose-aware planning rows. Readers on the notes should be identical to the
+    source's (same frozen encoder, same episodes); that is checked here, not reported as a result."""
+    import re
+    runs = {r["name"]: r for a in arms for r in arms[a]}
+    groups = defaultdict(list)
+    for name in sorted(runs):
+        m = re.match(r"^(.*-s(\d+))-([a-z]+\d*)$", name)
+        if m and m.group(1) in runs:
+            groups[m.group(1)].append((name, m.group(3), m.group(2)))
+    out = []
+    for src, kids in groups.items():
+        seed = kids[0][2]
+        cols = [(src, f"{src} (source)")] + [(n, f"{DERIVED_LABELS.get(kind, kind)} (seed {seed})") for n, kind, _ in kids]
+        out += ["", f"## Runs derived from {src} (same encoder, predictor retrained)", "",
+                "| metric | " + " | ".join(label for _, label in cols) + " |", "|---|" + "---|" * len(cols)]
+        rows = [k for k in DERIVED_PLAN] + [f"pdrift/k{k}/{q}/model" for q in ("pos_self_cm", "yaw_self_deg") for k in range(1, 11)] \
+            + ["pdrift/k10/pos_cm/model", "drift/k10/model"]
+        for k in rows:
+            vals = [runs[n]["metrics"].get(k) for n, _ in cols]
+            if all(v is None for v in vals):
+                continue
+            out.append(f"| {k} | " + " | ".join((f"{100 * float(v):.1f}" if is_pct(k) else f"{float(v):.3f}") if v is not None else "–" for v in vals) + " |")
+        ref = runs[src]["metrics"]
+        for n, _, _ in kids:
+            keys = [k for k in ref if k.startswith(FROZEN_PREFIXES) and k in runs[n]["metrics"]]
+            bad = [k for k in keys if not _same(ref[k], runs[n]["metrics"][k])]
+            out.append("")
+            if not keys:
+                out.append(f"- {n}: no reader values to compare with {src}")
+            elif bad:
+                out.append(f"- **CHECK FAILED** {n}: {len(bad)} of {len(keys)} reader/health values differ from {src} "
+                           f"although the encoder should be frozen, e.g. " + ", ".join(
+                               f"{k} {ref[k]:.4f} vs {runs[n]['metrics'][k]:.4f}" for k in bad[:3]))
+            else:
+                out.append(f"- {n}: all {len(keys)} reader and health values equal {src}'s (encoder frozen, as intended)")
+    return out
+
+
+def _same(a, b, tol: float = 1e-6) -> bool:
+    try:
+        a, b = float(a), float(b)
+    except (TypeError, ValueError):
+        return a == b
+    if math.isnan(a) and math.isnan(b):
+        return True
+    return abs(a - b) <= tol * max(1.0, abs(a))
 
 
 def summarize(folder: Path) -> str:
@@ -122,18 +278,22 @@ def summarize(folder: Path) -> str:
            "on clips from other held-out episodes. pos_cm = read(imagined) vs the true cube position; "
            "pos_cm/reader = read(real note) vs truth, the reader's own floor; pos_self_cm and yaw_self_deg = "
            "read(imagined) vs read(real note), the imagination alone (yaw is secondary: it is read far less well "
-           "than position).", ""]
+           "than position). In short: pos_self_cm = how much the imagination drifts (used for the drift rule); pos_cm = how "
+           "wrong the imagined cube position ends up (what a planner experiences); pos_cm/reader = how well position "
+           "can be read from the notes at all.", ""]
     seeds = {a: sorted(r["seed"] for r in arms[a] if r["seed"] is not None) for a in names}
     partial = [r["name"] for a in names for r in arms[a] if r.get("partial")]
     out.append("| metric | " + " | ".join(f"{a} (seeds {','.join(map(str, seeds[a]))})" if seeds[a] else a for a in names) + " |")
     out.append("|---|" + "---|" * len(names))
     for k in rows:
-        pct = k.startswith("plan/") and k.endswith("/success")
-        out.append(f"| {k} | " + " | ".join(fmt(*stats[a][k], pct=pct) for a in names) + " |")
+        pct = is_pct(k)
+        out.append(f"| {label(k)} | " + " | ".join(fmt(*stats[a][k], pct=pct) for a in names) + " |")
     notes_file = Path(folder) / "arm_notes.json"
     notes = json.loads(notes_file.read_text()) if notes_file.exists() else {}
     if any(a in notes for a in names):
         out += ["", "## Arm notes", "", *[f"- **{a}**: {notes[a]}" for a in names if a in notes]]
+    out += planning_per_run(arms)
+    out += derived_runs(arms)
     out += ["", "## Drift rule (CLAUDE.md)", "", *verdicts(stats)]
     if partial:
         out += ["", f"**Mid-epoch checkpoints included:** {', '.join(partial)}"]

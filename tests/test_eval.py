@@ -150,14 +150,16 @@ def test_summary_table_and_drift_rule(tmp_path):
 def test_summary_flags_when_the_two_drift_measures_disagree(tmp_path):
     for s in range(2):
         write_metrics(tmp_path, f"cube-sigreg-none-s{s}", "cube-sigreg-none", s,
-                      **{"probe/rotation_mean/linear": 0.1, "drift/k10/model": 0.03, "pdrift/k10/pos_cm/model": 2.0})
+                      **{"probe/rotation_mean/linear": 0.1, "drift/k10/model": 0.03, "pdrift/k10/pos_self_cm/model": 2.0,
+                         "pdrift/k10/pos_cm/model": 2.0})
         write_metrics(tmp_path, f"cube-sigreg-none-x-s{s}", "cube-sigreg-none-x", s,  # normalized worse, cm better
-                      **{"probe/rotation_mean/linear": 0.2, "drift/k10/model": 0.05, "pdrift/k10/pos_cm/model": 1.5})
+                      **{"probe/rotation_mean/linear": 0.2, "drift/k10/model": 0.05, "pdrift/k10/pos_self_cm/model": 1.5,
+                         "pdrift/k10/pos_cm/model": 9.0})  # (a) worse: must not decide the verdict
     md = eval_summary.summarize(tmp_path)
     line = next(l for l in md.splitlines() if l.startswith("- cube-sigreg-none-x vs"))
     assert "drift k=10 +0.020: **not a win**" in line
-    assert "position drift k=10 -0.50 cm: ok by the drift rule" in line and "disagree" in line
-    assert "| pdrift/k10/pos_cm/model |" in md
+    assert "imagination drift in cube position k=10 -0.50 cm: ok by the drift rule" in line and "disagree" in line
+    assert "| pdrift/k10/pos_cm/model |" in md and "| pdrift/k10/pos_self_cm/model |" in md
 
 
 def test_arm_and_seed():
@@ -353,3 +355,197 @@ def test_summary_arm_notes(tmp_path):
     (tmp_path / "arm_notes.json").write_text(json.dumps({"cube-sigreg-idm-sur": "old rule, 1 seed", "unused": "x"}))
     md = eval_summary.summarize(tmp_path)
     assert "- **cube-sigreg-idm-sur**: old rule, 1 seed" in md and "unused" not in md
+
+
+def test_note_redundancy_counts_planted_copies():
+    rng = np.random.default_rng(0)
+    n = 3000
+    base = rng.normal(size=(n, 10))
+    copies = base[:, :3] * [2.0, -1.0, 0.5] + 1e-3 * rng.normal(size=(n, 3))  # near-exact copies of slots 0-2
+    mix = (base[:, 3:5].sum(1) + 1e-3 * rng.normal(size=n))[:, None]  # a sum of two slots: R2 ~1, but no 0.9 pair
+    z = np.hstack([base, copies, mix, np.zeros((n, 1))])  # + one constant slot
+    episodes = np.repeat(np.arange(n // 30), 30)
+    yaw = rng.uniform(-np.pi, np.pi, n)
+    pos = np.column_stack([base[:, 5], base[:, 6], base[:, 7]]) * 0.05  # position lives in slots 5-7 only
+    r = ev.note_redundancy(z, episodes, pos, yaw)
+    k = "health/redundancy/"
+    # copies and their originals (6) + the sum and its two parts (3) are predictable from the rest
+    assert r[k + "slots_r2_gt_0.99"] == 9 and r[k + "slots_r2_gt_0.9"] == 9
+    assert r[k + "pairs_corr_gt_0.9"] == 3 and r[k + "constant_slots"] == 1
+    assert r[k + "pcs_99"] == 10  # 10 independent directions
+    # every slot but 5, 6, 7 can go without changing the position reader
+    assert r[k + "loo_pos_droppable"] == 14 - 3 and r[k + "reader_pos_r2"] > 0.99
+
+
+def test_note_redundancy_block_inverse_matches_explicit_ridge():
+    from sklearn.linear_model import Ridge
+
+    rng = np.random.default_rng(1)
+    Z = rng.normal(size=(500, 6)) @ rng.normal(size=(6, 6))
+    Z = (Z - Z.mean(0)) / Z.std(0)
+    lam = 3.0
+    P = np.linalg.inv(Z.T @ Z + lam * np.eye(6))
+    for j in range(6):
+        others = [i for i in range(6) if i != j]
+        w = Ridge(alpha=lam, fit_intercept=False).fit(Z[:, others], Z[:, j]).coef_
+        assert np.allclose(-P[others, j] / P[j, j], w)
+
+
+def test_planning_pose_success_needs_position_and_yaw():
+    # 4 must_move episodes, 3 of them turn_needed. Pose success = position success AND yaw end <= d.
+    facts = {"move_cm": np.array([1.0, 10, 10, 10, 10]), "goal_yaw_change_deg": np.array([0.0, 2, 20, 40, 30]),
+             "final_yaw_err_deg": np.array([1.0, 1, 12, 25, 5]), "final_dist_cm": np.array([1.0, 3, 3, 9, 2])}
+    s = summarize(np.array([1, 1, 1, 0, 1]), facts)
+    assert s["plan/turn_needed/n"] == 3 and s["plan/turn_needed/success"] == pytest.approx(2 / 3)
+    assert s["plan/turn_needed/success_pose10"] == pytest.approx(1 / 3)  # only the 5-degree one
+    assert s["plan/turn_needed/success_pose15"] == pytest.approx(2 / 3)
+    assert s["plan/turn_needed/success_pose30"] == pytest.approx(2 / 3)  # the 25-degree one failed on position
+    assert s["plan/all/success_pose10"] == pytest.approx(3 / 5)
+    assert s["plan/turn_needed/yaw_err_end_median"] == 12 and s["plan/turn_needed/yaw_err_start_median"] == 30
+    assert s["plan/turn_needed/yaw_err_halved"] == pytest.approx(1 / 3)  # 20->12 no, 40->25 no, 30->5 yes
+    assert s["plan/check/final_pos_matches_success"] == 1.0
+    # Without the final pose (old results), only the position-only headline is produced.
+    old = summarize(np.array([1, 1, 1, 0, 1]), {k: facts[k] for k in ("move_cm", "goal_yaw_change_deg")})
+    assert not any("pose" in k or "yaw_err" in k for k in old)
+    nan = summarize(np.array([1, 1, 1, 0, 1]), {**facts, "final_yaw_err_deg": np.full(5, np.nan)})
+    assert not any("pose" in k for k in nan)
+
+
+def test_summary_lists_planning_per_run_with_wilson_ci(tmp_path):
+    lo, hi = eval_summary.wilson(0.5, 48)
+    assert lo == pytest.approx(0.3637, abs=1e-3) and hi == pytest.approx(0.6363, abs=1e-3)
+    write_metrics(tmp_path, "cube-sigreg-none-s0", "cube-sigreg-none", 0,
+                  **{"plan/all/success": 0.66, "plan/all/n": 200, "plan/must_move/success": 0.456, "plan/must_move/n": 125,
+                     "plan/turn_needed/success": 0.5, "plan/turn_needed/n": 48,
+                     "plan/turn_needed/success_pose15": 0.25, "plan/turn_needed/yaw_err_end_median": 14.2,
+                     "plan/turn_needed/yaw_err_start_median": 19.0, "plan/turn_needed/yaw_err_halved": 0.3})
+    md = eval_summary.summarize(tmp_path)
+    row = next(l for l in md.splitlines() if l.startswith("| cube-sigreg-none-s0 |"))
+    assert "50 [36–64] (48)" in row and "14.2 / 19.0" in row and row.count("–") >= 2  # pose10/30 missing
+    assert "| plan/turn_needed/success_pose15 | 25.0 (n=1) |" in md
+
+
+def test_stream_blocks_reads_ranges_and_skips_the_rest():
+    msgs = []
+    b = ev.stream_blocks({"slow": {"enabled": True, "range": [-24, 0], "weight": 1.0}, "prog": [144, 168],
+                          "off": {"enabled": False, "range": [0, 8]}, "nosize": {"enabled": True, "size": 24},
+                          "se": {"start": 0, "end": 4}}, 192, log=msgs.append)
+    assert list(b) == ["slow", "prog", "se"]
+    assert b["slow"][0] == 168 and b["slow"][-1] == 191 and len(b["prog"]) == 24 and len(b["se"]) == 4
+    assert any("nosize" in m for m in msgs)
+    assert ev.stream_blocks(None, 192) == {}
+    with pytest.raises(ValueError):
+        ev.stream_blocks({"bad": [180, 200]}, 192)
+
+
+def test_block_probes_find_the_block_that_holds_rotation():
+    rng = np.random.default_rng(0)
+    n, eps = 1200, np.repeat(np.arange(60), 20)
+    yaw = rng.uniform(0, 2 * np.pi, n)
+    pos = rng.normal(size=(n, 3))
+    z = rng.normal(size=(n, 32))
+    z[:, 28], z[:, 29] = np.cos(4 * yaw), np.sin(4 * yaw)  # rotation only in the block (last 4 dims)
+    z[:, 0:3] = pos  # position only outside it
+    obs = np.zeros((n, 19))
+    t = ev.probe_targets(obs, pos, yaw)
+    out = ev.block_probes(z, t, eps, {"slow": np.arange(28, 32)}, readers=("linear",))
+    assert out["probe_block/slow/dims"] == 4 and out["probe_block/slow_rest/dims"] == 28
+    assert out["probe_block/slow/cube_yaw_mean/linear"] > 0.95 and out["probe_block/slow_rest/cube_yaw_mean/linear"] < 0.1
+    assert out["probe_block/slow_rest/cube_pos_mean/linear"] > 0.95 and out["probe_block/slow/cube_pos_mean/linear"] < 0.1
+    assert out["probe_block/whole/cube_yaw_mean/linear"] > 0.95
+    assert ev.block_probes(z, t, eps, {}) == {}
+
+
+def test_summary_shows_derived_runs_next_to_their_source_and_checks_frozen_readers(tmp_path):
+    from eval_summary import summarize
+
+    def put(name, arm, seed, metrics):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "metrics.json").write_text(json.dumps({"name": name, "arm": arm, "seed": seed, "metrics": metrics}))
+
+    base = {"probe/rotation_mean/linear": 0.6, "health/effective_rank": 76.0, "plan/all/success": 0.795,
+            **{f"pdrift/k{k}/pos_self_cm/model": 0.3 * k for k in range(1, 11)}}
+    put("cube-sigreg-idm-s2", "cube-sigreg-idm", 2, base)
+    put("cube-sigreg-idm-s2-sleep", "cube-sigreg-idm-s2-sleep", None,
+        {**base, "plan/all/success": 0.81, "pdrift/k10/pos_self_cm/model": 2.0})
+    put("cube-sigreg-idm-s2-nap", "cube-sigreg-idm-s2-nap", None, {**base, "probe/rotation_mean/linear": 0.5})
+    md = summarize(tmp_path)
+    assert "## Runs derived from cube-sigreg-idm-s2" in md
+    assert "idm + sleep (seed 2)" in md and "idm + nap (seed 2)" in md
+    row = next(line for line in md.splitlines() if line.startswith("| pdrift/k10/pos_self_cm/model | 3.000"))
+    assert "2.000" in row
+    assert "cube-sigreg-idm-s2-sleep: all 2 reader and health values equal" in md
+    assert "**CHECK FAILED** cube-sigreg-idm-s2-nap: 1 of 2" in md
+
+
+def test_summary_shows_distractor_readers_as_lower_is_better(tmp_path):
+    from eval_summary import summarize
+
+    m = {f"probe/{t}/{r}": v for r in ("linear", "knn", "trees")
+         for t, v in {"distractor_x": 0.2, "distractor_y": 0.4, "distractor_r": 0.1, "distractor_g": 0.1, "distractor_b": 0.4,
+                      "cube_pos_x": 0.9, "cube_pos_y": 0.9, "cube_pos_z": 0.6}.items()}
+    d = tmp_path / "cube-sigreg-none-dfixed-s0"
+    d.mkdir()
+    (d / "metrics.json").write_text(json.dumps({"name": d.name, "arm": "cube-sigreg-none-dfixed", "seed": 0, "metrics": m}))
+    md = summarize(tmp_path)
+    assert "| probe/distractor_xy_mean/linear (lower is better) | 0.300 (n=1) |" in md
+    assert "| probe/distractor_rgb_mean/trees (lower is better) | 0.200 (n=1) |" in md
+    assert "| probe/cube_pos_mean/linear | 0.800 (n=1) |" in md
+    lines = md.splitlines()
+    assert lines.index(next(l for l in lines if l.startswith("| probe/cube_pos_mean/linear"))) < \
+        lines.index(next(l for l in lines if l.startswith("| probe/distractor_xy_mean/linear")))
+
+
+def test_planning_painter_follows_the_episode_like_training_and_gives_the_goal_its_own_square():
+    from jepa_research.cube_planning import GOAL_KEY, PlanningPainter
+    from jepa_research.distractor import Distractor
+
+    rng = np.random.default_rng(0)
+    frames = rng.integers(0, 255, size=(2, 3, 224, 224, 3), dtype=np.uint8)  # 2 envs, history 3
+    goal = rng.integers(0, 255, size=(2, 3, 224, 224, 3), dtype=np.uint8)
+    for mode in ("fixed", "drift", "flicker"):
+        d = Distractor(mode, seed=7, region=(0, 0.85, 1, 1))
+        p = PlanningPainter(d, episodes=[11, 42], starts=[3, 60], goal_offset=25)
+        for t in range(4):
+            out = p({"pixels": frames, "goal": goal, "other": 1})
+            for i, (ep, s0) in enumerate(((11, 3), (42, 60))):
+                steps = s0 + np.maximum(0, t - np.array([2, 1, 0]))
+                want, _, _ = d.apply(frames[i], ep, steps)  # what training paints on those frames
+                assert np.array_equal(out["pixels"][i], want), (mode, t, i)
+                gwant, gxy, grgb = d.apply(goal[i][:1], GOAL_KEY + ep, [s0 + 25])
+                assert np.array_equal(out["goal"][i][0], gwant[0])
+                oxy, orgb = d.state(ep, [s0 + t])
+                assert not np.allclose(gxy, oxy) and not np.allclose(grgb, orgb)  # independent goal square
+            assert out["other"] == 1
+        assert not np.array_equal(out["pixels"], frames)  # inputs are copies, never painted in place
+        assert np.array_equal(frames, frames.copy())
+
+
+def test_planning_painter_handles_frames_without_a_history_axis():
+    from jepa_research.cube_planning import PlanningPainter
+    from jepa_research.distractor import Distractor
+
+    frames = np.zeros((2, 224, 224, 3), dtype=np.uint8)
+    d = Distractor("drift", seed=1, region=(0, 0.85, 1, 1))
+    p = PlanningPainter(d, episodes=[5, 6], starts=[0, 10], goal_offset=25)
+    p({"pixels": frames})
+    out = p({"pixels": frames})  # second call = one env step later
+    want, _, _ = d.apply(frames[1][None], 6, [11])
+    assert np.array_equal(out["pixels"][1], want[0])
+
+
+def test_summary_lists_distractor_planning_next_to_clean(tmp_path):
+    from eval_summary import summarize
+
+    m = {}
+    for p, v in (("plan/", 0.7), ("plan/distractor/", 0.5)):
+        for s, n in (("all", 200), ("must_move", 125), ("turn_needed", 48)):
+            m[f"{p}{s}/success"], m[f"{p}{s}/n"] = v, n
+    d = tmp_path / "cube-sigreg-none-ddrift-s0"
+    d.mkdir()
+    (d / "metrics.json").write_text(json.dumps({"name": d.name, "arm": "cube-sigreg-none-ddrift", "seed": 0, "metrics": m}))
+    md = summarize(tmp_path)
+    assert "| cube-sigreg-none-ddrift-s0 | 70 [" in md
+    assert "| cube-sigreg-none-ddrift-s0 + distractor | 50 [" in md
+    assert "| plan/distractor/all/success | 50.0 (n=1) |" in md

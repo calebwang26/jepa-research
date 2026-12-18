@@ -12,6 +12,8 @@ __pycache__/
 
 # Training outputs: raw logs, checkpoints, datasets (kept on S3 / locally, not in git)
 results/raw/
+# eval stdout per run (raw logs): kept on the eval box and in ~/jepa-eval-logs, not in git
+results/phase3/eval/logs/
 outputs/
 wandb/
 checkpoints/

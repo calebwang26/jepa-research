@@ -336,6 +336,59 @@ def run_probes(z: np.ndarray, targets: dict, episodes: np.ndarray, readers=("lin
     return {k: float(v) for k, v in out.items()}
 
 
+def stream_blocks(streams, dim: int, log=print) -> dict:
+    """Index ranges of the note reserved as blocks (I13 streams), read from a run's config.
+    Accepted per block: `name: [lo, hi]`, or a mapping with `range: [lo, hi]` or
+    `start`/`end` (half-open, negative = from the end, as in Python); a mapping with
+    `enabled: false` is skipped. Blocks without an explicit range are reported, not guessed."""
+    out = {}
+    for name, spec in dict(streams or {}).items():
+        rng = spec
+        if isinstance(spec, dict):
+            if spec.get("enabled", True) is False:
+                continue
+            rng = spec.get("range", spec.get("dims"))
+            if rng is None and "start" in spec and "end" in spec:
+                rng = [spec["start"], spec["end"]]
+        if not (isinstance(rng, (list, tuple)) and len(rng) == 2):
+            log(f"[eval] streams.{name}: no explicit index range in the config, so no block readers for it")
+            continue
+        lo, hi = (int(v) + dim if int(v) < 0 else int(v) for v in rng)
+        if hi == 0 and int(rng[1]) == 0 and int(rng[0]) < 0:  # [-24, 0] = the last 24
+            hi = dim
+        if not 0 <= lo < hi <= dim:
+            raise ValueError(f"streams.{name}: range {list(rng)} is outside a {dim}-number note")
+        out[str(name)] = np.arange(lo, hi)
+    return out
+
+
+def block_probes(z: np.ndarray, targets: dict, episodes: np.ndarray, blocks: dict,
+                 readers=("linear", "knn", "trees")) -> dict:
+    """The probes on each block's dims alone and on the rest of the note, next to the
+    whole note (same held-out split as run_probes). Keys probe_block/<part>/<target>/<reader>
+    with part = whole, <block>, <block>_rest; plus per reader the means used to compare:
+    rotation_mean (as in run_probes), cube_yaw_mean (cos/sin 4x) and cube_pos_mean (x, y, z)."""
+    if not blocks:
+        return {}
+    keep = {k: v for k, v in targets.items() if k in ROTATION_TARGETS or k.startswith("cube_pos_")}
+    parts = {"whole": np.arange(z.shape[1])}
+    for name, idx in blocks.items():
+        parts[name] = idx
+        parts[f"{name}_rest"] = np.setdiff1d(np.arange(z.shape[1]), idx)
+    out = {}
+    for part, idx in parts.items():
+        r = run_probes(z[:, idx], keep, episodes, readers)
+        for reader in readers:
+            for group, names in (("cube_yaw_mean", ("cube_yaw_cos4x", "cube_yaw_sin4x")),
+                                 ("cube_pos_mean", ("cube_pos_x", "cube_pos_y", "cube_pos_z"))):
+                vals = [r[f"probe/{t}/{reader}"] for t in names if f"probe/{t}/{reader}" in r]
+                if vals:
+                    r[f"probe/{group}/{reader}"] = float(np.mean(vals))
+        out.update({f"probe_block/{part}/" + k[len("probe/"):]: v for k, v in r.items()})
+        out[f"probe_block/{part}/dims"] = int(len(idx))
+    return out
+
+
 @torch.no_grad()
 def encode_frames_h5(model, h5_path, episodes, stride: int, img_size: int, device, batch: int = 256,
                      columns=("observation", "privileged_block_0_pos", "privileged_block_0_yaw"),
@@ -380,6 +433,76 @@ def note_health(z: np.ndarray) -> dict:
     d = dead_slots(t)
     return {"health/effective_rank": effective_rank(t), "health/dead_slots": int(d["n_dead"]),
             "health/median_slot_std": float(d["median_std"])}
+
+
+def note_redundancy(z: np.ndarray, episodes: np.ndarray, cube_pos: np.ndarray, cube_yaw: np.ndarray,
+                    ridge: float = 1e-3) -> dict:
+    """How much of the note is repeated? (does a redundancy-pruning evo have anything to act on)
+
+    Notes are standardized on the training episodes (80/20 split by episode, random_state 0,
+    as for the probes); R^2 is on the held-out 20%. Ridge strength = ridge * n_train on
+    standardized slots (mild), the same for every run.
+    - slots_r2_gt_0.9 / _0.99: slots predicted from the other d-1 by ridge with held-out R^2 above that
+    - pairs_corr_gt_0.9: slot pairs with |correlation| > 0.9
+    - pcs_90 / pcs_99: principal components needed for 90% / 99% of the variance
+    - loo_*: drop one slot at a time, refit the linear cube position / yaw reader without it;
+      a slot is droppable if every target's held-out R^2 changes by < 1% of its full value.
+      pos = cube x, y, z; yaw = cos 4θ, sin 4θ."""
+    from sklearn.model_selection import GroupShuffleSplit
+
+    z = np.asarray(z, dtype=np.float64)
+    tr, te = next(GroupShuffleSplit(1, test_size=0.2, random_state=0).split(z, groups=episodes))
+    mu, sd = z[tr].mean(0), z[tr].std(0)
+    live = sd > 1e-8 * max(sd.max(), 1e-30)
+    Z = (z[:, live] - mu[live]) / sd[live]
+    Ztr, Zte = Z[tr], Z[te]
+    n, d = Ztr.shape
+    lam = ridge * n
+    G = Ztr.T @ Ztr
+    P = np.linalg.inv(G + lam * np.eye(d))
+
+    def r2(y, yhat):
+        ss = ((y - y.mean(0)) ** 2).sum(0)
+        return 1 - ((y - yhat) ** 2).sum(0) / np.where(ss > 0, ss, np.nan)
+
+    # each slot from all the others: beta_j = -P[:, j] / P[j, j] (block inverse), own weight 0
+    B = -P / np.diag(P)[None, :]
+    np.fill_diagonal(B, 0.0)
+    slot_r2 = r2(Zte, Zte @ B)
+
+    C = np.nan_to_num(np.corrcoef(z[:, live], rowvar=False))
+    iu = np.triu_indices(d, 1)
+    var = np.linalg.svd(z - z.mean(0), compute_uv=False) ** 2
+    cum = np.cumsum(var) / var.sum()
+
+    Y = state_vector(cube_pos, cube_yaw)
+    Y = Y - Y[tr].mean(0)
+    ZtY = Ztr.T @ Y[tr]
+    full = r2(Y[te], Zte @ np.linalg.solve(G + lam * np.eye(d), ZtY))
+    drops = np.zeros((d, Y.shape[1]))
+    for j in range(d):
+        k = np.r_[0:j, j + 1 : d]
+        w = np.linalg.solve(G[np.ix_(k, k)] + lam * np.eye(d - 1), ZtY[k])
+        drops[j] = full - r2(Y[te], Zte[:, k] @ w)
+    rel = np.abs(drops) / np.maximum(np.abs(full), 1e-12)
+    pos_ok, yaw_ok = (rel[:, :3] < 0.01).all(1), (rel[:, 3:] < 0.01).all(1)
+    key = "health/redundancy/"
+    return {
+        key + "slots_r2_gt_0.9": int((slot_r2 > 0.9).sum()),
+        key + "slots_r2_gt_0.99": int((slot_r2 > 0.99).sum()),
+        key + "median_slot_r2": float(np.nanmedian(slot_r2)),
+        key + "pairs_corr_gt_0.9": int((np.abs(C[iu]) > 0.9).sum()),
+        key + "pcs_90": int(np.searchsorted(cum, 0.90) + 1),
+        key + "pcs_99": int(np.searchsorted(cum, 0.99) + 1),
+        key + "constant_slots": int((~live).sum()),
+        key + "loo_pos_droppable": int(pos_ok.sum()),
+        key + "loo_yaw_droppable": int(yaw_ok.sum()),
+        key + "loo_both_droppable": int((pos_ok & yaw_ok).sum()),
+        key + "loo_pos_max_drop": float(drops[:, :3].max()),
+        key + "loo_yaw_max_drop": float(drops[:, 3:].max()),
+        key + "reader_pos_r2": float(full[:3].mean()),
+        key + "reader_yaw_r2": float(full[3:].mean()),
+    }
 
 
 # ----------------------------------------------------------------------------- run naming

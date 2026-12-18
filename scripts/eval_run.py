@@ -49,7 +49,8 @@ def parse():
     ap.add_argument("--probe-stride", type=int, default=5, help="every Nth frame (5 = one model step)")
     ap.add_argument("--probe-from", choices=["val", "phase1"], default="val",
                     help="val: the trainer's held-out episodes; phase1: the episodes Phase 1 used")
-    ap.add_argument("--probe-readers", default="linear,knn,trees")
+    ap.add_argument("--probe-readers", default="linear,knn,trees",
+                    help="'none' = only note health and redundancy (keeps earlier probe results)")
     ap.add_argument("--drift-clips", type=int, default=1024)
     ap.add_argument("--drift-k", type=int, default=10)
     ap.add_argument("--drift-batch", type=int, default=32)
@@ -130,14 +131,29 @@ def main():
         if "distractor_xy" in d:  # I13 phase 2: how readable the distractor is (lower = dropped)
             targets.update({f"distractor_{c}": d["distractor_xy"][:, i] for i, c in enumerate("xy")})
             targets.update({f"distractor_{c}": d["distractor_rgb"][:, i] for i, c in enumerate("rgb")})
-        m.update(ev.run_probes(d["z"], targets, d["episode"], tuple(args.probe_readers.split(","))))
+        readers = () if args.probe_readers == "none" else tuple(args.probe_readers.split(","))
+        m.update(ev.run_probes(d["z"], targets, d["episode"], readers))
+        m.update(ev.note_redundancy(d["z"], d["episode"], d["privileged_block_0_pos"], d["privileged_block_0_yaw"]))
+        blocks = ev.stream_blocks(OmegaConf.to_container(cfg.streams, resolve=True) if "streams" in cfg else None,
+                                  d["z"].shape[1])
+        if blocks and readers:
+            m.update(ev.block_probes(d["z"], targets, d["episode"], blocks, readers))
+            for part in ("whole", *[p for b in blocks for p in (b, f"{b}_rest")]):
+                pb = f"probe_block/{part}/"
+                print(f"[eval] block {part} ({m[pb + 'dims']} dims): cube yaw {m.get(pb + 'cube_yaw_mean/linear', float('nan')):.3f} "
+                      f"linear / {m.get(pb + 'cube_yaw_mean/trees', float('nan')):.3f} trees, cube position "
+                      f"{m.get(pb + 'cube_pos_mean/linear', float('nan')):.3f} linear", flush=True)
         result["probe_frames"] = int(len(d["z"]))
         result["probe_episodes"] = [int(e) for e in eps]
         result["seconds"]["probes"] = time.time() - t0
         with open(out / "probes.csv", "w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["metric", "value"])
-            w.writerows(sorted((k, v) for k, v in m.items() if k.startswith(("probe/", "health/"))))
+            w.writerows(sorted((k, v) for k, v in m.items() if k.startswith(("probe/", "probe_block/", "health/"))))
+        rd = "health/redundancy/"
+        print(f"[eval] redundancy: slots R2>0.9 from the rest {m[rd + 'slots_r2_gt_0.9']}, "
+              f"pairs |corr|>0.9 {m[rd + 'pairs_corr_gt_0.9']}, PCs 90/99% {m[rd + 'pcs_90']}/{m[rd + 'pcs_99']}, "
+              f"droppable for pos/yaw readers {m[rd + 'loo_pos_droppable']}/{m[rd + 'loo_yaw_droppable']}", flush=True)
         print(f"[eval] probes: rank {m['health/effective_rank']:.0f}, dead {m['health/dead_slots']}, "
               f"rotation mean (linear) {m.get('probe/rotation_mean/linear', float('nan')):.3f} "
               f"({result['seconds']['probes']:.0f}s)", flush=True)
@@ -220,6 +236,18 @@ def main():
         result["seconds"]["planning"] = res["seconds"]
         print("[eval] planning: " + "  ".join(f"{s} {m[f'plan/{s}/success']:.1%} (n={m[f'plan/{s}/n']})"
                                               for s in ("all", "must_move", "turn_needed")), flush=True)
+        if distractor is not None:
+            # the same checkpoint and episodes with the run's square painted on the planner's
+            # observation (following the episode as in training) and an independent one on the goal
+            res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
+                               args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
+                               log=lambda s: print(s, flush=True), distractor=distractor)
+            write_episodes_csv(res, out / "planning_episodes_distractor.csv")
+            m.update({"plan/distractor/" + k[len("plan/"):]: v for k, v in summarize(res["success"], res).items()})
+            result["seconds"]["planning_distractor"] = res["seconds"]
+            print("[eval] planning with the distractor: " + "  ".join(
+                f"{s} {m[f'plan/distractor/{s}/success']:.1%} (clean {m[f'plan/{s}/success']:.1%})"
+                for s in ("all", "must_move", "turn_needed")), flush=True)
 
     (out / "metrics.json").write_text(json.dumps(result, indent=2, default=float))
     print(f"[eval] wrote {out / 'metrics.json'}")
