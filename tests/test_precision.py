@@ -81,7 +81,7 @@ def test_off_by_default(model):
 def test_weighted_cost_and_pca_basis():
     d = info()
     var = torch.rand(5, 192) + 0.1
-    w = P.normalised_weights(var[-1])
+    w = P.normalised_weights(var[-1] + P.EPS)
     diff = d["predicted_emb"][..., -1, :] - d["goal_emb"][..., -1, :]
     torch.testing.assert_close(P.precision_cost(P.Precision(var), d), (w * diff ** 2).sum(-1))
     # PCA basis with uniform variance = the plain Euclidean cost (rotation)

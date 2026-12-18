@@ -258,8 +258,10 @@ def precision_cost(prec: Precision, info_dict: dict, mode: str = "weighted", pen
         if penalty:
             raise ValueError("precision_penalty needs candidate-dependent sigma (an input=pred head, mode nll); "
                              "with these weights it would add the same constant to every candidate")
-        sigma2 = prec.log_var(ctx[..., -1, :], k).exp()
-        w = normalised_weights(sigma2, clip)
+        if prec.head is None:  # static: one weight vector per k, the same for every env and candidate
+            w = normalised_weights(prec.var[k - 1] + EPS, clip).to(diff.dtype)
+        else:
+            w = normalised_weights(prec.log_var(ctx[..., -1, :], k).exp(), clip)
         return (w * diff.pow(2)).sum(-1)
     if mode != "nll":
         raise ValueError(f"precision_mode must be weighted or nll, got {mode}")
