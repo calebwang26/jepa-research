@@ -195,6 +195,12 @@ state)   # one word: nobox | setup | running | finished | crashed
   ;;
 finish)
   pull; id=$(box_id); touch "$REPO/outputs/$run/DONE"
+  # I19 consolidate: the slow-average models live in outputs/<run>/derived/<run>-cons*; copy each next to
+  # its source (where the eval queue looks) and mark it DONE after the source (= consolidate.py export)
+  for d in "$REPO/outputs/$run/derived/$run"-*/; do
+    [ -d "$d" ] || continue; n=$(basename "$d")
+    mkdir -p "$REPO/outputs/$n" && cp -R "$d". "$REPO/outputs/$n/" && touch "$REPO/outputs/$n/DONE" && echo "derived $n DONE"
+  done
   aws ec2 terminate-instances --instance-ids "$id" >/dev/null; echo "terminated $id"
   aws ec2 wait instance-terminated --instance-ids "$id"
   for v in $(aws ec2 describe-volumes --filters "Name=tag:Run,Values=$run" "Name=tag:Project,Values=jepa-research" Name=status,Values=available --query 'Volumes[].VolumeId' --output text); do
