@@ -29,6 +29,9 @@ HEADLINE = [
     "pdrift/k10/pos_self_cm/copy_last",
     "pdrift/k10/yaw_self_deg/model", "pdrift/k10/yaw_self_deg/copy_last",
     "health/effective_rank", "health/dead_slots",
+    "health/redundancy/slots_r2_gt_0.9", "health/redundancy/slots_r2_gt_0.99", "health/redundancy/pairs_corr_gt_0.9",
+    "health/redundancy/pcs_90", "health/redundancy/pcs_99",
+    "health/redundancy/loo_pos_droppable", "health/redundancy/loo_yaw_droppable", "health/redundancy/loo_both_droppable",
 ]
 PROBE_KEY, DRIFT_KEY, POS_DRIFT_KEY = "probe/rotation_mean/linear", "drift/k10/model", "pdrift/k10/pos_self_cm/model"
 BASELINE_SUFFIXES = ("-sigreg-none", "-sigreg-idm")

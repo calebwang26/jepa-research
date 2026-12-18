@@ -368,6 +368,76 @@ def note_health(z: np.ndarray) -> dict:
             "health/median_slot_std": float(d["median_std"])}
 
 
+def note_redundancy(z: np.ndarray, episodes: np.ndarray, cube_pos: np.ndarray, cube_yaw: np.ndarray,
+                    ridge: float = 1e-3) -> dict:
+    """How much of the note is repeated? (does a redundancy-pruning evo have anything to act on)
+
+    Notes are standardized on the training episodes (80/20 split by episode, random_state 0,
+    as for the probes); R^2 is on the held-out 20%. Ridge strength = ridge * n_train on
+    standardized slots (mild), the same for every run.
+    - slots_r2_gt_0.9 / _0.99: slots predicted from the other d-1 by ridge with held-out R^2 above that
+    - pairs_corr_gt_0.9: slot pairs with |correlation| > 0.9
+    - pcs_90 / pcs_99: principal components needed for 90% / 99% of the variance
+    - loo_*: drop one slot at a time, refit the linear cube position / yaw reader without it;
+      a slot is droppable if every target's held-out R^2 changes by < 1% of its full value.
+      pos = cube x, y, z; yaw = cos 4θ, sin 4θ."""
+    from sklearn.model_selection import GroupShuffleSplit
+
+    z = np.asarray(z, dtype=np.float64)
+    tr, te = next(GroupShuffleSplit(1, test_size=0.2, random_state=0).split(z, groups=episodes))
+    mu, sd = z[tr].mean(0), z[tr].std(0)
+    live = sd > 1e-8 * max(sd.max(), 1e-30)
+    Z = (z[:, live] - mu[live]) / sd[live]
+    Ztr, Zte = Z[tr], Z[te]
+    n, d = Ztr.shape
+    lam = ridge * n
+    G = Ztr.T @ Ztr
+    P = np.linalg.inv(G + lam * np.eye(d))
+
+    def r2(y, yhat):
+        ss = ((y - y.mean(0)) ** 2).sum(0)
+        return 1 - ((y - yhat) ** 2).sum(0) / np.where(ss > 0, ss, np.nan)
+
+    # each slot from all the others: beta_j = -P[:, j] / P[j, j] (block inverse), own weight 0
+    B = -P / np.diag(P)[None, :]
+    np.fill_diagonal(B, 0.0)
+    slot_r2 = r2(Zte, Zte @ B)
+
+    C = np.nan_to_num(np.corrcoef(z[:, live], rowvar=False))
+    iu = np.triu_indices(d, 1)
+    var = np.linalg.svd(z - z.mean(0), compute_uv=False) ** 2
+    cum = np.cumsum(var) / var.sum()
+
+    Y = state_vector(cube_pos, cube_yaw)
+    Y = Y - Y[tr].mean(0)
+    ZtY = Ztr.T @ Y[tr]
+    full = r2(Y[te], Zte @ np.linalg.solve(G + lam * np.eye(d), ZtY))
+    drops = np.zeros((d, Y.shape[1]))
+    for j in range(d):
+        k = np.r_[0:j, j + 1 : d]
+        w = np.linalg.solve(G[np.ix_(k, k)] + lam * np.eye(d - 1), ZtY[k])
+        drops[j] = full - r2(Y[te], Zte[:, k] @ w)
+    rel = np.abs(drops) / np.maximum(np.abs(full), 1e-12)
+    pos_ok, yaw_ok = (rel[:, :3] < 0.01).all(1), (rel[:, 3:] < 0.01).all(1)
+    key = "health/redundancy/"
+    return {
+        key + "slots_r2_gt_0.9": int((slot_r2 > 0.9).sum()),
+        key + "slots_r2_gt_0.99": int((slot_r2 > 0.99).sum()),
+        key + "median_slot_r2": float(np.nanmedian(slot_r2)),
+        key + "pairs_corr_gt_0.9": int((np.abs(C[iu]) > 0.9).sum()),
+        key + "pcs_90": int(np.searchsorted(cum, 0.90) + 1),
+        key + "pcs_99": int(np.searchsorted(cum, 0.99) + 1),
+        key + "constant_slots": int((~live).sum()),
+        key + "loo_pos_droppable": int(pos_ok.sum()),
+        key + "loo_yaw_droppable": int(yaw_ok.sum()),
+        key + "loo_both_droppable": int((pos_ok & yaw_ok).sum()),
+        key + "loo_pos_max_drop": float(drops[:, :3].max()),
+        key + "loo_yaw_max_drop": float(drops[:, 3:].max()),
+        key + "reader_pos_r2": float(full[:3].mean()),
+        key + "reader_yaw_r2": float(full[3:].mean()),
+    }
+
+
 # ----------------------------------------------------------------------------- run naming
 
 

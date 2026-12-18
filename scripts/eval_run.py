@@ -48,7 +48,8 @@ def parse():
     ap.add_argument("--probe-stride", type=int, default=5, help="every Nth frame (5 = one model step)")
     ap.add_argument("--probe-from", choices=["val", "phase1"], default="val",
                     help="val: the trainer's held-out episodes; phase1: the episodes Phase 1 used")
-    ap.add_argument("--probe-readers", default="linear,knn,trees")
+    ap.add_argument("--probe-readers", default="linear,knn,trees",
+                    help="'none' = only note health and redundancy (keeps earlier probe results)")
     ap.add_argument("--drift-clips", type=int, default=1024)
     ap.add_argument("--drift-k", type=int, default=10)
     ap.add_argument("--drift-batch", type=int, default=32)
@@ -125,7 +126,9 @@ def main():
         d = ev.encode_frames_h5(model, h5, eps, args.probe_stride, cfg.img_size, device)
         m.update(ev.note_health(d["z"]))
         targets = ev.probe_targets(d["observation"], d["privileged_block_0_pos"], d["privileged_block_0_yaw"])
-        m.update(ev.run_probes(d["z"], targets, d["episode"], tuple(args.probe_readers.split(","))))
+        readers = () if args.probe_readers == "none" else tuple(args.probe_readers.split(","))
+        m.update(ev.run_probes(d["z"], targets, d["episode"], readers))
+        m.update(ev.note_redundancy(d["z"], d["episode"], d["privileged_block_0_pos"], d["privileged_block_0_yaw"]))
         result["probe_frames"] = int(len(d["z"]))
         result["probe_episodes"] = [int(e) for e in eps]
         result["seconds"]["probes"] = time.time() - t0
@@ -133,6 +136,10 @@ def main():
             w = csv.writer(f)
             w.writerow(["metric", "value"])
             w.writerows(sorted((k, v) for k, v in m.items() if k.startswith(("probe/", "health/"))))
+        rd = "health/redundancy/"
+        print(f"[eval] redundancy: slots R2>0.9 from the rest {m[rd + 'slots_r2_gt_0.9']}, "
+              f"pairs |corr|>0.9 {m[rd + 'pairs_corr_gt_0.9']}, PCs 90/99% {m[rd + 'pcs_90']}/{m[rd + 'pcs_99']}, "
+              f"droppable for pos/yaw readers {m[rd + 'loo_pos_droppable']}/{m[rd + 'loo_yaw_droppable']}", flush=True)
         print(f"[eval] probes: rank {m['health/effective_rank']:.0f}, dead {m['health/dead_slots']}, "
               f"rotation mean (linear) {m.get('probe/rotation_mean/linear', float('nan')):.3f} "
               f"({result['seconds']['probes']:.0f}s)", flush=True)

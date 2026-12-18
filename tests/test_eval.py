@@ -355,3 +355,37 @@ def test_summary_arm_notes(tmp_path):
     (tmp_path / "arm_notes.json").write_text(json.dumps({"cube-sigreg-idm-sur": "old rule, 1 seed", "unused": "x"}))
     md = eval_summary.summarize(tmp_path)
     assert "- **cube-sigreg-idm-sur**: old rule, 1 seed" in md and "unused" not in md
+
+
+def test_note_redundancy_counts_planted_copies():
+    rng = np.random.default_rng(0)
+    n = 3000
+    base = rng.normal(size=(n, 10))
+    copies = base[:, :3] * [2.0, -1.0, 0.5] + 1e-3 * rng.normal(size=(n, 3))  # near-exact copies of slots 0-2
+    mix = (base[:, 3:5].sum(1) + 1e-3 * rng.normal(size=n))[:, None]  # a sum of two slots: R2 ~1, but no 0.9 pair
+    z = np.hstack([base, copies, mix, np.zeros((n, 1))])  # + one constant slot
+    episodes = np.repeat(np.arange(n // 30), 30)
+    yaw = rng.uniform(-np.pi, np.pi, n)
+    pos = np.column_stack([base[:, 5], base[:, 6], base[:, 7]]) * 0.05  # position lives in slots 5-7 only
+    r = ev.note_redundancy(z, episodes, pos, yaw)
+    k = "health/redundancy/"
+    # copies and their originals (6) + the sum and its two parts (3) are predictable from the rest
+    assert r[k + "slots_r2_gt_0.99"] == 9 and r[k + "slots_r2_gt_0.9"] == 9
+    assert r[k + "pairs_corr_gt_0.9"] == 3 and r[k + "constant_slots"] == 1
+    assert r[k + "pcs_99"] == 10  # 10 independent directions
+    # every slot but 5, 6, 7 can go without changing the position reader
+    assert r[k + "loo_pos_droppable"] == 14 - 3 and r[k + "reader_pos_r2"] > 0.99
+
+
+def test_note_redundancy_block_inverse_matches_explicit_ridge():
+    from sklearn.linear_model import Ridge
+
+    rng = np.random.default_rng(1)
+    Z = rng.normal(size=(500, 6)) @ rng.normal(size=(6, 6))
+    Z = (Z - Z.mean(0)) / Z.std(0)
+    lam = 3.0
+    P = np.linalg.inv(Z.T @ Z + lam * np.eye(6))
+    for j in range(6):
+        others = [i for i in range(6) if i != j]
+        w = Ridge(alpha=lam, fit_intercept=False).fit(Z[:, others], Z[:, j]).coef_
+        assert np.allclose(-P[others, j] / P[j, j], w)
