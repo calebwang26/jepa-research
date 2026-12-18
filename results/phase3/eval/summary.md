@@ -1,6 +1,6 @@
 # Evaluation summary
 
-Mean ± 95% CI over seeds (t-distribution). Planning success in %. Drift: error of the imagined note k steps ahead, divided by the spread of real notes (0 = perfect, 1 = no better than the average note); copy_last = always guessing the last real note.
+Mean ± 95% CI over seeds (t-distribution). Planning success in %. Drift: error of the imagined note k steps ahead, divided by the spread of real notes (0 = perfect, 1 = no better than the average note); copy_last = always guessing the last real note. pdrift = the same drift in physical units, so arms with differently shaped notes share one ruler: a linear reader (fitted per run on the probe episodes) turns notes into cube position and yaw, scored on clips from other held-out episodes. pos_cm = read(imagined) vs the true cube position; pos_cm/reader = read(real note) vs truth, the reader's own floor; pos_self_cm and yaw_self_deg = read(imagined) vs read(real note), the imagination alone (yaw is secondary: it is read far less well than position).
 
 | metric | cube-sigreg-idm-sur (seeds 0) | cube-sigreg-none (seeds 0) | cube-sigreg-none-sur (seeds 1) | published quentinll/lewm-cube |
 |---|---|---|---|---|
@@ -16,6 +16,17 @@ Mean ± 95% CI over seeds (t-distribution). Planning success in %. Drift: error 
 | drift/k1/copy_last | 0.425 (n=1) | 0.558 (n=1) | 0.359 (n=1) | 0.349 (n=1) |
 | drift/k5/copy_last | 1.568 (n=1) | 1.625 (n=1) | 1.494 (n=1) | 1.406 (n=1) |
 | drift/k10/copy_last | 1.412 (n=1) | 1.398 (n=1) | 1.339 (n=1) | 1.345 (n=1) |
+| pdrift/k1/pos_cm/model | 1.677 (n=1) | 2.404 (n=1) | 1.984 (n=1) | 1.763 (n=1) |
+| pdrift/k5/pos_cm/model | 2.110 (n=1) | 2.462 (n=1) | 2.129 (n=1) | 1.902 (n=1) |
+| pdrift/k10/pos_cm/model | 2.735 (n=1) | 2.546 (n=1) | 2.168 (n=1) | 1.968 (n=1) |
+| pdrift/k10/pos_cm/copy_last | 16.278 (n=1) | 16.548 (n=1) | 16.537 (n=1) | 15.693 (n=1) |
+| pdrift/k10/pos_cm/reader | 1.102 (n=1) | 2.513 (n=1) | 2.043 (n=1) | 1.455 (n=1) |
+| pdrift/k1/pos_self_cm/model | 1.577 (n=1) | 1.370 (n=1) | 1.449 (n=1) | 1.090 (n=1) |
+| pdrift/k5/pos_self_cm/model | 2.080 (n=1) | 1.509 (n=1) | 1.667 (n=1) | 1.404 (n=1) |
+| pdrift/k10/pos_self_cm/model | 2.729 (n=1) | 1.578 (n=1) | 1.705 (n=1) | 1.493 (n=1) |
+| pdrift/k10/pos_self_cm/copy_last | 16.305 (n=1) | 16.641 (n=1) | 16.564 (n=1) | 15.695 (n=1) |
+| pdrift/k10/yaw_self_deg/model | 6.322 (n=1) | 6.167 (n=1) | 11.378 (n=1) | 7.313 (n=1) |
+| pdrift/k10/yaw_self_deg/copy_last | 11.644 (n=1) | 15.936 (n=1) | 15.111 (n=1) | 16.156 (n=1) |
 | health/effective_rank | 60.518 (n=1) | 92.924 (n=1) | 73.529 (n=1) | 124 (n=1) |
 | health/dead_slots | 0.000 (n=1) | 0.000 (n=1) | 0.000 (n=1) | 0.000 (n=1) |
 | drift/k2/copy_last | 1.003 (n=1) | 1.102 (n=1) | 0.863 (n=1) | 0.758 (n=1) |
@@ -34,6 +45,65 @@ Mean ± 95% CI over seeds (t-distribution). Planning success in %. Drift: error 
 | drift/k9/model | 0.055 (n=1) | 0.029 (n=1) | 0.056 (n=1) | 0.053 (n=1) |
 | drift/note_spread | 190 (n=1) | 191 (n=1) | 190 (n=1) | 193 (n=1) |
 | health/median_slot_std | 0.992 (n=1) | 0.989 (n=1) | 0.988 (n=1) | 1.007 (n=1) |
+| pdrift/k1/pos_cm/copy_last | 4.439 (n=1) | 5.131 (n=1) | 4.884 (n=1) | 4.946 (n=1) |
+| pdrift/k1/pos_cm/reader | 1.051 (n=1) | 2.500 (n=1) | 1.918 (n=1) | 1.476 (n=1) |
+| pdrift/k1/pos_self_cm/copy_last | 4.473 (n=1) | 5.155 (n=1) | 4.813 (n=1) | 4.749 (n=1) |
+| pdrift/k1/yaw_self_deg/copy_last | 4.940 (n=1) | 10.443 (n=1) | 8.700 (n=1) | 7.885 (n=1) |
+| pdrift/k1/yaw_self_deg/model | 3.770 (n=1) | 5.084 (n=1) | 6.792 (n=1) | 5.220 (n=1) |
+| pdrift/k2/pos_cm/copy_last | 8.069 (n=1) | 8.586 (n=1) | 8.436 (n=1) | 8.618 (n=1) |
+| pdrift/k2/pos_cm/model | 1.812 (n=1) | 2.402 (n=1) | 2.029 (n=1) | 1.750 (n=1) |
+| pdrift/k2/pos_cm/reader | 1.045 (n=1) | 2.486 (n=1) | 1.980 (n=1) | 1.446 (n=1) |
+| pdrift/k2/pos_self_cm/copy_last | 8.185 (n=1) | 9.036 (n=1) | 8.788 (n=1) | 8.671 (n=1) |
+| pdrift/k2/pos_self_cm/model | 1.727 (n=1) | 1.412 (n=1) | 1.458 (n=1) | 1.216 (n=1) |
+| pdrift/k2/yaw_self_deg/copy_last | 7.762 (n=1) | 13.826 (n=1) | 11.877 (n=1) | 12.019 (n=1) |
+| pdrift/k2/yaw_self_deg/model | 4.195 (n=1) | 5.581 (n=1) | 7.252 (n=1) | 5.398 (n=1) |
+| pdrift/k3/pos_cm/copy_last | 11.204 (n=1) | 11.641 (n=1) | 11.551 (n=1) | 11.520 (n=1) |
+| pdrift/k3/pos_cm/model | 1.872 (n=1) | 2.441 (n=1) | 2.072 (n=1) | 1.804 (n=1) |
+| pdrift/k3/pos_cm/reader | 1.064 (n=1) | 2.494 (n=1) | 1.982 (n=1) | 1.457 (n=1) |
+| pdrift/k3/pos_self_cm/copy_last | 11.317 (n=1) | 12.082 (n=1) | 11.899 (n=1) | 11.531 (n=1) |
+| pdrift/k3/pos_self_cm/model | 1.777 (n=1) | 1.487 (n=1) | 1.517 (n=1) | 1.281 (n=1) |
+| pdrift/k3/yaw_self_deg/copy_last | 8.684 (n=1) | 16.124 (n=1) | 13.380 (n=1) | 13.456 (n=1) |
+| pdrift/k3/yaw_self_deg/model | 4.498 (n=1) | 5.608 (n=1) | 7.686 (n=1) | 5.403 (n=1) |
+| pdrift/k4/pos_cm/copy_last | 13.827 (n=1) | 14.219 (n=1) | 14.159 (n=1) | 13.735 (n=1) |
+| pdrift/k4/pos_cm/model | 1.963 (n=1) | 2.438 (n=1) | 2.105 (n=1) | 1.806 (n=1) |
+| pdrift/k4/pos_cm/reader | 1.049 (n=1) | 2.469 (n=1) | 1.978 (n=1) | 1.390 (n=1) |
+| pdrift/k4/pos_self_cm/copy_last | 13.932 (n=1) | 14.573 (n=1) | 14.379 (n=1) | 13.755 (n=1) |
+| pdrift/k4/pos_self_cm/model | 1.897 (n=1) | 1.478 (n=1) | 1.519 (n=1) | 1.344 (n=1) |
+| pdrift/k4/yaw_self_deg/copy_last | 8.665 (n=1) | 16.545 (n=1) | 14.194 (n=1) | 14.858 (n=1) |
+| pdrift/k4/yaw_self_deg/model | 4.566 (n=1) | 5.924 (n=1) | 8.481 (n=1) | 5.781 (n=1) |
+| pdrift/k5/pos_cm/copy_last | 15.737 (n=1) | 16.106 (n=1) | 16.048 (n=1) | 15.330 (n=1) |
+| pdrift/k5/pos_cm/reader | 1.089 (n=1) | 2.482 (n=1) | 1.989 (n=1) | 1.460 (n=1) |
+| pdrift/k5/pos_self_cm/copy_last | 15.837 (n=1) | 16.389 (n=1) | 16.211 (n=1) | 15.309 (n=1) |
+| pdrift/k5/yaw_self_deg/copy_last | 8.993 (n=1) | 17.292 (n=1) | 15.243 (n=1) | 16.076 (n=1) |
+| pdrift/k5/yaw_self_deg/model | 5.118 (n=1) | 5.927 (n=1) | 9.980 (n=1) | 6.455 (n=1) |
+| pdrift/k6/pos_cm/copy_last | 16.796 (n=1) | 17.109 (n=1) | 17.086 (n=1) | 16.159 (n=1) |
+| pdrift/k6/pos_cm/model | 2.278 (n=1) | 2.626 (n=1) | 2.151 (n=1) | 1.978 (n=1) |
+| pdrift/k6/pos_cm/reader | 1.126 (n=1) | 2.635 (n=1) | 2.063 (n=1) | 1.496 (n=1) |
+| pdrift/k6/pos_self_cm/copy_last | 16.847 (n=1) | 17.279 (n=1) | 17.203 (n=1) | 16.113 (n=1) |
+| pdrift/k6/pos_self_cm/model | 2.207 (n=1) | 1.573 (n=1) | 1.622 (n=1) | 1.451 (n=1) |
+| pdrift/k6/yaw_self_deg/copy_last | 10.723 (n=1) | 16.993 (n=1) | 16.174 (n=1) | 16.551 (n=1) |
+| pdrift/k6/yaw_self_deg/model | 5.390 (n=1) | 6.636 (n=1) | 10.637 (n=1) | 6.740 (n=1) |
+| pdrift/k7/pos_cm/copy_last | 16.959 (n=1) | 17.228 (n=1) | 17.241 (n=1) | 16.368 (n=1) |
+| pdrift/k7/pos_cm/model | 2.512 (n=1) | 2.744 (n=1) | 2.161 (n=1) | 2.018 (n=1) |
+| pdrift/k7/pos_cm/reader | 1.188 (n=1) | 2.715 (n=1) | 2.001 (n=1) | 1.505 (n=1) |
+| pdrift/k7/pos_self_cm/copy_last | 16.980 (n=1) | 17.308 (n=1) | 17.285 (n=1) | 16.292 (n=1) |
+| pdrift/k7/pos_self_cm/model | 2.432 (n=1) | 1.620 (n=1) | 1.699 (n=1) | 1.480 (n=1) |
+| pdrift/k7/yaw_self_deg/copy_last | 11.929 (n=1) | 16.664 (n=1) | 16.048 (n=1) | 16.490 (n=1) |
+| pdrift/k7/yaw_self_deg/model | 5.671 (n=1) | 6.773 (n=1) | 10.610 (n=1) | 7.147 (n=1) |
+| pdrift/k8/pos_cm/copy_last | 16.586 (n=1) | 16.825 (n=1) | 16.860 (n=1) | 16.136 (n=1) |
+| pdrift/k8/pos_cm/model | 2.638 (n=1) | 2.712 (n=1) | 2.171 (n=1) | 1.985 (n=1) |
+| pdrift/k8/pos_cm/reader | 1.145 (n=1) | 2.699 (n=1) | 2.020 (n=1) | 1.470 (n=1) |
+| pdrift/k8/pos_self_cm/copy_last | 16.600 (n=1) | 16.801 (n=1) | 16.817 (n=1) | 16.103 (n=1) |
+| pdrift/k8/pos_self_cm/model | 2.546 (n=1) | 1.630 (n=1) | 1.708 (n=1) | 1.500 (n=1) |
+| pdrift/k8/yaw_self_deg/copy_last | 11.918 (n=1) | 15.170 (n=1) | 15.672 (n=1) | 16.344 (n=1) |
+| pdrift/k8/yaw_self_deg/model | 6.243 (n=1) | 6.304 (n=1) | 11.012 (n=1) | 7.444 (n=1) |
+| pdrift/k9/pos_cm/copy_last | 16.375 (n=1) | 16.607 (n=1) | 16.632 (n=1) | 15.879 (n=1) |
+| pdrift/k9/pos_cm/model | 2.708 (n=1) | 2.673 (n=1) | 2.233 (n=1) | 1.993 (n=1) |
+| pdrift/k9/pos_cm/reader | 1.103 (n=1) | 2.670 (n=1) | 2.084 (n=1) | 1.463 (n=1) |
+| pdrift/k9/pos_self_cm/copy_last | 16.374 (n=1) | 16.547 (n=1) | 16.549 (n=1) | 15.836 (n=1) |
+| pdrift/k9/pos_self_cm/model | 2.653 (n=1) | 1.595 (n=1) | 1.760 (n=1) | 1.508 (n=1) |
+| pdrift/k9/yaw_self_deg/copy_last | 11.979 (n=1) | 15.011 (n=1) | 15.418 (n=1) | 15.673 (n=1) |
+| pdrift/k9/yaw_self_deg/model | 6.334 (n=1) | 6.429 (n=1) | 10.934 (n=1) | 7.535 (n=1) |
 | plan/all/n | 200 (n=1) | 200 (n=1) | 200 (n=1) | 200 (n=1) |
 | plan/must_move/n | 125 (n=1) | 125 (n=1) | 125 (n=1) | 125 (n=1) |
 | plan/turn_needed/n | 48.000 (n=1) | 48.000 (n=1) | 48.000 (n=1) | 48.000 (n=1) |
@@ -75,6 +145,6 @@ Mean ± 95% CI over seeds (t-distribution). Planning success in %. Drift: error 
 
 ## Drift rule (CLAUDE.md)
 
-- cube-sigreg-idm-sur vs cube-sigreg-none: rotation probe +0.527, drift k=10 +0.033: **not a win** (probes up, drift worse)
-- cube-sigreg-none-sur vs cube-sigreg-none: rotation probe +0.123, drift k=10 +0.024: **not a win** (probes up, drift worse)
-- published quentinll/lewm-cube vs cube-sigreg-none: rotation probe -0.023, drift k=10 +0.026: ok by the drift rule
+- cube-sigreg-idm-sur vs cube-sigreg-none: rotation probe +0.527, drift k=10 +0.033: **not a win** (probes up, drift worse); position drift k=10 +0.19 cm: **not a win** (probes up, drift worse)
+- cube-sigreg-none-sur vs cube-sigreg-none: rotation probe +0.123, drift k=10 +0.024: **not a win** (probes up, drift worse); position drift k=10 -0.38 cm: ok by the drift rule (**the two drift measures disagree**)
+- published quentinll/lewm-cube vs cube-sigreg-none: rotation probe -0.023, drift k=10 +0.026: ok by the drift rule; position drift k=10 -0.58 cm: ok by the drift rule
