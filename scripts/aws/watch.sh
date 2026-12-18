@@ -17,10 +17,17 @@ while :; do
     o="$REPO/outputs/$run"; { [ -f "$o/DONE" ] || [ -f "$o/CRASHED" ]; } && continue
     s=$("$T" state "$run" 2>/dev/null | tail -1)
     case $s in
-      running)  "$T" pull "$run" >/dev/null 2>&1; seen="$seen$run "; open=1 ;;
+      running)  "$T" pull "$run" >/dev/null 2>&1; seen="$seen$run "; open=1; rm -f "$o/.setup_passes" ;;
       finished) "$T" finish "$run" >/dev/null 2>&1 && echo "$(date -u +%H:%M) $run DONE" ;;
       crashed)  "$T" pull "$run" >/dev/null 2>&1; touch "$o/CRASHED"; echo "$(date -u +%H:%M) $run CRASHED (box left up)" ;;
-      setup)    open=1 ;;
+      setup)    open=1
+        # A box that stays in setup with no launcher working on it is stuck (2026-12-18: a relaunch
+        # idled 1h45 after a failed disk attach). After 3 passes, re-run launch: it continues setup.
+        n=$(( $(cat "$o/.setup_passes" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$o/.setup_passes"
+        if [ "$n" -ge 3 ] && ! pgrep -f "train.sh launch $run " >/dev/null; then
+          echo "$(date -u +%H:%M) $run stuck in setup: re-running launch"; rm -f "$o/.setup_passes"
+          ( set -a; . "$o/launch.env"; set +a; "$T" launch "$run" $ARGS ) >>"$o/launch.log" 2>&1
+        fi ;;
       nobox)
         # Stale local copy + a leftover disk = we were not watching when the box died. The disk may
         # hold a finished run, so never retrain over it blindly.

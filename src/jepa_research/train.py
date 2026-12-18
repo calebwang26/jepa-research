@@ -79,7 +79,8 @@ def load_config(args: list[str]) -> DictConfig:
         rs = "-rs" if cfg.get("surprise") and cfg.surprise.get("enabled") else ""
         aux = cfg.aux_loss + ("shuf" if cfg.aux_loss == "idm" and cfg.idm.get("shuffle_actions") else "")
         dis = distractor_suffix(cfg)  # I13 phase 2: -dfixed, -ddrift, -dflicker
-        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{aux}{run_suffix(cfg)}{sur}{evo}{rs}{dis}-s{cfg.seed}"
+        roll = f"-roll{rollout_k(cfg)}" if rollout_k(cfg) > 1 else ""  # dreaming while awake: -roll3
+        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{aux}{run_suffix(cfg)}{roll}{sur}{evo}{rs}{dis}-s{cfg.seed}"
     return cfg
 
 
@@ -131,6 +132,43 @@ def lr_factor(step: int, total_steps: int, warmup_frac: float = 0.01) -> float:
 # ----------------------------------------------------------------------------- the JEPA forward pass
 
 
+def rollout_k(cfg: DictConfig) -> int:
+    """rollout.k: 1 = off (the ordinary one-step loss); k > 1 = clips of history_size + k frames,
+    one-step loss on every window plus a k-step dream loss."""
+    r = cfg.get("rollout")
+    return int(r.k) if r else 1
+
+
+def check_rollout(cfg: DictConfig) -> None:
+    k = rollout_k(cfg)
+    if k < 1:
+        raise ValueError(f"rollout.k must be >= 1, got {k}")
+    if k == 1:
+        return
+    if cfg.num_preds != 1:
+        raise ValueError("rollout.k > 1 assumes num_preds == 1 (the clip grows to history_size + k)")
+    for key, what in (("sur.enabled", "SUR"), ("evo.enabled", "evo"), ("surprise.enabled", "surprise weights")):
+        if OmegaConf.select(cfg, key):
+            raise ValueError(f"rollout.k > 1 with {what} is not supported yet (refused rather than guessed)")
+
+
+class _PlannerNorm:
+    """BatchNorm in the predictor head on its running statistics (what the planner uses),
+    without updating them; dropout untouched. For the dream steps of the rollout loss."""
+
+    def __init__(self, model):
+        self.bns = [m for m in model.pred_proj.modules() if isinstance(m, torch.nn.modules.batchnorm._BatchNorm)]
+
+    def __enter__(self):
+        self.was = [m.training for m in self.bns]
+        for m in self.bns:
+            m.eval()
+
+    def __exit__(self, *exc):
+        for m, w in zip(self.bns, self.was):
+            m.train(w)
+
+
 def jepa_forward(model, batch: dict, cfg: DictConfig, ema: EMATarget | None = None):
     """Steps 1-2. A line-for-line copy of LeWM's lejepa_forward (third_party/le-wm/train.py),
     except that targets come from the EMA copy when there is one."""
@@ -153,14 +191,45 @@ def jepa_forward(model, batch: dict, cfg: DictConfig, ema: EMATarget | None = No
     else:
         out = model.encode(batch)
     emb, act_emb = out["emb"], out["act_emb"]
-    ctx_emb, ctx_act = emb[:, :H], act_emb[:, :H]
-    tgt_emb = (ema.encode(batch["pixels"]) if ema is not None else emb)[:, n:]
-    pred_emb = model.predict(ctx_emb, ctx_act)
-
-    fwd = Forward(emb, act_emb, batch["action"], ctx_emb, ctx_act, pred_emb, tgt_emb)
+    k = rollout_k(cfg)
+    if k == 1:
+        ctx_emb, ctx_act = emb[:, :H], act_emb[:, :H]
+        tgt_emb = (ema.encode(batch["pixels"]) if ema is not None else emb)[:, n:]
+        pred_emb = model.predict(ctx_emb, ctx_act)
+        fwd = Forward(emb, act_emb, batch["action"], ctx_emb, ctx_act, pred_emb, tgt_emb)
+        pred_loss = (pred_emb - tgt_emb).pow(2).mean()
+    else:
+        fwd, pred_loss = _rollout_forward(model, emb, act_emb, batch, cfg, ema, k)
     if later is not None:
         fwd.extra.update(later_emb=later, later_dt=batch["later_dt"])
-    pred_loss = (pred_emb - tgt_emb).pow(2).mean()
+    return fwd, pred_loss
+
+
+def _rollout_forward(model, emb, act_emb, batch, cfg, ema, k):
+    """rollout.k > 1. The clip has H + k frames.
+    One-step loss: the ordinary loss on each of the k windows of H + 1 frames (one predictor
+    call, windows stacked along the batch), so every real frame is a target, as in sleep's nap.
+    Dream: from the first H real notes, k steps on the predictor's own guesses with the recorded
+    actions (sleep.dream, the planner's indexing); its loss over steps 2..k (step 1 is window 0's
+    last guess, already in the one-step loss) goes to fwd.extra["rollout_loss"]. Targets are the
+    same notes the one-step loss uses, with the same gradient (none blocked under SIGReg; the
+    EMA copy's under ema_target). Forward's ctx/pred/tgt fields hold window 0, so terms that read
+    them (IDM's predictor term) see exactly what they see at k = 1."""
+    from .sleep import dream  # sleep imports this module
+
+    H, B = cfg.history_size, emb.size(0)
+    if emb.size(1) != H + k:
+        raise ValueError(f"rollout.k={k} needs clips of history_size + k = {H + k} frames, got {emb.size(1)}")
+    tgt_src = ema.encode(batch["pixels"]) if ema is not None else emb
+    win = lambda x, o: torch.cat([x[:, w + o : w + o + H] for w in range(k)], dim=0)  # noqa: E731
+    pred_all = model.predict(win(emb, 0), win(act_emb, 0))         # (k*B, H, D), window-major
+    tgt_all = win(tgt_src, 1)
+    pred_loss = (pred_all - tgt_all).pow(2).mean()
+    with _PlannerNorm(model):
+        guess = dream(model, emb, act_emb, H, k)                    # (B, k, D)
+    per_step = (guess[:, 1:] - tgt_src[:, H + 1 : H + k]).pow(2).mean(dim=(0, 2))  # steps 2..k
+    fwd = Forward(emb, act_emb, batch["action"], emb[:, :H], act_emb[:, :H], pred_all[:B], tgt_all[:B])
+    fwd.extra.update(rollout_loss=per_step.mean(), rollout_steps=per_step.detach())
     return fwd, pred_loss
 
 
@@ -184,6 +253,10 @@ def compute_losses(model, terms: list[LossTerm], batch, cfg, ema=None, rank: boo
     fwd.terms = {t.name: t for t in terms}
     train_pred, extra = compute_pred_loss(fwd, pred_loss, batch)
     total, logs = train_pred, {"pred_loss": pred_loss.detach(), **extra}
+    if "rollout_loss" in fwd.extra:  # rollout.k > 1: the dream loss, steps 2..k
+        total = total + cfg.rollout.weight * fwd.extra["rollout_loss"]
+        logs["rollout/loss"] = fwd.extra["rollout_loss"].detach()
+        logs.update({f"rollout/mse_k{j + 2}": v for j, v in enumerate(fwd.extra["rollout_steps"])})
     for term in terms:
         res = term(model, fwd)
         total = total + res["loss"]
@@ -205,6 +278,7 @@ def compute_losses(model, terms: list[LossTerm], batch, cfg, ema=None, rank: boo
 class Trainer:
     def __init__(self, cfg: DictConfig, data=None, run_dir: Path | None = None):
         self.cfg = cfg
+        check_rollout(cfg)
         seed_everything(cfg.seed, cfg.deterministic)
         self.device = pick_device(cfg.trainer.device)
         self.amp = cfg.trainer.precision == "bf16"
