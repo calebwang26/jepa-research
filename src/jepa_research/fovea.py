@@ -42,6 +42,7 @@ from .lewm import ensure_importable
 
 MODEL_TARGET = "jepa_research.fovea.FoveaJEPA"
 SUFFIX = "-fovea"
+GOAL_CENTERS = ("recorded", "current")
 # OGBench's state observation stores the hand as (effector_pos - centre) * 10 in dims 12:15
 # (stable_worldmodel cube_env.compute_observation). Fallback when no proprio column is there.
 OBS_EFFECTOR = slice(12, 15)
@@ -101,14 +102,22 @@ def clamp_center(xy: np.ndarray | torch.Tensor, crop_frac: float):
 def foveate(pixels: torch.Tensor, xy: torch.Tensor, crop_frac: float, out_px: int) -> torch.Tensor:
     """Cut a square crop of side crop_frac (fraction of the frame) centred at xy (N, 2, fractions
     of the frame) out of each image (N, C, H, W), resampled bilinearly to (N, C, out_px, out_px).
-    Centres are clamped so the crop never leaves the frame (no padding is ever sampled)."""
+    Centres are clamped so the crop never leaves the frame (no padding is ever sampled).
+
+    Always computed in float32 with autocast off: under bf16 autocast affine_grid returns a bf16
+    grid (8 bits of mantissa), which moves the sample positions by ~0.1 px on average (0.5 px max)
+    on a 224 px frame, more than a third of the 0.29 px step between the crop's samples. The crop is
+    returned in the input's dtype; the encoder after it still runs under autocast as usual."""
     n = pixels.size(0)
-    xy = clamp_center(xy.to(device=pixels.device, dtype=pixels.dtype).reshape(n, 2), crop_frac)
-    theta = torch.zeros(n, 2, 3, device=pixels.device, dtype=pixels.dtype)
-    theta[:, 0, 0] = theta[:, 1, 1] = crop_frac      # grid_sample works in [-1, 1] frame units
-    theta[:, :, 2] = 2 * xy - 1
-    grid = F.affine_grid(theta, (n, pixels.size(1), out_px, out_px), align_corners=False)
-    return F.grid_sample(pixels, grid, mode="bilinear", padding_mode="border", align_corners=False)
+    with torch.autocast(device_type=pixels.device.type, enabled=False):
+        src = pixels.float()
+        xy = clamp_center(xy.to(device=pixels.device, dtype=torch.float32).reshape(n, 2), crop_frac)
+        theta = torch.zeros(n, 2, 3, device=pixels.device, dtype=torch.float32)
+        theta[:, 0, 0] = theta[:, 1, 1] = crop_frac      # grid_sample works in [-1, 1] frame units
+        theta[:, :, 2] = 2 * xy - 1
+        grid = F.affine_grid(theta, (n, src.size(1), out_px, out_px), align_corners=False)
+        out = F.grid_sample(src, grid, mode="bilinear", padding_mode="border", align_corners=False)
+    return out.to(pixels.dtype)
 
 
 class Fovea:
@@ -121,13 +130,16 @@ class Fovea:
     column     the recording's column with the hand position (world metres)"""
 
     def __init__(self, P, frame_px: int = 224, crop_px: int = 64, out_px: int = 224, offset=(0.0, 0.0, 0.0),
-                 column: str = "proprio_effector_pos"):
+                 column: str = "proprio_effector_pos", goal_center: str = "recorded"):
         self.P = np.asarray(P, float).reshape(3, 4)
         self.frame_px, self.crop_px, self.out_px = int(frame_px), int(crop_px), int(out_px)
         if not 0 < self.crop_px <= self.frame_px:
             raise ValueError(f"data.fovea.crop_px must be in 1..frame_px ({self.frame_px}), got {crop_px}")
         self.offset = np.asarray(offset, float).reshape(3)
         self.column = column
+        if goal_center not in GOAL_CENTERS:
+            raise ValueError(f"data.fovea.goal_center must be one of {GOAL_CENTERS}, got {goal_center!r}")
+        self.goal_center = goal_center
 
     @property
     def crop_frac(self) -> float:
@@ -140,11 +152,19 @@ class Fovea:
         f = cfg.data.fovea
         if f.get("P") is None:
             raise ValueError("data.fovea.enabled needs data.fovea.P, the camera matrix (set in configs/cube.yaml)")
-        return cls(np.array(f.P, float), f.frame_px, f.crop_px, f.out_px, tuple(f.offset), f.column)
+        return cls(np.array(f.P, float), f.frame_px, f.crop_px, f.out_px, tuple(f.offset), f.column,
+                   f.get("goal_center", "recorded"))
 
     def xy(self, effector_pos) -> np.ndarray:
-        """Hand positions (..., 3) in metres -> crop centres (..., 2), fractions 0..1, clamped."""
-        uv = project(self.P, np.asarray(effector_pos, float) + self.offset)
+        """Hand positions (..., 3) in metres -> crop centres (..., 2), fractions 0..1, clamped.
+        A NaN/inf hand would turn a whole batch's notes into NaN (the projector's BatchNorm mixes
+        the batch), so it is refused here."""
+        hand = np.asarray(effector_pos, float)
+        if not np.isfinite(hand).all():
+            flat = hand.reshape(-1, hand.shape[-1])
+            rows = np.flatnonzero(~np.isfinite(flat).all(-1))
+            raise ValueError(f"fovea: {len(rows)} non-finite hand position(s); first (flat index {rows[0]}): {flat[rows[0]]}")
+        uv = project(self.P, hand + self.offset)
         return clamp_center(uv / self.frame_px, self.crop_frac).astype(np.float32)
 
     def inside(self, xyz, xy) -> np.ndarray:
@@ -159,33 +179,62 @@ def effector_from_obs(obs) -> np.ndarray:
     return np.asarray(obs, float)[..., OBS_EFFECTOR] / OBS_SCALE + OBS_CENTER
 
 
+def _state_obs(info: dict, key: str):
+    v = info.get(key)
+    if v is None:
+        return None
+    v = np.asarray(v)
+    return v if v.dtype.kind == "f" and v.shape[-1] >= OBS_EFFECTOR.stop else None
+
+
 def effector_from_info(info: dict, prefix: str = "") -> np.ndarray:
-    """The hand position from a stable-worldmodel info dict. prefix "" = the current observation
-    (the simulator's live 'proprio/effector_pos'), "goal_" = the goal row of the recording."""
-    keys = ("proprio_effector_pos",) if prefix else ("proprio/effector_pos", "proprio_effector_pos")
-    for k in keys:
-        if prefix + k in info:
+    """The hand position from a stable-worldmodel info dict. prefix "" = the current frames,
+    "goal_" = the goal row of the recording.
+
+    Current frames read the state observation FIRST. Why: World.evaluate resets the envs, then
+    set_state()s them to the recorded start and overwrites only the info keys that are dataset
+    columns ('observation', 'pixels', ...). 'proprio/effector_pos' is not a column, so until the
+    first env step it still holds the RESET pose (seen: 28 cm away from the real hand), while
+    'observation' holds the recorded start state; after a step both are live."""
+    order = (("observation", "obs"), ("proprio_effector_pos", "col")) if prefix else \
+        (("observation", "obs"), ("proprio/effector_pos", "col"), ("proprio_effector_pos", "col"))
+    for k, kind in order:
+        if kind == "obs":
+            obs = _state_obs(info, prefix + k)
+            if obs is not None:
+                return effector_from_obs(obs)
+        elif prefix + k in info:
             return np.asarray(info[prefix + k], float)
-    if prefix + "observation" in info:
-        return effector_from_obs(info[prefix + "observation"])
-    raise KeyError(f"no hand position in the planner's info dict (looked for {[prefix + k for k in keys]} "
-                   f"and {prefix}observation); keys: {sorted(info)}")
+    raise KeyError(f"no hand position in the planner's info dict (looked for {[prefix + k for k, _ in order]}); "
+                   f"keys: {sorted(info)}")
 
 
 class PlanningFovea:
     """Adds the fovea centres to the planner's info dict (stable-worldmodel World infos, all
-    (n_envs, history, ...)): fovea_xy from the live hand position of each frame, and goal_fovea_xy
-    from the goal row's recorded hand position. LeWM's get_cost encodes the goal from the goal_*
-    keys with the prefix dropped, so the goal image is foveated at the goal's own hand position."""
+    (n_envs, history, ...)): fovea_xy from the hand position of each current frame, and
+    goal_fovea_xy for the goal image. LeWM's get_cost encodes the goal from the goal_* keys with
+    the prefix dropped, so the goal image is foveated at goal_fovea_xy.
 
-    def __init__(self, fovea: Fovea):
+    goal_center (data.fovea.goal_center, or the argument):
+      recorded  the goal row's recorded hand position (where the expert's hand was 25 steps later).
+                Not cube state, but information about the goal frame the baselines do not get
+                explicitly; see docs/ideas/I07.
+      current   the current hand position (the control: the goal crop looks where the hand is now)."""
+
+    def __init__(self, fovea: Fovea, goal_center: str | None = None):
         self.f = fovea
+        self.goal_center = goal_center or fovea.goal_center
+        if self.goal_center not in GOAL_CENTERS:
+            raise ValueError(f"goal_center must be one of {GOAL_CENTERS}, got {self.goal_center!r}")
 
     def __call__(self, info: dict) -> dict:
         out = dict(info)
         out["fovea_xy"] = self.f.xy(effector_from_info(info))
         if "goal" in info:
-            out["goal_fovea_xy"] = self.f.xy(effector_from_info(info, "goal_"))
+            if self.goal_center == "recorded":
+                out["goal_fovea_xy"] = self.f.xy(effector_from_info(info, "goal_"))
+            else:  # the current frames' centres, shaped like the goal's (n, history, 2)
+                out["goal_fovea_xy"] = np.broadcast_to(out["fovea_xy"][:, -1:], out["fovea_xy"].shape).copy()
         return out
 
 

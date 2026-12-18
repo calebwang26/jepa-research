@@ -60,6 +60,7 @@ data:
     out_px: 224          # crop resampled to this before the encoder: 224 = 2x encoder compute; 112 = 1.25x
     offset: [0.0, 0.0, 0.0]  # added to the hand position (metres) before projecting; 0 = look at the hand itself
     column: proprio_effector_pos  # recording column with the hand position (the robot's own proprioception)
+    goal_center: recorded  # planning only: goal crop at the goal row's recorded hand (recorded) or the current hand (current, the control)
 
 loader:
   batch_size: 128

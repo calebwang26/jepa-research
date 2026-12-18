@@ -230,12 +230,79 @@ def test_planning_fovea_uses_live_hand_and_goal_recorded_hand():
     np.testing.assert_allclose(out["fovea_xy"], f.xy(live))
     np.testing.assert_allclose(out["goal_fovea_xy"], f.xy(goal_hand))
     assert out["fovea_xy"].shape == (2, 3, 2) and "fovea_xy" not in info and out["other"] == 1
-    # fallback: OGBench's state observation stores (hand - centre) * 10 in dims 12:15
+    # the state observation (OGBench stores (hand - centre) * 10 in dims 12:15) is read FIRST: it is
+    # the one the World refreshes from the recording after set_state; proprio/effector_pos lags a step
     obs = np.zeros((2, 3, 28))
     obs[..., 12:15] = (live - [0.425, 0, 0]) * 10
     np.testing.assert_allclose(effector_from_info({"observation": obs}), live)
+    np.testing.assert_allclose(effector_from_info({"observation": obs, "proprio/effector_pos": live + 1}), live)
+    np.testing.assert_allclose(effector_from_info({"goal_observation": obs, "goal_proprio_effector_pos": live + 1},
+                                                  "goal_"), live)
+    # an image observation (pixels env) is not mistaken for the state vector
+    np.testing.assert_allclose(effector_from_info({"observation": np.zeros((2, 3, 8, 8, 3), np.uint8),
+                                                   "proprio/effector_pos": live}), live)
     with pytest.raises(KeyError, match="hand position"):
         effector_from_info({"pixels": 0}, "goal_")
+    # the control: goal crop centred on the current hand (the latest frame's), not the recorded goal hand
+    cur = PlanningFovea(f, goal_center="current")(info)
+    np.testing.assert_allclose(cur["goal_fovea_xy"], np.broadcast_to(f.xy(live)[:, -1:], (2, 3, 2)))
+    np.testing.assert_allclose(cur["fovea_xy"], out["fovea_xy"])
+    f2 = Fovea(tiny_P(), frame_px=56, crop_px=16, goal_center="current")
+    np.testing.assert_allclose(PlanningFovea(f2)(info)["goal_fovea_xy"], cur["goal_fovea_xy"])
+    with pytest.raises(ValueError, match="goal_center"):
+        Fovea(tiny_P(), goal_center="future")
+    assert with_P().data.fovea.goal_center == "recorded"
+    # a non-finite hand is refused, not turned into a NaN crop centre
+    nan = live.copy()
+    nan[1, 2, 0] = np.nan
+    with pytest.raises(ValueError, match="non-finite hand"):
+        PlanningFovea(f)({**info, "proprio/effector_pos": nan})
+
+
+def _real_world():
+    import os
+    import sys
+
+    if sys.platform == "darwin":
+        os.environ.setdefault("MUJOCO_GL", "glfw")
+    try:
+        import stable_worldmodel as swm
+
+        w = swm.World(env_name="swm/OGBCube-v0", num_envs=1, max_episode_steps=50, env_type="single",
+                      ob_type="states", multiview=False, width=224, height=224, visualize_info=False,
+                      terminate_at_goal=True, image_shape=(224, 224))
+        w.reset(seed=[0])
+    except Exception as e:  # noqa: BLE001  (no MuJoCo / no GL context on this machine)
+        pytest.skip(f"no simulator here: {e!r}")
+    return w
+
+
+def test_planning_hand_is_right_on_a_real_world_after_set_state():
+    """stable-worldmodel's World.evaluate: reset, then set_state() to the recorded start, then
+    overwrite the info keys that are dataset columns ('observation' among them, not
+    'proprio/effector_pos'), then the first policy call. The fovea must follow the REAL hand."""
+    w = _real_world()
+    try:
+        env = w.envs.envs[0].unwrapped
+        reset_hand = np.array(w.infos["proprio/effector_pos"]).reshape(3)
+        qpos, qvel = env._data.qpos.copy(), env._data.qvel.copy()
+        qpos[0] += 0.6
+        qpos[1] += 0.3
+        env.set_state(qpos, qvel)                                   # the eval config's set_state callable
+        true_hand = np.array(env.compute_ob_info()["proprio/effector_pos"])
+        assert np.linalg.norm(true_hand - reset_hand) > 0.05          # the arm really moved
+        # what _evaluate_from_dataset does next: the recording's start row overwrites its columns
+        w.infos["observation"] = np.asarray(env.compute_observation())[None, None].copy()
+        assert np.allclose(np.array(w.infos["proprio/effector_pos"]).reshape(3), reset_hand)  # stale (the bug)
+        np.testing.assert_allclose(effector_from_info(w.infos).reshape(3), true_hand, atol=1e-5)
+        # one env step later: both keys are live and agree
+        a = np.zeros(w.envs.envs[0].action_space.shape, dtype=np.float32)[None]
+        _, _, _, _, infos = w.envs.step(a)
+        live = np.array(env.compute_ob_info()["proprio/effector_pos"])
+        np.testing.assert_allclose(effector_from_info(infos).reshape(3), live, atol=1e-5)
+        np.testing.assert_allclose(np.array(infos["proprio/effector_pos"]).reshape(3), live, atol=1e-5)
+    finally:
+        getattr(w, "close", lambda: None)()
 
 
 def test_lewm_get_cost_foveates_the_goal_at_the_goal_hand():
@@ -315,3 +382,112 @@ def test_refuses_what_it_does_not_support(bad, match):
         Trainer(with_P(bad, "aux_loss=idm"), data=fovea_data())
     with pytest.raises(ValueError, match="data.fovea.P"):
         Trainer(load_config([SMOKE, *TINY]), data=fovea_data())
+
+
+# ----------------------------------------------------------------------------- review fixes (2026-12-18)
+
+
+def test_crop_positions_are_float32_under_bf16_autocast():
+    """Under bf16 autocast affine_grid used to return a bf16 grid: sample positions off by ~0.1 px
+    on average (0.5 px max) on a 224 px frame. The crop must equal the fp32 crop exactly."""
+    torch.manual_seed(0)
+    px, xy = torch.randn(16, 3, 224, 224), torch.rand(16, 2)
+    ref = foveate(px, xy, 64 / 224, 224)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        amp = foveate(px, xy, 64 / 224, 224)
+    assert amp.dtype == torch.float32
+    torch.testing.assert_close(amp, ref, rtol=0, atol=0)
+    # bf16 input: sampled in fp32, returned in bf16 (only the final rounding differs)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        half = foveate(px.bfloat16(), xy, 64 / 224, 224)
+    assert half.dtype == torch.bfloat16
+    torch.testing.assert_close(half.float(), foveate(px.bfloat16().float(), xy, 64 / 224, 224).bfloat16().float())
+    # and inside the model's training-time encode, the crop the encoder sees is the fp32 one
+    m = fovea_model()
+    seen = []
+    m.encoder.register_forward_pre_hook(lambda mod, args, kw: seen.append(args[0].detach().clone()), with_kwargs=True)
+    p4, x4 = torch.randn(2, 1, 3, IMG, IMG), torch.rand(2, 1, 2)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        m.encode({"pixels": p4, "fovea_xy": x4})
+    want = foveate(p4.flatten(0, 1), x4.flatten(0, 1), 16 / 56, 56)
+    torch.testing.assert_close(seen[0][2:], want, rtol=0, atol=0)  # [full frames, crops] in one pass
+
+
+def test_non_finite_hand_column_is_refused_at_load(tmp_path):
+    from jepa_research.evaluation import encode_frames_h5
+
+    path = h5_with_hand(tmp_path)
+    with h5py.File(path, "a") as f:
+        hand = f["proprio_effector_pos"][:]
+        hand[40, 1] = np.nan
+        f["proprio_effector_pos"][...] = hand
+    ds = load_dataset(fovea_cfg(path))
+    with pytest.raises(ValueError, match=r"non-finite row\(s\), first rows \[40\]"):
+        ds[0]
+    with pytest.raises(ValueError, match="non-finite"):
+        encode_frames_h5(fovea_model(), path, [0], stride=5, img_size=56, device="cpu",
+                         columns=("proprio_effector_pos",), fovea=Fovea.from_cfg(fovea_cfg(path)))
+    with pytest.raises(ValueError, match="non-finite hand"):
+        Fovea(tiny_P()).xy([[0.1, np.inf, 0.0]])
+
+
+def test_distractor_and_fovea_compose(tmp_path):
+    """The distractor is painted on the raw frame in the reader; the fovea only adds centres and
+    the model crops the painted frame. Together = each one alone, unchanged."""
+    path = h5_with_hand(tmp_path)
+    both = load_dataset(fovea_cfg(path, "data.distractor.mode=drift"))
+    paint = load_dataset(OmegaConf.merge(cfg_for(path, "frames", img_size=56),
+                                         OmegaConf.from_dotlist(["data.distractor.mode=drift"])))
+    fov = load_dataset(fovea_cfg(path))
+    for i in (0, 11, len(both) - 1):
+        a, b, c = both[i], paint[i], fov[i]
+        assert torch.equal(a["pixels"], b["pixels"]) and torch.equal(a["distractor_xy"], b["distractor_xy"])
+        assert torch.equal(a["fovea_xy"], c["fovea_xy"])
+    cfg = with_P("data.distractor.mode=fixed", "aux_loss=idm")
+    assert cfg.run_name.endswith("-dfixed-fovea-s0")
+
+
+def test_resume_matches_uninterrupted(tmp_path):
+    """A spot interruption mid-epoch, then resume.pt: same weights as a run that never stopped."""
+    cfg = with_P("aux_loss=idm", "trainer.epochs=2", "trainer.max_steps=null", "resume=true",
+                 "checkpoint.every_steps=2", "checkpoint.every_minutes=null")
+    full = Trainer(cfg, data=fovea_data(), run_dir=tmp_path / "full")
+    full.fit()
+
+    class Crash(Trainer):
+        def train_step(self, batch):
+            if self.step == 9:
+                raise KeyboardInterrupt
+            return super().train_step(batch)
+
+    with pytest.raises(KeyboardInterrupt):
+        Crash(cfg, data=fovea_data(), run_dir=tmp_path / "res").fit()
+    res = Trainer(cfg, data=fovea_data(), run_dir=tmp_path / "res")
+    res.fit()
+    assert res.step == full.step
+    for p, q in zip([*full.model.parameters(), *full.terms.parameters()], [*res.model.parameters(), *res.terms.parameters()]):
+        assert torch.equal(p, q)
+
+
+def test_sleep_on_a_fovea_run_passes_the_centres(tmp_path):
+    from jepa_research.sleep import SleepTrainer, sleep_config
+
+    src = tmp_path / "src"
+    cfg = with_P("aux_loss=idm", "trainer.max_steps=2")
+    tr = Trainer(cfg, data=fovea_data(), run_dir=src)
+    tr.fit()
+    OmegaConf.save(cfg, src / "config.yaml")  # as RunLog writes it
+    scfg = sleep_config(src, ["sleep.k=2", "trainer.max_steps=2"])
+    s = SleepTrainer(scfg, data=fovea_data(t=5), run_dir=tmp_path / "sleep")
+    batch = s.to_device(next(iter(s.data.train)))
+    s.model.eval()  # same modes for both (the projector's BatchNorm)
+    z, _ = s.notes(batch)
+    with torch.no_grad():
+        want = s.model.encode({"pixels": batch["pixels"], "fovea_xy": batch["fovea_xy"]})["emb"]
+    assert not torch.allclose(z, s.model.encode({"pixels": batch["pixels"], "fovea_xy": 1 - batch["fovea_xy"]})["emb"])
+    torch.testing.assert_close(z, want)
+    assert np.isfinite(s.fit()["loss"])
+    # without centres a fovea model never silently skips the fovea
+    batch.pop("fovea_xy")
+    with pytest.raises(KeyError, match="fovea_xy"):
+        s.notes(batch)

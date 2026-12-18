@@ -200,7 +200,9 @@ class FrameClips(torch.utils.data.Dataset):
             col = self.fovea.column
             if col not in self.base.h5_file:
                 raise KeyError(f"data.fovea: the recording has no {col!r} column (the hand position)")
-            self._hand = np.asarray(self.base.h5_file[col][:], dtype=np.float64)
+            hand = np.asarray(self.base.h5_file[col][:], dtype=np.float64)
+            check_hand_column(hand, col)
+            self._hand = hand
         return self.fovea.xy(self._hand[np.asarray(rows)])
 
     def _painter(self, ep: int):
@@ -216,6 +218,15 @@ class FrameClips(torch.utils.data.Dataset):
             return out
 
         return paint
+
+
+def check_hand_column(hand: np.ndarray, col: str) -> None:
+    """I07 fovea: every row of the hand column must be finite. One NaN row would make a whole
+    batch's notes NaN (the projector's BatchNorm mixes the batch), so refuse at load, naming rows."""
+    bad = np.flatnonzero(~np.isfinite(hand.reshape(len(hand), -1)).all(-1))
+    if len(bad):
+        raise ValueError(f"data.fovea: column {col!r} has {len(bad)} non-finite row(s), first rows "
+                         f"{bad[:5].tolist()}; the fovea needs a finite hand position on every frame")
 
 
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
