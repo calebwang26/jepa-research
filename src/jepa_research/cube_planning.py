@@ -384,7 +384,7 @@ def summarize_audit(res: dict) -> dict:
 def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 25,
                  cache_dir: str | None = None, dataset_name: str = "cube_single_expert",
                  video_dir: Path | None = None, log=print, only=None, distractor=None, fovea=None,
-                 budget: int | None = None, track: bool = False, audit: bool = False) -> dict:
+                 budget: int | None = None, track: bool = False, audit: bool = False, action_prior=None) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
     only: positions in the sampled list to run (default all). With `only`, every
@@ -397,9 +397,21 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     budget: env steps allowed per episode (default LeWM's 50). track: record per episode the
     closest gripper-cube distance and the first contact step (ReachTracker; diagnostic).
     audit: score CEM's vs the expert's plan and measure the dream-vs-reality gap of the executed plan
-    (PlanAudit; diagnostic, adds per-episode cost_*/gap_k*/expert_err_k* columns)."""
+    (PlanAudit; diagnostic, adds per-episode cost_*/gap_k*/expert_err_k* columns).
+    action_prior: a prior_cem.PriorSpec (I20): plan with prior_cem.PriorCEMSolver and an ActionPrior fitted
+    on the recording's action blocks WITHOUT the planning episodes (refused otherwise). None = stock CEM,
+    the solver LeWM's config names (the default path is untouched)."""
     if audit and distractor is not None:
         raise ValueError("audit=True is for clean planning; the distractor run would encode painted frames")
+    if action_prior is not None:
+        from .prior_cem import PriorSpec
+
+        if not isinstance(action_prior, PriorSpec):
+            raise TypeError(f"action_prior must be a prior_cem.PriorSpec, got {type(action_prior).__name__}")
+        if policy == "random":
+            raise ValueError("action_prior changes the planner; the random policy does not plan")
+        if distractor is not None:
+            raise ValueError("action_prior is for clean planning (I20); plan the distractor separately")
     os.environ.setdefault("MUJOCO_GL", "egl")
     import hdf5plugin  # noqa: F401
     import hydra
@@ -462,7 +474,12 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         # (68% -> 54% on the same 50 episodes).
         if model is None:
             return swm.policy.RandomPolicy()
-        solver = hydra.utils.instantiate(cfg.solver, model=model)
+        if prior is None:
+            solver = hydra.utils.instantiate(cfg.solver, model=model)
+        else:  # I20: LeWM's CEM settings, with the action prior
+            from .prior_cem import make_prior_solver
+
+            solver = make_prior_solver(OmegaConf.to_container(cfg.solver, resolve=True), model, prior, action_prior)
         if audit is not None:
             audit.wrap_solver(solver)
         kw = dict(solver=solver, config=swm.PlanConfig(**cfg.plan_config), process=process, transform=transform)
@@ -483,13 +500,27 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     start = dataset.get_row_data(idx)
     goal = dataset.get_row_data(idx + cfg.eval.goal_offset_steps)
 
+    action_stats = prior = None
+    if (audit or action_prior is not None) and model is not None:
+        from jepa_research.action_prior import ActionPrior, fit_action_stats
+
+        # recorded action blocks, normalised as the planner's; the planning episodes are excluded
+        plan_eps = np.unique(start[ep_col])
+        action_stats = fit_action_stats(process["action"].transform(dataset.get_col_data("action")),
+                                        dataset.get_col_data(ep_col), exclude=plan_eps,
+                                        block=cfg.plan_config.action_block)
+        log(f"  action statistics from {action_stats.n_blocks} blocks ({len(action_stats.fit_episodes)} "
+            f"episodes, none of the {len(plan_eps)} planning episodes; q99 distance {action_stats.q99:.1f})")
+        if action_prior is not None:
+            prior = ActionPrior(action_stats, plan_eps)  # refuses statistics that saw a planning episode
+            log(f"  planner: CEM with action prior {action_prior.as_dict()}")
+
     # Batches: each episode is a separate simulator process, and 200 at once exhausted
     # a 16 GB machine. Each batch gets a fresh World and policy.
     if video_dir is not None:
         Path(video_dir).mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     succ, end_pos, end_yaw, reach_cm, first_contact, audits = [], [], [], [], [], []
-    action_stats = None
     pos = np.arange(len(idx)) if only is None else np.asarray(only, dtype=int)
     for b in range(0, len(pos), batch):
         sl = pos[b : b + batch]
@@ -499,15 +530,6 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
             painter = PlanningPainter(distractor, start[ep_col][sl], start["step_idx"][sl], cfg.eval.goal_offset_steps)
         tracker = ReachTracker(len(sl)) if track and model is not None else None
         auditor = None
-        if audit and model is not None and action_stats is None:
-            from jepa_research.action_prior import fit_action_stats
-
-            # recorded action blocks, normalised as the planner's; the 200 planning episodes are excluded
-            action_stats = fit_action_stats(process["action"].transform(dataset.get_col_data("action")),
-                                            dataset.get_col_data(ep_col), exclude=np.unique(start[ep_col]),
-                                            block=cfg.plan_config.action_block)
-            log(f"  audit: action statistics from {action_stats.n_blocks} blocks "
-                f"({len(action_stats.fit_episodes)} episodes; q99 distance {action_stats.q99:.1f})")
         if audit and model is not None:
             auditor = PlanAudit(model, dataset, idx[sl], process,
                                 edits=[PlanningFovea(fovea)] if fovea is not None else (),
@@ -576,3 +598,27 @@ def write_episodes_csv(res: dict, path: Path) -> None:
                         f"{res['rel_yaw_deg'][i]:.1f}", f"{res['goal_yaw_change_deg'][i]:.1f}",
                         f"{res['move_cm'][i]:.1f}", int(res["lifted_at_start"][i]), int(res["contact_at_start"][i]),
                         *(f"{res[c][i]:.1f}" for c in end), *(f"{res[c][i]:.4g}" for c in aud)])
+
+
+def summarize_contact(success, facts) -> dict:
+    """Must-move success split by whether the gripper touches the cube at the start (I20's target: the
+    no-contact episodes are where the planner exploits the model; see results/phase3/README.md)."""
+    s = np.asarray(success, bool)
+    move = np.asarray(facts["move_cm"], float) > MOVE_CM
+    contact = np.asarray(facts["contact_at_start"]).astype(bool)
+    out = {}
+    for name, m in (("must_move_contact", move & contact), ("must_move_nocontact", move & ~contact)):
+        out[f"plan/{name}/success"] = float(s[m].mean()) if m.any() else float("nan")
+        out[f"plan/{name}/n"] = int(m.sum())
+    return out
+
+
+def read_episodes_csv(path: Path) -> dict:
+    """The columns summarize_contact needs, from a planning_episodes*.csv written by write_episodes_csv."""
+    import csv
+
+    with open(path, newline="") as f:
+        rows = list(csv.DictReader(f))
+    return {"success": np.array([int(r["success"]) for r in rows], bool),
+            "move_cm": np.array([float(r["move_cm"]) for r in rows]),
+            "contact_at_start": np.array([int(r["contact_at_start"]) for r in rows], bool)}
