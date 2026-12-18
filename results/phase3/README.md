@@ -100,3 +100,11 @@ Episodes counted: about 8 to 15 successes per block and 17 failures; successes d
 These numbers are now computed for every scored run (`plan/audit/*` in metrics.json, five of them in summary.md):
 - `plan/audit/expert_rank`: the share of episodes where the expert's plan beats CEM's on the model's own cost. Higher means the model ranks the true plan better.
 - `plan/audit/gap_k1_over_onestep_failure`: how far reality leaves the dream after the first block on failed episodes.
+
+## Slow block (seed 0): IDM + slow vs IDM, plain + slow vs plain (scored 2026-12-18)
+
+- **IDM + slow (idm-slow-s0)** is better than idm-s0 on every row at n = 1: planning 79.0 / 66.4 / 62.5 vs 75.5 / 60.8 / 54.2, turn pose15 60% vs 48%, and drift pos_self 2.01 vs 2.53 cm, below all three IDM seeds.
+  - **The planning gain alone is not significant.** Episode by episode, it solves 12 that idm-s0 does not and loses 5 (exact sign test p = 0.14).
+  - **The drift drop is the firmer part.** On the 43 no-contact must-move episodes: 33% vs 21%.
+  - Seeds 1 and 2 are training.
+- **Plain + slow (none-slow-s0)** has the steadiest dream of any run (pos_self 1.08 cm), but plans worse than none-s0 (61.5 vs 66.0; 10 wins, 19 losses, p = 0.14). The note still carries no cube yaw, so steadier dreams don't help without IDM.

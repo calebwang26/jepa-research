@@ -5,11 +5,13 @@ cube-sigreg-bc-s0
 cube-sigreg-idmshuf-s0
 cube-sigreg-none-slow-s0
 cube-sigreg-idm-slow-s0
+cube-sigreg-idm-s2-sleep
+cube-sigreg-idm-s2-nap
+cube-sigreg-idm-slow-s1
+cube-sigreg-idm-slow-s2
 cube-sigreg-idm-prog-s0
 cube-sigreg-none-prog-s0
 cube-sigreg-idm-slow-prog-s0
-cube-sigreg-idm-s2-sleep
-cube-sigreg-idm-s2-nap
 cube-sigreg-none-ddrift-s0
 cube-sigreg-idm-ddrift-s0
 cube-sigreg-idm-fovea-s0
