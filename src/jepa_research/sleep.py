@@ -129,7 +129,7 @@ class SleepTrainer(Trainer):
         self.model.to(self.device)
         for m in self.frozen():
             m.requires_grad_(False)
-        self.ema, self.terms = None, torch.nn.ModuleList()
+        self.ema, self.terms, self.cons = None, torch.nn.ModuleList(), None  # no slow averages while sleeping
 
         self.params = [p for p in self.model.parameters() if p.requires_grad]
         self.clip_groups = [self.params]
