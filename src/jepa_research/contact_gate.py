@@ -27,6 +27,12 @@ changes it doesn't want to route into the body block. That is the point of the p
 encoder, not the gate, has to move whatever changes without contact (the arm) into the body
 block. detach_gate=false lets the prediction loss train the gate too (a softer prior).
 
+What the contact BCE trains (regularizers/body.py, ContactTerm): the head reads z_t and
+act_emb_t, so by default the BCE also reaches the encoder, projector and action encoder: the
+whole note is supervised by the gripper contact sensor, not only the gate.
+predictor.contact_gate.detach_inputs=true limits it to the gate head. The gate head only ever
+sees real notes in training; in the planner it reads imagined ones it was never trained on.
+
 Initialisation: the head's last layer starts with zero weights and bias `init_bias` (4.0:
 g = 0.982), so training starts as (almost) the plain predictor and the gate closes only as
 the head learns where contact isn't. Gates that start shut can stay shut (prior work:

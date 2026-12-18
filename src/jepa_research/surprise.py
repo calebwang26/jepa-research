@@ -87,6 +87,13 @@ class WeightedClips(torch.utils.data.Dataset):
         self.dataset, self.weights = dataset, torch.as_tensor(weights)
         self.clip_indices = dataset.clip_indices
 
+    def __getattr__(self, name: str):
+        """Unknown attributes (frame_rows, which the eval's clip_states reads) are the wrapped dataset's.
+        `dataset` is guarded so unpickling in a DataLoader worker can't recurse."""
+        if name == "dataset" or name.startswith("__"):
+            raise AttributeError(name)
+        return getattr(self.dataset, name)
+
     def __len__(self) -> int:
         return len(self.dataset)
 
