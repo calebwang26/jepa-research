@@ -438,6 +438,7 @@ class PlanAudit:
         return r
 
 
+PROPOSAL_AUDIT_COLS = ("cost_head_0", "cost_cem_0", "cost_head_1", "cost_cem_1")  # = proposal.AUDIT_COLS
 AUDIT_COLS = ("cost_cem", "cost_expert", "cost_zero", "real_goal_gap", "ood_cem", "ood_expert", "ood_cem_q99frac", *(f"gap_k{j}" for j in range(1, 6)), *(f"expert_err_k{j}" for j in range(1, 6)))
 
 
@@ -547,8 +548,10 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     starting mean at EVERY solve from the current and goal notes (proposal.ProposalInit). proposal_mode:
     'init' = CEM starts at the head's plan; 'only' = execute the head's plan, no search (imitation control);
     'shuffled' = CEM starts at the plan for another env of the batch (control); 'shuffled_goal' = own
-    current note, the partner env's goal note (control: does the plan use the goal?). Needs start_episodes, all
-    held out from the head's training."""
+    current note, the partner env's goal note (control: does the plan use the goal?); 'zero' = execute an all-zero
+    plan, no search (do-nothing control). Needs start_episodes, all held out from the head's training. With
+    'init', adds per-episode cost_head_<j>/cost_cem_<j> (proposal.AUDIT_COLS): the model's cost of the head's
+    plan and of CEM's returned plan at the episode's first (j=0) and second (j=1, the replan at step 25) solve."""
     if proposal is None and proposal_mode != "init":
         raise ValueError("proposal_mode only applies with a proposal head")
     if proposal is not None:
@@ -688,7 +691,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     if video_dir is not None:
         Path(video_dir).mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    succ, end_pos, end_yaw, reach_cm, first_contact, audits = [], [], [], [], [], []
+    succ, end_pos, end_yaw, reach_cm, first_contact, audits, prop_audits = [], [], [], [], [], [], []
     action_stats = None
     pos = np.arange(len(idx)) if only is None else np.asarray(only, dtype=int)
     for b in range(0, len(pos), batch):
@@ -721,7 +724,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         if head is not None:
             from .proposal import ProposalInit
 
-            prop = ProposalInit(head, model, proposal_mode)
+            prop = ProposalInit(head, model, proposal_mode, n_envs=len(sl))
         world.set_policy(make_policy(painter, tracker, auditor, oracle, prop))
         metrics = world.evaluate(
             dataset=dataset, start_steps=start["step_idx"][sl].tolist(), goal_offset=cfg.eval.goal_offset_steps,
@@ -733,6 +736,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         if auditor is not None:
             auditor.finish()
             audits.append(auditor.result())
+        if prop is not None and proposal_mode == "init":
+            prop_audits.append(prop.audit_result())
         if tracker is not None:
             reach_cm.append(tracker.min_cm.copy())
             first_contact.append(tracker.first_contact.copy())
@@ -758,6 +763,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         out["first_contact_step"] = np.concatenate(first_contact)
     for k in (audits[0] if audits else {}):
         out[k] = np.concatenate([a[k] for a in audits])
+    for k in (prop_audits[0] if prop_audits else {}):
+        out[k] = np.concatenate([a[k] for a in prop_audits])
     return out
 
 
@@ -777,7 +784,7 @@ def write_episodes_csv(res: dict, path: Path) -> None:
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
         end = [c for c in ("final_dist_cm", "final_yaw_err_deg") if c in res]
-        aud = [c for c in AUDIT_COLS if c in res]
+        aud = [c for c in (*AUDIT_COLS, *PROPOSAL_AUDIT_COLS) if c in res]
         w.writerow(["row", "episode", "start_step", "success", "rel_yaw_deg", "goal_yaw_change_deg",
                     "move_cm", "lifted_at_start", "contact_at_start", *end, *aud])
         for i in range(len(res["row"])):

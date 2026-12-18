@@ -34,6 +34,13 @@ class NoteModel(torch.nn.Module):
         info["emb"] = self.p * px.reshape(*px.shape[:2], -1)[..., :D]
         return info
 
+    def get_cost(self, info_dict, candidates):
+        """LeWM's call shape: info values (envs, candidates, ...), candidates (envs, S, horizon, D) -> (envs, S).
+        Cost = plan size + the env's first pixel, so a wrong env slice shows."""
+        b, s = candidates.shape[:2]
+        assert info_dict["pixels"].shape[:2] == (b, s) and info_dict["goal"].shape[:2] == (b, s)
+        return candidates.pow(2).sum((-2, -1)) + info_dict["pixels"].reshape(b, s, -1)[..., 0]
+
 
 def head(seed=0):
     torch.manual_seed(seed)
@@ -346,6 +353,285 @@ def test_proposal_eval_script_parses_and_rejects_unknown_modes():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     a = mod.parse(["--run", "r", "--h5", "x.h5", "--out", "o"])
-    assert a.modes.split(",") == ["blind", "init", "only", "shuffled", "shuffled_goal"] and a.num_eval == 200
+    assert a.modes.split(",") == ["blind", "init", "only", "shuffled", "shuffled_goal"] and a.num_eval == 200  # no zero
+    assert a.random_init is None
     with pytest.raises(SystemExit):
         mod.parse(["--run", "r", "--h5", "x.h5", "--out", "o", "--modes", "blind,oracle"])
+
+
+# ----------------------------------------------------------------------------- frame cache (reader side)
+
+
+def make_cache(d, frames_by_row: dict, done=True):
+    """Write a frame cache the way the builder does: rows.npy (sorted), frames.u8 in that order, DONE."""
+    d.mkdir(parents=True, exist_ok=True)
+    rows = np.array(sorted(frames_by_row), dtype=np.int64)
+    np.save(d / "rows.npy", rows)
+    mm = np.stack([frames_by_row[int(r)] for r in rows]) if len(rows) else np.zeros((0,), np.uint8)
+    mm.astype(np.uint8).tofile(d / "frames.u8")
+    if done:
+        (d / "DONE").touch()
+    return d
+
+
+def test_frame_cache_reads_any_order_with_repeats_and_refuses_missing_rows(tmp_path):
+    from jepa_research.frame_cache import FrameCache
+
+    rng = np.random.default_rng(0)
+    src = {r: rng.integers(0, 256, (16, 16, 3), dtype=np.uint8) for r in (3, 7, 10, 20, 41)}
+    c = FrameCache(make_cache(tmp_path / "c", src), frame_shape=(16, 16, 3))
+    q = np.array([20, 3, 20, 41, 7])
+    got = c[q]
+    assert got.shape == (5, 16, 16, 3) and got.dtype == np.uint8 and len(c) == 5
+    assert all(np.array_equal(got[i], src[int(r)]) for i, r in enumerate(q))
+    assert np.array_equal(c[10], src[10])
+    with pytest.raises(KeyError, match=r"2 rows are not in the frame cache .*\[4, 8\]"):
+        c[np.array([3, 4, 8, 4])]
+    with pytest.raises(FileNotFoundError, match="DONE"):
+        FrameCache(make_cache(tmp_path / "half", src, done=False), frame_shape=(16, 16, 3))
+    with pytest.raises(ValueError, match="bytes"):
+        FrameCache(tmp_path / "c")  # default 224x224x3 frames: the file is the wrong size
+
+
+class RecordingPixels:
+    """Stands in for a frame cache: serves the h5's frames and records which rows were asked for."""
+
+    def __init__(self, h5):
+        with h5py.File(h5, "r") as f:
+            self.px = f["pixels"][:]
+        self.asked = []
+
+    def positions(self, rows):
+        return np.asarray(rows)
+
+    def __getitem__(self, rows):
+        self.asked.append(np.asarray(rows).copy())
+        return self.px[np.asarray(rows)]
+
+
+def test_proposal_rows_are_exactly_the_rows_training_encodes(tmp_path, monkeypatch):
+    from jepa_research import evaluation
+    from jepa_research.proposal import proposal_rows
+
+    h5 = tiny_h5(tmp_path / "rec.h5")
+    seen = []
+    real = evaluation.encode_frames_h5
+
+    def spy(model, h5_path, episodes, stride, *a, **kw):
+        with h5py.File(h5_path, "r") as f:
+            ln, off = f["ep_len"][:], f["ep_offset"][:]
+        seen.append(np.concatenate([off[e] + np.arange(0, ln[e], stride) for e in episodes]))
+        return real(model, h5_path, episodes, stride, *a, **kw)
+
+    monkeypatch.setattr(evaluation, "encode_frames_h5", spy)
+    kw = dict(max_pairs=10, val_pairs=5, seed=3)  # caps that pick a subset of the episodes
+    rec = RecordingPixels(h5)
+    train_proposal(NoteModel(), h5, [1, 4, 6], tmp_path / "out", run_name="x", checkpoint="w.pt", img_size=16,
+                   hidden=8, depth=1, epochs=1, device="cpu", frame_cache=rec, log=lambda s: None, **kw)
+    want = proposal_rows(h5, [1, 4, 6], **kw)
+    assert np.array_equal(np.unique(np.concatenate(seen)), want)  # what encode_frames_h5 was asked to encode
+    assert np.array_equal(np.unique(np.concatenate(rec.asked)), want)  # and the frames really came from the cache
+    assert (np.diff(want) > 0).all() and len(want) < 8 * 12  # a strict subset of the recording
+    full = proposal_rows(h5, [1, 4, 6], max_pairs=None, val_pairs=None)
+    assert len(full) == 8 * 12  # no caps: every 5th frame of every episode
+
+
+def test_training_from_a_frame_cache_matches_training_from_the_h5(tmp_path):
+    from jepa_research.frame_cache import FrameCache
+    from jepa_research.proposal import proposal_rows
+
+    h5 = tiny_h5(tmp_path / "rec.h5")
+    kw = dict(run_name="x", checkpoint="w.pt", img_size=16, hidden=8, depth=1, epochs=2, max_pairs=20,
+              val_pairs=None, device="cpu", log=lambda s: None)
+    rows = proposal_rows(h5, [1, 4], max_pairs=20, val_pairs=None)
+    with h5py.File(h5, "r") as f:
+        px = f["pixels"][:]
+    cache = FrameCache(make_cache(tmp_path / "cache", {int(r): px[r] for r in rows}), frame_shape=(16, 16, 3))
+    a, ma = train_proposal(NoteModel(), h5, [1, 4], tmp_path / "a", **kw)
+    b, mb = train_proposal(NoteModel(), h5, [1, 4], tmp_path / "b", frame_cache=cache, **kw)
+    assert all(torch.equal(x, y) for x, y in zip(a.state_dict().values(), b.state_dict().values()))
+    assert ma == mb
+    short = FrameCache(make_cache(tmp_path / "short", {int(r): px[r] for r in rows[:-1]}), frame_shape=(16, 16, 3))
+    with pytest.raises(KeyError, match="not in the frame cache"):  # refused before any encoding
+        train_proposal(NoteModel(), h5, [1, 4], tmp_path / "c", frame_cache=short, **kw)
+
+
+# ----------------------------------------------------------------------------- random-encoder control
+
+
+def tiny_lewm():
+    from jepa_research.lewm import build_model, model_config
+    from jepa_research.train import load_config
+
+    torch.manual_seed(0)
+    m = build_model(model_config(load_config([str(REPO_ROOT / "configs" / "smoke.yaml")]), 2)).eval()
+    with torch.no_grad():  # look "trained": no parameter at its init value (LayerNorm weights are not all ones)
+        for p in m.parameters():
+            p.add_(torch.randn_like(p) * 0.1)
+        for mod in m.modules():
+            if isinstance(mod, torch.nn.BatchNorm1d):
+                mod.running_mean.add_(1.0)
+    return m
+
+
+def test_randomize_encoder_resets_the_note_parts_only_and_is_deterministic():
+    from jepa_research.proposal import ENCODER_PARTS, randomize_encoder
+
+    m = tiny_lewm()
+    before = {k: v.clone() for k, v in m.state_dict().items()}
+    names = randomize_encoder(m, 5)
+    after = m.state_dict()
+    enc = [k for k, _ in m.named_parameters() if k.split(".")[0] in ENCODER_PARTS]
+    assert sorted(names) == sorted(enc) and any("cls_token" in k for k in enc) and any("position" in k for k in enc)
+    assert all(not torch.equal(before[k], after[k]) for k in enc)  # every note-making weight changed
+    rest = [k for k in after if k.split(".")[0] not in ENCODER_PARTS]
+    assert rest and all(torch.equal(before[k], after[k]) for k in rest)  # predictor, action encoder: as trained
+    bn = [k for k in after if k.startswith("projector") and k.endswith("running_mean")]
+    assert bn and all(torch.equal(after[k], torch.zeros_like(after[k])) for k in bn)  # untrained BN statistics
+    cls = next(v for k, v in after.items() if "cls_token" in k)
+    assert 0.01 < float(cls.std()) < 0.04  # normal(0, 0.02)
+    again = tiny_lewm()
+    randomize_encoder(again, 5)
+    assert all(torch.equal(after[k], v) for k, v in again.state_dict().items())  # same seed: same weights
+    other = tiny_lewm()
+    randomize_encoder(other, 6)
+    assert not all(torch.equal(after[k], other.state_dict()[k]) for k in enc)
+    x = torch.randn(2, 1, 3, 56, 56)
+    with torch.no_grad():
+        assert not torch.allclose(tiny_lewm().encode({"pixels": x})["emb"], m.encode({"pixels": x})["emb"])
+    with pytest.raises(AttributeError, match="no .encoder"):
+        randomize_encoder(NoteModel(), 0)
+
+
+def test_random_init_only_tags_the_head_and_reads_the_same_frames(tmp_path):
+    h5 = tiny_h5(tmp_path / "rec.h5")
+    kw = dict(run_name="x", checkpoint="w.pt", img_size=16, hidden=8, depth=1, epochs=1, max_pairs=20,
+              val_pairs=None, device="cpu", log=lambda s: None)
+    ra, rb = RecordingPixels(h5), RecordingPixels(h5)
+    a, ma = train_proposal(NoteModel(), h5, [1, 4], tmp_path / "a", frame_cache=ra, **kw)
+    b, mb = train_proposal(NoteModel(), h5, [1, 4], tmp_path / "b", frame_cache=rb, random_init=7, **kw)
+    assert ma["random_init"] is None and mb["random_init"] == 7
+    assert load_proposal(tmp_path / "b" / "proposal_head.pt").meta["random_init"] == 7
+    assert {k: v for k, v in ma.items() if k != "random_init"} == {k: v for k, v in mb.items() if k != "random_init"}
+    assert all(np.array_equal(x, y) for x, y in zip(ra.asked, rb.asked))
+    assert all(torch.equal(x, y) for x, y in zip(a.state_dict().values(), b.state_dict().values()))
+
+
+def load_script(name):
+    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / "scripts" / "diag" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_proposal_eval_random_init_allows_only_head_only_modes():
+    mod = load_script("proposal_eval")
+    base = ["--run", "r", "--h5", "x.h5", "--out", "o"]
+    a = mod.parse([*base, "--random-init", "3"])
+    assert a.random_init == 3 and a.modes == "only,zero" and a.frame_cache is None
+    assert mod.parse([*base, "--modes", "zero,blind", "--frame-cache", "/c"]).frame_cache == "/c"
+    for bad in ("init", "blind", "only,shuffled", "shuffled_goal"):
+        with pytest.raises(SystemExit):
+            mod.parse([*base, "--random-init", "3", "--modes", bad])
+    h = mod.headline({"plan/all/success_pose15": 0.5, "plan/turn_needed/success_pose15": 0.25,
+                      "plan/turn_needed/yaw_err_end_median": 12.0})
+    assert h["success_pose15_all"] == 0.5 and h["success_pose15_turn_needed"] == 0.25
+    assert h["yaw_err_end_median_turn_needed"] == 12.0 and np.isnan(h["success_pose15_must_move"])
+
+
+def test_frame_cache_rows_script_parses():
+    a = load_script("frame_cache_rows").parse(["--run", "r", "--h5", "x.h5", "--out", "rows.npy"])
+    assert (a.stride, a.max_pairs, a.val_pairs, a.head_seed) == (5, 200_000, 20_000, 0)  # = proposal_eval's
+
+
+# ----------------------------------------------------------------------------- do-nothing mode
+
+
+def test_proposal_zero_executes_zeros_without_search_or_notes():
+    class NoNotes(NoteModel):
+        def encode(self, info):
+            raise AssertionError("zero mode must not compute notes")
+
+    h = head()
+    h.forward = lambda *a: (_ for _ in ()).throw(AssertionError("zero mode must not run the head"))
+    base = RecordingSolver()
+    out = ProposalInit(h, NoNotes(), "zero").wrap(base).solve(info([1, 2, 3]))
+    assert base.seen == [] and out["actions"].shape == (3, H, A) and not out["actions"].any()
+    assert torch.equal(out["mean"][0], out["actions"])
+
+
+# ----------------------------------------------------------------------------- init-mode cost audit
+
+
+def test_init_mode_records_the_cost_of_the_heads_and_cems_plan_per_env_and_solve():
+    from jepa_research.proposal import AUDIT_COLS
+
+    h, m = head().requires_grad_(False), NoteModel()
+    pi = ProposalInit(h, m, "init", n_envs=3)
+    s = pi.wrap(RecordingSolver())
+    x0 = info([1, 2, 3])
+    out0 = s.solve(x0)
+    x1 = info([2])  # the replan at step 25: env 1 only (the others succeeded)
+    x1["pixels"] = x1["pixels"] + 0.5
+    out1 = s.solve(x1)
+    r = pi.audit_result()
+    assert set(r) == set(AUDIT_COLS) and all(len(v) == 3 for v in r.values())
+    plan0 = h(*planner_notes(m, x0))
+    px0 = x0["pixels"][:, 0, 0]
+    assert np.allclose(r["cost_head_0"], (plan0.pow(2).sum((1, 2)) + px0).numpy(), rtol=1e-5)
+    assert np.allclose(r["cost_cem_0"], (out0["actions"].pow(2).sum((1, 2)) + px0).numpy(), rtol=1e-5)
+    assert not np.allclose(r["cost_head_0"], r["cost_cem_0"])  # CEM moved the plan
+    plan1 = h(*planner_notes(m, x1))
+    assert r["cost_head_1"][1] == pytest.approx(float(plan1.pow(2).sum() + x1["pixels"][0, 0, 0]), rel=1e-5)
+    assert r["cost_cem_1"][1] == pytest.approx(float(out1["actions"].pow(2).sum() + x1["pixels"][0, 0, 0]), rel=1e-5)
+    assert np.isnan(r["cost_head_1"][[0, 2]]).all() and np.isnan(r["cost_cem_1"][[0, 2]]).all()
+    # the audit never changes what is executed
+    plain = ProposalInit(h, m, "init").wrap(RecordingSolver()).solve(x0)
+    assert torch.equal(plain["actions"], out0["actions"])
+    # a first solve that is not the whole batch cannot be lined up with the episodes: NaN, not a guess
+    odd = ProposalInit(h, m, "init", n_envs=4)
+    odd.wrap(RecordingSolver()).solve(x0)
+    assert all(np.isnan(v).all() and len(v) == 4 for v in odd.audit_result().values())
+    for mode in ("only", "shuffled"):  # only 'init' audits
+        p = ProposalInit(h, m, mode, n_envs=3)
+        p.wrap(RecordingSolver()).solve(x0)
+        assert all(np.isnan(v).all() for v in p.audit_result().values())
+
+
+def test_write_episodes_csv_keeps_the_proposal_cost_columns(tmp_path):
+    import csv
+
+    from jepa_research.cube_planning import write_episodes_csv
+
+    n = 2
+    res = {"row": [5, 9], "episode": [1, 2], "start_step": [0, 4], "success": [True, False],
+           "rel_yaw_deg": np.zeros(n), "goal_yaw_change_deg": np.zeros(n), "move_cm": np.ones(n),
+           "lifted_at_start": [0, 0], "contact_at_start": [0, 0], "cost_head_0": np.array([1.5, 2.0]),
+           "cost_cem_0": np.array([1.0, 3.0]), "cost_head_1": np.array([np.nan, 0.5]),
+           "cost_cem_1": np.array([np.nan, 0.25])}
+    write_episodes_csv(res, tmp_path / "e.csv")
+    rows = list(csv.DictReader(open(tmp_path / "e.csv")))
+    assert rows[0]["cost_head_0"] == "1.5" and rows[1]["cost_cem_1"] == "0.25" and rows[0]["cost_cem_1"] == "nan"
+
+
+def test_corruption_report_lists_what_cem_spoiled():
+    from jepa_research.proposal import corruption_report
+
+    rows = [10, 20, 30, 40, 50]
+    facts = {"rows": rows, "move_cm": [1.0, 8.0, 8.0, 8.0, 8.0], "goal_yaw_change_deg": [0.0, 0.0, 20.0, 20.0, 0.0]}
+    only = {**facts, "success": [True, True, True, False, False]}
+    init = {**facts, "success": [True, False, False, True, False],
+            "audit": {"cost_head_0": [1, 2, 3, 4, 5], "cost_cem_0": [1, 1, 4, 3, 5],
+                      "cost_head_1": [np.nan, 2, 2, np.nan, 1], "cost_cem_1": [np.nan, 1, 3, np.nan, 1]}}
+    c = corruption_report(init, only)
+    assert (c["init_lost_vs_only"], c["init_won_vs_only"], c["lost_cem_cheaper"]) == (2, 1, 1)
+    e = {d["row"]: d for d in c["episodes"]}
+    assert set(e) == {20, 30} and e[20]["cem_cheaper"] and not e[30]["cem_cheaper"]
+    assert e[30]["turn_needed"] and not e[20]["turn_needed"] and e[20]["must_move"]
+    assert (e[20]["cost_head_0"], e[20]["cost_cem_0"], e[20]["cost_head_1"], e[20]["cost_cem_1"]) == (2, 1, 2, 1)
+    assert c["must_move"] == {"n": 4, "init_lost_vs_only": 2, "init_won_vs_only": 1, "lost_cem_cheaper": 1}
+    assert c["turn_needed"] == {"n": 2, "init_lost_vs_only": 1, "init_won_vs_only": 1, "lost_cem_cheaper": 0}
+    no_audit = corruption_report({k: v for k, v in init.items() if k != "audit"}, only)
+    assert all(np.isnan(d["cost_head_0"]) and not d["cem_cheaper"] for d in no_audit["episodes"])
+    with pytest.raises(ValueError, match="other start rows"):
+        corruption_report(init, {**only, "rows": rows[::-1]})

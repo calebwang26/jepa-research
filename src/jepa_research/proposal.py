@@ -32,8 +32,10 @@ import numpy as np
 import torch
 from torch import nn
 
-MODES = ("init", "only", "shuffled", "shuffled_goal")
+MODES = ("init", "only", "shuffled", "shuffled_goal", "zero")
 SHUFFLED = ("shuffled", "shuffled_goal")  # modes that borrow a partner env's notes
+NO_SEARCH = ("only", "zero")  # modes that execute a plan without calling CEM
+AUDIT_COLS = ("cost_head_0", "cost_cem_0", "cost_head_1", "cost_cem_1")  # mode 'init': per env, solves 0 and 1
 
 
 # ----------------------------------------------------------------------------- the head
@@ -118,6 +120,63 @@ def choose_episodes(ep_len, episodes, stride: int, goal_offset: int, plan_steps:
     counts = np.array([len(pair_starts(ep_len[e], stride, goal_offset, plan_steps)) for e in order])
     k = int(np.searchsorted(np.cumsum(counts), max_pairs)) + 1
     return np.sort(order[:k])
+
+
+def frame_rows(ep_len, ep_offset, episodes, stride: int) -> np.ndarray:
+    """The h5 rows encode_frames_h5 reads for these episodes: every `stride`-th frame, episode by episode."""
+    eps = np.asarray(episodes, dtype=np.int64)
+    if len(eps) == 0:
+        return np.zeros(0, np.int64)
+    return np.concatenate([int(ep_offset[e]) + np.arange(0, int(ep_len[e]), stride) for e in eps]).astype(np.int64)
+
+
+def split_episodes(ep_len, val_episodes, train_episodes=None) -> tuple[np.ndarray, np.ndarray]:
+    """(training episodes, held-out episodes) for the head, with the leakage checks. Training = every
+    recorded episode not held out (or `train_episodes`, which must not touch the held-out ones)."""
+    val = np.unique(np.asarray(list(val_episodes), dtype=np.int64))
+    if len(val) == 0:
+        raise ValueError("no validation episodes given: the head must be trained with them held out")
+    all_eps = np.arange(len(ep_len))
+    if not np.isin(val, all_eps).all():
+        raise ValueError("some validation episodes are not in the recording")
+    if train_episodes is None:
+        train_episodes = np.setdiff1d(all_eps, val)
+    train = np.unique(np.asarray(list(train_episodes), dtype=np.int64))
+    leak = np.intersect1d(train, val)
+    if len(leak):
+        raise ValueError(f"{len(leak)} validation episodes are in the training set (e.g. {leak[:5].tolist()}); "
+                         "the head must never see a held-out episode")
+    return train, val
+
+
+def encoded_episodes(ep_len, val_episodes, *, stride: int, goal_offset: int, horizon: int, block: int,
+                     max_pairs: int | None, val_pairs: int | None, seed: int,
+                     train_episodes=None) -> tuple[np.ndarray, np.ndarray]:
+    """The episodes train_proposal encodes: (training ones, held-out ones), each capped by choose_episodes
+    with the head's seed. One function for train_proposal and proposal_rows, so a frame cache built from
+    proposal_rows holds exactly the frames training will ask for."""
+    train, val = split_episodes(ep_len, val_episodes, train_episodes)
+    plan_steps = horizon * block
+    return (choose_episodes(ep_len, train, stride, goal_offset, plan_steps, max_pairs, seed),
+            choose_episodes(ep_len, val, stride, goal_offset, plan_steps, val_pairs, seed))
+
+
+def proposal_rows(h5_path, val_episodes, *, stride: int = 5, goal_offset: int = 25, horizon: int = 5,
+                  block: int = 5, max_pairs: int | None = 200_000, val_pairs: int | None = 20_000, seed: int = 0,
+                  train_episodes=None) -> np.ndarray:
+    """Sorted, unique h5 rows whose frames train_proposal (same arguments) will encode, training and
+    held-out together: the rows to put in a frame cache (frame_cache.FrameCache). Reads only ep_len and
+    ep_offset from the h5, so it is instant."""
+    import h5py
+    import hdf5plugin  # noqa: F401
+
+    with h5py.File(Path(h5_path).expanduser(), "r") as f:
+        ep_len, ep_offset = f["ep_len"][:], f["ep_offset"][:]
+    tr, va = encoded_episodes(ep_len, val_episodes, stride=stride, goal_offset=goal_offset, horizon=horizon,
+                              block=block, max_pairs=max_pairs, val_pairs=val_pairs, seed=seed,
+                              train_episodes=train_episodes)
+    return np.unique(np.concatenate([frame_rows(ep_len, ep_offset, tr, stride),
+                                     frame_rows(ep_len, ep_offset, va, stride)]))
 
 
 def build_pairs(z: np.ndarray, rows: np.ndarray, ep_len, ep_offset, episodes, actions, mean, scale, *,
@@ -229,47 +288,101 @@ def check_fingerprint(meta: dict, model) -> None:
                          "train it on this checkpoint")
 
 
+# ----------------------------------------------------------------------------- random-encoder control
+
+
+ENCODER_PARTS = ("encoder", "projector")  # what JEPA.encode runs to make a note: ViT CLS token -> projector MLP
+
+
+@torch.no_grad()
+def randomize_encoder(model, seed: int) -> list[str]:
+    """Control: re-initialise the parts that make the note (model.encoder + model.projector) the way an
+    untrained model of the same architecture starts, under torch.manual_seed(seed): reset_parameters() on
+    every submodule that has one (Linear, Conv2d, LayerNorm, BatchNorm incl. its running statistics), and
+    normal(0, 0.02) for the remaining bare parameters (the ViT's CLS token, position embeddings, mask
+    token). The predictor and action encoder are left as trained (planning modes that use them are refused
+    with a random encoder). Done on CPU, so the same seed gives the same weights on any machine. Returns the
+    names of the parameters re-initialised."""
+    mods = []
+    for part in ENCODER_PARTS:
+        mod = getattr(model, part, None)
+        if mod is None:
+            raise AttributeError(f"model has no .{part}: cannot re-initialise its note-making parts")
+        mods.append((part, mod, next(mod.parameters()).device))
+    torch.manual_seed(int(seed))
+    touched = []
+    for part, mod, dev in mods:
+        mod.to("cpu")
+        for m in mod.modules():
+            if callable(getattr(m, "reset_parameters", None)):
+                m.reset_parameters()
+        for m in mod.modules():
+            if not callable(getattr(m, "reset_parameters", None)):
+                for prm in m.parameters(recurse=False):
+                    prm.normal_(0.0, 0.02)
+        mod.to(dev)
+        touched += [f"{part}.{n}" for n, _ in mod.named_parameters()]
+    return touched
+
+
 # ----------------------------------------------------------------------------- train on a recording
+
+
+def run_val_episodes(run_dir, h5_path) -> tuple:
+    """(run config, the trainer's validation episodes) for a run folder, computed as proposal_eval does
+    (ev.val_episodes on the run's own data split, the recording at h5_path)."""
+    from omegaconf import OmegaConf
+
+    from . import evaluation as ev
+    from .data import load_dataset
+
+    cfg = OmegaConf.load(Path(run_dir) / "config.yaml")
+    cfg.data.dataset.name = str(h5_path)
+    if cfg.get("surprise"):
+        cfg.surprise.enabled = False  # weights only matter for training
+    return cfg, ev.val_episodes(load_dataset(cfg), cfg)
+
 
 
 def train_proposal(model, h5_path, val_episodes, out_dir, *, run_name: str, checkpoint: str, img_size: int,
                    goal_offset: int = 25, horizon: int = 5, block: int = 5, stride: int = 5,
                    max_pairs: int | None = 200_000, val_pairs: int | None = 20_000, train_episodes=None,
                    hidden: int = 512, depth: int = 3, epochs: int = 30, batch: int = 1024, lr: float = 1e-3,
-                   seed: int = 0, device="cpu", encode_batch: int = 256, log=print) -> tuple[ProposalHead, dict]:
+                   seed: int = 0, device="cpu", encode_batch: int = 256, frame_cache=None,
+                   random_init: int | None = None, log=print) -> tuple[ProposalHead, dict]:
     """Train the head on the frozen notes of `model` (eval mode, never updated) and write
     <out_dir>/proposal_head.pt + proposal_head.json. Training episodes = every recorded episode not in
     val_episodes (or `train_episodes`, which must not touch val_episodes). Frames are encoded every
-    `stride` rows, episode batch by batch (encode_frames_h5), so pixels are never all in memory."""
+    `stride` rows, episode batch by batch (encode_frames_h5), so pixels are never all in memory.
+    frame_cache: a frame_cache.FrameCache (or its directory) holding at least proposal_rows(...) with the
+    same arguments; frames are read from it instead of decoding the h5 (same frames, much faster).
+    random_init: only RECORDED in the meta (the caller re-initialised the encoder with randomize_encoder
+    under this seed), so a random-encoder head can never be mistaken for a trained-encoder one."""
     import h5py
     import hdf5plugin  # noqa: F401
 
     from .evaluation import encode_frames_h5
 
-    val = np.unique(np.asarray(list(val_episodes), dtype=np.int64))
-    if len(val) == 0:
-        raise ValueError("no validation episodes given: the head must be trained with them held out")
+    if frame_cache is not None and not hasattr(frame_cache, "positions"):
+        from .frame_cache import FrameCache
+
+        frame_cache = FrameCache(frame_cache)
     with h5py.File(Path(h5_path).expanduser(), "r") as f:
         ep_len, ep_offset = f["ep_len"][:], f["ep_offset"][:]
         actions = f["action"][:]
-    all_eps = np.arange(len(ep_len))
-    if not np.isin(val, all_eps).all():
-        raise ValueError("some validation episodes are not in the recording")
-    if train_episodes is None:
-        train_episodes = np.setdiff1d(all_eps, val)
-    train_episodes = np.unique(np.asarray(list(train_episodes), dtype=np.int64))
-    leak = np.intersect1d(train_episodes, val)
-    if len(leak):
-        raise ValueError(f"{len(leak)} validation episodes are in the training set (e.g. {leak[:5].tolist()}); "
-                         "the head must never see a held-out episode")
+    train_eps, val_eps = encoded_episodes(ep_len, val_episodes, stride=stride, goal_offset=goal_offset,
+                                          horizon=horizon, block=block, max_pairs=max_pairs, val_pairs=val_pairs,
+                                          seed=seed, train_episodes=train_episodes)
+    val = split_episodes(ep_len, val_episodes, train_episodes)[1]
+    if frame_cache is not None:  # fail now, not after an hour of training, if a frame is missing
+        frame_cache.positions(np.concatenate([frame_rows(ep_len, ep_offset, e, stride) for e in (train_eps, val_eps)]))
     mean, scale = action_scaler(actions)
-    plan_steps = horizon * block
     kw = dict(stride=stride, goal_offset=goal_offset, horizon=horizon, block=block)
 
     def encode(eps, cap, tag):
-        eps = choose_episodes(ep_len, eps, stride, goal_offset, plan_steps, cap, seed)
-        d = encode_frames_h5(model, h5_path, eps, stride, img_size, device, batch=encode_batch, columns=())
-        rows = np.concatenate([ep_offset[e] + np.arange(0, ep_len[e], stride) for e in eps])
+        d = encode_frames_h5(model, h5_path, eps, stride, img_size, device, batch=encode_batch, columns=(),
+                             pixels=frame_cache)
+        rows = frame_rows(ep_len, ep_offset, eps, stride)
         p = build_pairs(d["z"], rows, ep_len, ep_offset, eps, actions, mean, scale, **kw)
         if cap is not None and len(p["row"]) > cap:
             keep = np.sort(np.random.default_rng(seed + 1).choice(len(p["row"]), cap, replace=False))
@@ -277,19 +390,20 @@ def train_proposal(model, h5_path, val_episodes, out_dir, *, run_name: str, chec
         log(f"  proposal {tag}: {len(p['row'])} pairs from {len(np.unique(p['episode']))} episodes")
         return p
 
-    tr = encode(train_episodes, max_pairs, "train")
+    tr = encode(train_eps, max_pairs, "train")
     if np.isin(tr["episode"], val).any():  # cannot happen; guards future edits
         raise AssertionError("a training pair comes from a validation episode")
     head = fit_head(tr["cur"], tr["goal"], tr["target"], hidden=hidden, depth=depth, epochs=epochs, batch=batch,
                     lr=lr, seed=seed, device=device, log=log)
     train_mean = tr["target"].mean(0)
-    va = encode(val, val_pairs, "held-out")
+    va = encode(val_eps, val_pairs, "held-out")
     report = {"train": regression_report(head, tr["cur"], tr["goal"], tr["target"], train_mean),
               "heldout": regression_report(head, va["cur"], va["goal"], va["target"], train_mean)}
     meta = {"idea": "I21 CEM proposal head", "run_name": run_name, "checkpoint": str(checkpoint),
             "h5": str(h5_path), "img_size": int(img_size), "goal_offset": int(goal_offset), "horizon": int(horizon),
             "block": int(block), "stride": int(stride), "max_pairs": max_pairs, "val_pairs": val_pairs,
             "seed": int(seed), "epochs": int(epochs), "lr": lr, "batch": int(batch), "head": head.config(),
+            "random_init": None if random_init is None else int(random_init),
             "action_mean": mean.tolist(), "action_scale": scale.tolist(),
             "action_norm": "sklearn StandardScaler over all non-NaN recorded action rows (= run_planning's)",
             "train_episodes_n": int(len(np.unique(tr["episode"]))), "train_episodes_hash": episodes_hash(tr["episode"]),
@@ -386,7 +500,14 @@ class ProposalInit:
     """Wraps solver.solve so EVERY solve starts from the head's plan (it replaces the policy's warm start).
 
     mode 'init':     CEM's initial mean = head(current note, goal note) per env; CEM refines as usual.
+                     Also audits every solve (AUDIT_COLS): the model's cost of the head's plan and of the plan
+                     CEM returns (what gets executed), per env, for its first and second solve. Diagnostic
+                     only: it never changes the plan.
     mode 'only':     pure imitation control: the head's plan is executed, no CEM search (solve not called).
+    mode 'zero':     do-nothing control: an all-zero plan in the planner's normalised action space, i.e. the
+                     recorded actions' MEAN action every step (near "hold still", not exactly: each channel sits
+                     at its average), executed without CEM, like 'only'.
+                     Needs the head only for its output shape. What does a plan that ignores the frames score?
     mode 'shuffled': control: CEM starts from the head's plan for ANOTHER env of the batch (fixed partner,
                      another episode when possible; its latest notes). Tests whether the proposal carries
                      episode/goal information or is just an average motion. Needs >= 2 envs per batch.
@@ -394,19 +515,26 @@ class ProposalInit:
                      (same partner rule and fallback as 'shuffled'). Tests whether the proposal uses the goal:
                      if it does as well as 'init', the head plans from the current frame alone.
     Must wrap OUTSIDE EpisodeSeeding: it hands a full-batch (n, horizon, D) mean, which EpisodeSeeding
-    slices per env; the plans are computed one env at a time, so 'init' and 'only' are batch independent."""
+    slices per env; the plans are computed one env at a time, so 'init' and 'only' are batch independent.
+    n_envs: the batch size; the audit's env order is the order of the first solve (every env replans at
+    t=0, like PlanAudit). Envs are identified across solves by (goal_ep_idx, goal_step_idx)."""
 
     KEYS = ("goal_ep_idx", "goal_step_idx")
 
-    def __init__(self, head: ProposalHead, model, mode: str = "init", seed: int = 0):
+    def __init__(self, head: ProposalHead, model, mode: str = "init", seed: int = 0, n_envs: int | None = None):
         if mode not in MODES:
             raise ValueError(f"proposal_mode must be one of {MODES}, got {mode!r}")
         self.head, self.model, self.mode, self.seed = head, model, mode, int(seed)
         self.partner, self.cache = None, {}
         self.solves = 0
+        self.n_envs = n_envs
+        self.audit_keys, self.audit_costs = None, {}  # env order; env key -> [(cost_head, cost_cem) per solve]
 
     @torch.no_grad()
     def plans(self, info_dict: dict) -> torch.Tensor:
+        if self.mode == "zero":  # no notes needed: the same plan whatever the frames
+            n = len(info_dict["pixels"])
+            return torch.zeros(n, self.head.horizon, self.head.act_dim)
         cur, goal = planner_notes(self.model, info_dict)
         if self.mode in SHUFFLED:
             missing = [k for k in self.KEYS if k not in info_dict]
@@ -430,6 +558,38 @@ class ProposalInit:
         out = [self.head(cur[i:i + 1].to(dev), goal[i:i + 1].to(dev)) for i in range(len(cur))]
         return torch.cat(out).float().cpu()
 
+    @torch.no_grad()
+    def audit(self, solver, info_dict: dict, head_plan: torch.Tensor, cem_plan: torch.Tensor) -> None:
+        """The planner's own cost (model.get_cost, called as CEM and PlanAudit call it: one env at a time,
+        info values expanded to (1, candidates, ...)) of the head's plan and of CEM's returned plan."""
+        if any(k not in info_dict for k in self.KEYS):
+            return  # no way to tell envs apart across solves: leave the columns NaN
+        keys = list(zip(*(_ids(info_dict, k).tolist() for k in self.KEYS)))
+        if self.audit_keys is None and (self.n_envs is None or len(keys) == self.n_envs):
+            self.audit_keys = keys
+        dev, dt = getattr(solver, "device", "cpu"), getattr(solver, "dtype", torch.float32)
+        cand = torch.stack([head_plan.to(dev, dt), cem_plan.to(dev, dt)], 1)  # (n, 2, horizon, D)
+        for i, k in enumerate(keys):
+            infos = {}
+            for name, v in info_dict.items():
+                if torch.is_tensor(v):
+                    v = v[i:i + 1].to(dev, dt if v.is_floating_point() else None)
+                    infos[name] = v.unsqueeze(1).expand(1, 2, *v.shape[1:])
+                elif isinstance(v, np.ndarray):
+                    infos[name] = np.repeat(v[i:i + 1][:, None], 2, axis=1)
+            c = self.model.get_cost(infos, cand[i:i + 1]).float().cpu().numpy().reshape(-1)
+            self.audit_costs.setdefault(k, []).append((float(c[0]), float(c[1])))
+
+    def audit_result(self) -> dict:
+        """AUDIT_COLS per env, in the order of the first solve; NaN where a solve did not happen (an env
+        that succeeded before the replan) or nothing was audited."""
+        n = self.n_envs if self.n_envs is not None else len(self.audit_keys or [])
+        out = {c: np.full(n, np.nan) for c in AUDIT_COLS}
+        for i, k in enumerate(self.audit_keys or []):
+            for j, (ch, cc) in enumerate(self.audit_costs.get(k, [])[:2]):
+                out[f"cost_head_{j}"][i], out[f"cost_cem_{j}"][i] = ch, cc
+        return out
+
     def wrap(self, solver):
         orig = solver.solve
 
@@ -438,10 +598,13 @@ class ProposalInit:
             plan = self.plans(info_dict)
             dt = getattr(solver, "dtype", torch.float32)
             plan = plan.to(dt)
-            if self.mode == "only":
+            if self.mode in NO_SEARCH:
                 n = len(plan)
                 return {"costs": [float("nan")] * n, "actions": plan, "mean": [plan], "var": [torch.zeros_like(plan)]}
-            return orig(info_dict, plan)
+            out = orig(info_dict, plan)
+            if self.mode == "init":
+                self.audit(solver, info_dict, plan, out["actions"])
+            return out
         solver.solve = solve
         return solver
 
@@ -466,3 +629,35 @@ def paired(success, base) -> dict:
     won, lost = int((s & ~b).sum()), int((~s & b).sum())
     return {"n": int(len(s)), "won": won, "lost": lost, "sign_p": sign_test(won, lost),
             "diff": float(s.mean() - b.mean()) if len(s) else float("nan")}
+
+
+def corruption_report(init: dict, only: dict) -> dict:
+    """Does CEM spoil a good proposal? Paired over the same start rows: episodes the head's plan alone
+    ('only') solved but CEM starting from it ('init') did not (lost), and the reverse (won). For each lost
+    episode, the model's cost of the head's plan vs CEM's plan at the first and second solve (from 'init's
+    audit): cem_cheaper = CEM moved to a plan the model scores better (cost_cem_0 < cost_head_0) and that
+    plan failed for real, i.e. the search exploited the model. init/only: proposal_eval's per-mode entries
+    (rows, success, move_cm, goal_yaw_change_deg; init also 'audit' = AUDIT_COLS lists)."""
+    from .cube_planning import subset_masks
+
+    if init["rows"] != only["rows"]:
+        raise ValueError("init and only planned other start rows")
+    si, so = np.asarray(init["success"], bool), np.asarray(only["success"], bool)
+    lost, won = so & ~si, si & ~so
+    masks = subset_masks(init["move_cm"], init["goal_yaw_change_deg"])
+    n = len(si)
+    cost = {c: np.asarray(init.get("audit", {}).get(c, [np.nan] * n), float) for c in AUDIT_COLS}
+    eps = []
+    for i in np.flatnonzero(lost):
+        e = {"row": int(init["rows"][i]), **{c: float(cost[c][i]) for c in AUDIT_COLS}}
+        e["cem_cheaper"] = bool(cost["cost_cem_0"][i] < cost["cost_head_0"][i])
+        e["must_move"], e["turn_needed"] = bool(masks["must_move"][i]), bool(masks["turn_needed"][i])
+        eps.append(e)
+    out = {"init_lost_vs_only": int(lost.sum()), "init_won_vs_only": int(won.sum()),
+           "lost_cem_cheaper": int(sum(e["cem_cheaper"] for e in eps)), "episodes": eps}
+    for name in ("must_move", "turn_needed"):
+        m = masks[name]
+        out[name] = {"n": int(m.sum()), "init_lost_vs_only": int((lost & m).sum()),
+                     "init_won_vs_only": int((won & m).sum()),
+                     "lost_cem_cheaper": int(sum(e["cem_cheaper"] for e in eps if e[name]))}
+    return out
