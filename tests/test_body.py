@@ -308,3 +308,139 @@ def test_model_class_swaps_refuse_each_other():
     for a, b in ((gate, fovea), (ring, fovea)):
         with pytest.raises(ValueError, match="own model class"):
             model_config(load_config([cube, *a, *b]), action_dim=5)
+
+
+# --- review fixes (2026-12-18): eval path, detach_inputs, NaN targets ------------------------------
+
+
+def test_body_clips_delegate_what_the_eval_reads(tmp_path):
+    """evaluation.clip_states calls dataset.frame_rows: the body wrapper must pass it (and the rest) through."""
+    from jepa_research import evaluation as ev
+
+    path = make_body_h5(tmp_path / "b.h5")
+    with h5py.File(path, "a") as f:  # clip_states needs the cube columns
+        n = len(f["pixels"])
+        f.create_dataset("privileged_block_0_pos", data=np.arange(3 * n, dtype=np.float32).reshape(n, 3))
+        f.create_dataset("privileged_block_0_yaw", data=np.zeros((n, 1), np.float32))
+    cfg = load_config([SMOKE, f"data.dataset.name={path}", "data.dataset.frameskip=3",
+                       "data.dataset.keys_to_load=[pixels,action,proprio]", "data.dataset.keys_to_cache=[action]",
+                       "img_size=32", *BODY])
+    ds = load_dataset(cfg)
+    assert isinstance(ds, BodyClips)
+    for i in (0, 7):
+        assert list(ds.frame_rows(i)) == list(ds.rows(i)) == list(ds.dataset.frame_rows(i))
+    assert ds.pixel_keys == ds.dataset.pixel_keys and ds.base is ds.dataset.base
+    with pytest.raises(AttributeError):
+        ds.no_such_attribute
+    import pickle
+
+    assert len(pickle.loads(pickle.dumps(ds))) == len(ds)  # DataLoader workers pickle it
+    pos, _ = ev.clip_states(ds, np.array([0, 3]), path)
+    assert pos.shape == (2, cfg.history_size + cfg.num_preds, 3)
+
+
+def test_eval_run_end_to_end_with_body_and_gate(smoke_cfg, tmp_path):
+    """scripts/eval_run.py on a tiny -body-cgate run: probes, block probes, drift and physical drift.
+    (Planning needs a GPU and MuJoCo; its loader is covered by the load_pretrained test above.)"""
+    import subprocess
+    import sys
+
+    from jepa_research.lewm import REPO_ROOT
+    from test_eval import make_cube_like_h5
+
+    h5 = make_cube_like_h5(tmp_path / "cube_like.h5")
+    rng = np.random.default_rng(3)
+    with h5py.File(h5, "a") as f:
+        n = len(f["pixels"])
+        f.create_dataset("proprio_effector_pos", data=rng.normal(size=(n, 3)).astype(np.float32))
+        f.create_dataset("proprio_effector_yaw", data=rng.uniform(-3, 3, size=(n, 1)).astype(np.float32))
+        f.create_dataset("proprio_gripper_opening", data=rng.uniform(0, 1, size=(n, 1)).astype(np.float32))
+        f.create_dataset("proprio_gripper_contact", data=(rng.uniform(size=(n, 1)) > 0.7).astype(np.float32))
+    cfg = smoke_cfg(f"data.dataset.name={h5}", "data.dataset.frameskip=3", "img_size=32",
+                    "data.dataset.keys_to_load=[pixels,action,observation]",
+                    "data.dataset.keys_to_cache=[action,observation]", "data.train_split=0.5",
+                    *GATE, "aux_loss=idm", "trainer.max_steps=2", "run_name=cube-sigreg-idm-body-cgate-s0")
+    run = tmp_path / cfg.run_name
+    Trainer(cfg, run_dir=run).fit()  # real data path: BodyClips in train and val
+    assert json.loads((run / "checkpoints/config.json").read_text())["_target_"].endswith("GatedJEPA")
+    out = tmp_path / "eval"
+    res = subprocess.run([sys.executable, str(REPO_ROOT / "scripts/eval_run.py"), "--run", str(run), "--out", str(out),
+                          "--skip-planning", "--probe-episodes", "4", "--probe-stride", "3", "--probe-readers", "linear",
+                          "--drift-clips", "16", "--drift-k", "3", "--drift-batch", "8", "--device", "cpu"],
+                         capture_output=True, text=True, cwd=REPO_ROOT)
+    assert res.returncode == 0, res.stderr[-3000:]
+    m = json.loads((out / cfg.run_name / "metrics.json").read_text())["metrics"]
+    assert {"probe_block/body/dims", "probe_block/body_rest/cube_pos_mean/linear", "drift/k3/model",
+            "pdrift/k3/pos_cm/model"} <= set(m)
+    assert m["probe_block/body/dims"] == 24 and all(np.isfinite(v) for v in m.values())
+
+
+@pytest.mark.parametrize("detach", [False, True])
+def test_contact_bce_reaches_the_note_unless_detach_inputs(smoke_cfg, fake, detach):
+    cfg, m = _gated(smoke_cfg, f"predictor.contact_gate.detach_inputs={str(detach).lower()}")
+    m.train()
+    torch.nn.init.normal_(m.contact_head[-1].weight)
+    from jepa_research.regularizers.body import build_contact
+
+    (term,) = build_contact(cfg)
+    assert term.detach_inputs is detach
+    fwd, _ = jepa_forward(m, next(iter(fake(body=True).train)), cfg)
+    term(m, fwd)["loss"].backward()
+    def touched(mod):
+        return any(p.grad is not None and p.grad.abs().sum() > 0 for p in mod.parameters())
+    assert touched(m.contact_head)                                 # the gate head always learns
+    for part in (m.encoder, m.projector, m.action_encoder):        # the note only when not detached
+        assert touched(part) is (not detach)
+    assert not touched(m.predictor)                                # never the predictor
+
+
+def test_detach_inputs_defaults_off_and_does_not_change_the_saved_model(smoke_cfg):
+    a, b = smoke_cfg(*GATE), smoke_cfg(*GATE, "predictor.contact_gate.detach_inputs=true")
+    assert a.predictor.contact_gate.detach_inputs is False
+    assert a.run_name == b.run_name and model_config(a, 2) == model_config(b, 2)
+
+
+def test_nan_body_rows_are_skipped_not_spread():
+    from jepa_research.regularizers.body import masked_mse
+
+    torch.manual_seed(0)
+    B, T, D, A = 4, 4, 16, 10
+    emb = torch.randn(B, T, D, requires_grad=True)
+    body = torch.randn(B, T, 7)
+    act = torch.randn(B, T, A)
+    term = BodyTerm(4, 10, A, weight=1.0, readout_frac=0.25, hidden=16)
+    clean = term(None, Forward(emb, None, act, None, None, None, None, extra={"body": body}))
+    bad = body.clone()
+    bad[1, 2] = float("nan")                      # one broken proprio row
+    out = term(None, Forward(emb, None, act, None, None, None, None, extra={"body": bad}))
+    assert torch.isfinite(out["loss"]) and all(torch.isfinite(v).all() for v in out.values())
+    out["loss"].backward()
+    assert torch.isfinite(emb.grad).all()
+    assert float(out["nan_frac"]) == pytest.approx(7 / (B * T * 7)) and float(clean["nan_frac"]) == 0
+    # the masked loss equals the loss over the finite entries alone
+    g, t = torch.randn(3, 5), torch.randn(3, 5)
+    t2 = t.clone(); t2[0, 1] = float("nan")
+    ok = torch.isfinite(t2)
+    torch.testing.assert_close(masked_mse(g, t2), (g[ok] - t2[ok]).pow(2).mean())
+    torch.testing.assert_close(masked_mse(g, t), (g - t).pow(2).mean())
+    assert float(masked_mse(g, torch.full_like(t, float("nan")))) == 0.0
+
+
+def test_nan_proprio_rows_reach_training_as_nan_and_the_loss_stays_finite(tmp_path):
+    path = make_body_h5(tmp_path / "b.h5")
+    with h5py.File(path, "a") as f:
+        p = f["proprio_effector_pos"][:]
+        p[5:40] = np.nan
+        f["proprio_effector_pos"][:] = p
+        c = f["proprio_gripper_contact"][:]
+        c[5:40] = np.nan
+        f["proprio_gripper_contact"][:] = c
+    cfg = load_config([SMOKE, f"data.dataset.name={path}", "data.dataset.frameskip=3",
+                       "data.dataset.keys_to_load=[pixels,action,proprio]", "data.dataset.keys_to_cache=[action]",
+                       "img_size=32", *GATE, "trainer.max_steps=3", "data.train_split=0.75"])
+    ds = load_dataset(cfg)
+    assert not torch.isfinite(ds[2]["body"]).all() and torch.isfinite(ds[2]["contact"]).all()  # contact -> 0
+    tr = Trainer(cfg, run_dir=tmp_path / "run")
+    tr.fit()
+    rows = list(csv.DictReader(open(tmp_path / "run" / "train.csv")))
+    assert all(np.isfinite(float(r["loss"])) for r in rows)

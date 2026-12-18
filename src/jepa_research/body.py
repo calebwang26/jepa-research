@@ -75,6 +75,8 @@ def h5_base(ds):
 
 
 class BodyClips(torch.utils.data.Dataset):
+    # Anything else (frame_rows, later_step, base, ... that the eval reads) is the wrapped dataset's:
+    # see __getattr__.
     """Adds `body` (T, 7) and `contact` (T,) to every item of a clip dataset.
 
     The rows are the clip's kept frames: offset[ep] + start + k * frameskip, k = 0..num_steps-1,
@@ -87,6 +89,14 @@ class BodyClips(torch.utils.data.Dataset):
         self.body = torch.from_numpy(np.ascontiguousarray(body, np.float32))
         self.contact = torch.from_numpy(np.ascontiguousarray(contact, np.float32).reshape(-1))
         self.clip_indices = dataset.clip_indices
+
+    def __getattr__(self, name: str):
+        """Delegate unknown attributes to the wrapped dataset (FrameClips.frame_rows for the eval's
+        clip_states, ...). Only called for names not found normally; `dataset` itself is guarded so
+        unpickling in a DataLoader worker (before __init__ state is restored) can't recurse."""
+        if name == "dataset" or name.startswith("__"):
+            raise AttributeError(name)
+        return getattr(self.dataset, name)
 
     def __len__(self) -> int:
         return len(self.dataset)
@@ -118,6 +128,8 @@ def add_body_targets(dataset):
     raw = body_features(cols[POS], cols[YAW], cols[OPEN], cols[CONTACT])
     body, mean, std = standardise(raw)
     contact = np.clip(np.nan_to_num(np.asarray(cols[CONTACT], np.float64).reshape(-1)), 0.0, 1.0)
+    bad = int((~np.isfinite(raw)).any(axis=1).sum())
     print("[body] " + ", ".join(f"{n} {m:.3g}+-{s:.3g}" for n, m, s in zip(FEATURES, mean, std))
-          + f"; contact > 0.5 in {(contact > 0.5).mean():.1%} of rows", flush=True)
+          + f"; contact > 0.5 in {(contact > 0.5).mean():.1%} of rows"
+          + f"; {bad} rows with a NaN feature (kept as NaN, skipped by the loss)", flush=True)
     return BodyClips(dataset, body, contact)

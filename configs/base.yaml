@@ -206,6 +206,8 @@ predictor:               # I17 (B); contact_gate.py
     hidden: 64           # contact head: [z_t, act_emb_t] -> hidden -> 1
     init_bias: 4.0       # starts open: g = sigmoid(4) = 0.98, so training starts as the plain predictor
     detach_gate: true    # true: only the BCE trains the gate (the prediction loss can't hold it open); false: both
+    detach_inputs: false # false: the BCE also trains the encoder, projector and action encoder through the head's
+                         # inputs (the note learns the contact sensor). true: it trains the gate head only
 
 wandb:
   enabled: false

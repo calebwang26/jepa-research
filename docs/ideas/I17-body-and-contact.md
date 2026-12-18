@@ -52,6 +52,8 @@ With g = 1 this is exactly the plain predictor (tested); with g = 0 the world pa
 
 `g` comes from a small head (64 hidden) that reads the current note and the action: `g = sigmoid(head([z_t, act_emb_t]))`. It is trained with binary cross-entropy against the recorded gripper contact during the step (the larger of the contact values at the step's two ends; contact is a force reading in [0, 1]).
 
+**What `-cgate` really is: a note supervised by the contact sensor, plus a gate.** The contact head reads the note z_t and the action embedding, so its loss flows back through them by default. The encoder, the projector and the action encoder all learn to carry "is the gripper touching something" in the note, not only the gate head. In plain terms, the model uses the robot's contact sensor as a training label for its whole picture of the scene, not just for the gate. Read every `-cgate` result that way: it mixes two effects, (1) a contact-supervised note and (2) the stay-put prior in the predictor. To separate them, `predictor.contact_gate.detach_inputs=true` (default false, so the first run `cube-sigreg-idm-body-cgate-s0` stays reproducible) stops the loss at the head's inputs, and then only the gate head learns from contact.
+
 **What this asks of the encoder.** If the world part must stand still whenever nothing is touched, then everything that moves without contact (the arm itself) has to live in the body block. The gate pushes the arm into the body block and the cube out of it, so the split means something.
 
 Choices, and why:
@@ -60,7 +62,7 @@ Choices, and why:
 - **Logged every row:** `cgate/gate_mean`, `cgate/gate_shut` (share with g < 0.5), `cgate/contact_rate`, `cgate/gate_contact_corr` (correlation of g with the recorded contact), `cgate/bce`. If `gate_mean` falls far below `contact_rate`, or the correlation stays near 0, the gate is broken.
 - **Same gate everywhere.** The gate lives inside the model (`GatedJEPA`, a subclass of LeWM's JEPA, `src/jepa_research/contact_gate.py`) as an override of `predict`. Training, the rollout loss (`rollout.k > 1`), sleep's dreams, SUR's JVP, the eval's drift and the CEM planner all call `predict`, so all use the same gate (tested for the dream and for the planner's `rollout`). `config.json` names `jepa_research.contact_gate.GatedJEPA` as its `_target_`, so stable-worldmodel's `load_pretrained` (what `cube_planning.py` uses) rebuilds it with no planner change (tested). The eval box needs `jepa_research` importable, which `scripts/eval_run.py` already arranges.
 - **Body range.** The gate uses `streams.body.range`. Without the body block, give `predictor.contact_gate.body_range=[lo,hi]` (run name then has `-cgate` only). Refused with a clear error: no body range at all; a `body_range` that differs from an enabled `streams.body`; a range overlapping an enabled `slow`/`prog`; the gate together with `evo` (evo edits rows of the predictor's output layer, which the gate then mixes with z_t).
-- **Contact is close to a privileged signal.** On Cube it comes from the simulator (gripper pad force / 50). A real robot with a force or tactile sensor on the gripper has the same signal, so we treat it as a body sense, but it is less ordinary than joint angles. Say so when reporting.
+- **Contact is close to a privileged signal, and the arm learns from it.** On Cube it comes from the simulator (gripper pad force / 50). A real robot with a force or tactile sensor on the gripper has the same signal, so we treat it as a body sense, but it is less ordinary than joint angles. With the default `detach_inputs=false` the whole note is trained on it (above). Say so when reporting.
 
 ## How this differs from I03 and I04
 
@@ -102,6 +104,9 @@ The eval needs nothing new: it reads the body block's range from `config.yaml` a
 ## Known limits (not fixed)
 
 - **Contact between frames.** Frames are 5 env steps apart; a touch that starts and ends between two kept frames is missed by the contact target.
+- **The gate tracks force, not touch.** OGBench's contact value is the right pad's contact force / 50, clipped to [0, 1]: continuous, one pad only. A light touch reads near 0 and a firm grip reads 1, so the gate opens with how hard the gripper presses (on the right pad), not with whether it touches at all. A soft push of the cube with the left finger or the gripper's side can leave g low while the cube moves.
+- **The gate head never sees imagined notes in training.** It is trained only on real notes (the predictor's context). In the planner, after the first step, it reads the predictor's own guesses, which can sit off the real notes' distribution, so its contact judgement there is untested. A `rollout.k > 1` run passes the gate through its dream but its BCE is still on real notes only.
+- **NaN proprio rows** (a broken recording row) stay NaN in the targets and are skipped by the body loss (`masked_mse`, logged as `body/nan_frac`); NaN contact counts as 0 (no contact).
 - **Things that move without contact.** The cube settling or falling after release moves the world with g low. The gate is soft and the target covers both ends of the step, so this mostly falls inside the window, but not always.
 - **24 dims must hold the whole arm** (pose, yaw, gripper and whatever else of the arm the camera sees) if B's prior is to be met. Watch `body/eff_rank` and the `body` block's gripper probes.
 - **Not tested on real Cube data locally** (102 GB file). The data path is tested on a synthetic h5 with the same column names, for both readers.
