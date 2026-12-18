@@ -477,3 +477,21 @@ def test_summary_shows_derived_runs_next_to_their_source_and_checks_frozen_reade
     assert "2.000" in row
     assert "cube-sigreg-idm-s2-sleep: all 2 reader and health values equal" in md
     assert "**CHECK FAILED** cube-sigreg-idm-s2-nap: 1 of 2" in md
+
+
+def test_summary_shows_distractor_readers_as_lower_is_better(tmp_path):
+    from eval_summary import summarize
+
+    m = {f"probe/{t}/{r}": v for r in ("linear", "knn", "trees")
+         for t, v in {"distractor_x": 0.2, "distractor_y": 0.4, "distractor_r": 0.1, "distractor_g": 0.1, "distractor_b": 0.4,
+                      "cube_pos_x": 0.9, "cube_pos_y": 0.9, "cube_pos_z": 0.6}.items()}
+    d = tmp_path / "cube-sigreg-none-dfixed-s0"
+    d.mkdir()
+    (d / "metrics.json").write_text(json.dumps({"name": d.name, "arm": "cube-sigreg-none-dfixed", "seed": 0, "metrics": m}))
+    md = summarize(tmp_path)
+    assert "| probe/distractor_xy_mean/linear (lower is better) | 0.300 (n=1) |" in md
+    assert "| probe/distractor_rgb_mean/trees (lower is better) | 0.200 (n=1) |" in md
+    assert "| probe/cube_pos_mean/linear | 0.800 (n=1) |" in md
+    lines = md.splitlines()
+    assert lines.index(next(l for l in lines if l.startswith("| probe/cube_pos_mean/linear"))) < \
+        lines.index(next(l for l in lines if l.startswith("| probe/distractor_xy_mean/linear")))

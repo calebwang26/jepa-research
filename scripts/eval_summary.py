@@ -25,6 +25,9 @@ HEADLINE = [
     "plan/turn_needed/yaw_err_end_median", "plan/turn_needed/yaw_err_start_median",
     "plan/turn_needed/yaw_err_end_mean", "plan/turn_needed/yaw_err_start_mean", "plan/turn_needed/yaw_err_halved",
     "probe/rotation_mean/linear", "probe/rotation_mean/knn", "probe/rotation_mean/trees",
+    "probe/cube_pos_mean/linear", "probe/cube_pos_mean/trees", "probe/cube_yaw_mean/linear", "probe/cube_yaw_mean/trees",
+    "probe/distractor_xy_mean/linear", "probe/distractor_xy_mean/knn", "probe/distractor_xy_mean/trees",
+    "probe/distractor_rgb_mean/linear", "probe/distractor_rgb_mean/knn", "probe/distractor_rgb_mean/trees",
     "drift/k1/model", "drift/k5/model", "drift/k10/model",
     "drift/k1/copy_last", "drift/k5/copy_last", "drift/k10/copy_last",
     "pdrift/k1/pos_cm/model", "pdrift/k5/pos_cm/model", "pdrift/k10/pos_cm/model",
@@ -117,10 +120,33 @@ def mean_ci(values) -> tuple[float, float | None, int]:
     return mu, t975(n - 1) * sd / math.sqrt(n), n
 
 
+# probe means over target groups, added at load time: R^2 averaged over the group's targets, per reader
+PROBE_GROUPS = {
+    "cube_pos_mean": ("cube_pos_x", "cube_pos_y", "cube_pos_z"),
+    "cube_yaw_mean": ("cube_yaw_cos4x", "cube_yaw_sin4x"),
+    "distractor_xy_mean": ("distractor_x", "distractor_y"),       # I13 phase 2: lower = the note dropped it
+    "distractor_rgb_mean": ("distractor_r", "distractor_g", "distractor_b"),
+}
+
+
+def label(key: str) -> str:
+    return key + " (lower is better)" if "/distractor_" in key else key
+
+
+def add_probe_means(m: dict) -> dict:
+    for group, targets in PROBE_GROUPS.items():
+        for reader in ("linear", "knn", "trees"):
+            vals = [m[f"probe/{t}/{reader}"] for t in targets if f"probe/{t}/{reader}" in m]
+            if len(vals) == len(targets):
+                m.setdefault(f"probe/{group}/{reader}", float(sum(vals) / len(vals)))
+    return m
+
+
 def load(folder: Path) -> dict[str, list[dict]]:
     arms = defaultdict(list)
     for p in sorted(Path(folder).glob("*/metrics.json")):
         r = json.loads(p.read_text())
+        add_probe_means(r["metrics"])
         arms[r["arm"]].append(r)
     return arms
 
@@ -254,7 +280,7 @@ def summarize(folder: Path) -> str:
     out.append("|---|" + "---|" * len(names))
     for k in rows:
         pct = is_pct(k)
-        out.append(f"| {k} | " + " | ".join(fmt(*stats[a][k], pct=pct) for a in names) + " |")
+        out.append(f"| {label(k)} | " + " | ".join(fmt(*stats[a][k], pct=pct) for a in names) + " |")
     notes_file = Path(folder) / "arm_notes.json"
     notes = json.loads(notes_file.read_text()) if notes_file.exists() else {}
     if any(a in notes for a in names):
