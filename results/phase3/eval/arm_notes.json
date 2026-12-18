@@ -26,5 +26,6 @@
  "cube-sigreg-idm-fovea": "IDM + fovea (I07): each frame also gets a 64 px crop around the gripper, run through the same encoder; the note reads both views. Tests whether a sharp view of the hand and cube fixes the 'never got hold of the cube' failures.",
  "cube-sigreg-idm-body-cgate": "IDM + body block + contact gate (I17): note dims 120-143 are trained to hold the arm's own state, and a gate learned from the gripper contact sensor decides how much the predictor lets actions move the cube. The contact loss shapes the whole note, not just the gate.",
  "cube-sigreg-none-ring": "Plain SIGReg + compass ring (I15): note dims 128-143 are 8 unit-circle pairs that the model turns by a learned angle each step (path integration). Tests whether giving rotation its own built-in format restores the yaw plain SIGReg misses.",
- "cube-sigreg-idm-ring": "IDM + compass ring (I15). See none-ring."
+ "cube-sigreg-idm-ring": "IDM + compass ring (I15). See none-ring.",
+ "cube-sigreg-idmenc": "IDM with the encoder term only (alpha_inv = 1, alpha_pid = 0): the IDM head shapes the notes, but no IDM gradient reaches the predictor. Compare with idm-s0 (same seed): does the one-step prediction error fall toward plain SIGReg's while the yaw readers stay at IDM's level?"
 }
