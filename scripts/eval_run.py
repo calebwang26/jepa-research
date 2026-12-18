@@ -6,6 +6,11 @@ for what is measured and why.
 
 Our run (latest finished epoch, else resume.pt):
     python scripts/eval_run.py --run /scratch/outputs/cube-sigreg-none-s0
+I16, the same checkpoint planned a second time with a precision-weighted goal cost
+(fit it first with scripts/precision_fit.py; --precision-only skips the clean planning
+when its results are already in metrics.json):
+    python scripts/eval_run.py --run /scratch/outputs/cube-sigreg-idm-s0 --skip-probes --skip-drift \
+        --precision static --precision-only
 Published model, Phase 1 episodes (to check the pipeline reproduces Phase 1):
     python scripts/eval_run.py --hf quentinll/lewm-cube --config configs/cube.yaml \
         --h5 /scratch/cube_single_expert.h5 --probe-from phase1
@@ -57,6 +62,12 @@ def parse():
     ap.add_argument("--plan-episodes", type=int, default=200)
     ap.add_argument("--plan-seed", type=int, default=42)
     ap.add_argument("--plan-batch", type=int, default=25)
+    ap.add_argument("--precision", help="I16: also plan with a precision-weighted cost: a .pt from "
+                    "scripts/precision_fit.py, or its name in <run>/precision/ (e.g. static, head, static-pca)")
+    ap.add_argument("--precision-mode", choices=["weighted", "nll"], default="weighted")
+    ap.add_argument("--precision-penalty", type=float, default=0.0, help="nll mode with an input=pred head only")
+    ap.add_argument("--precision-only", action="store_true",
+                    help="with --precision: skip the clean planning (keeps plan/* from an earlier call)")
     ap.add_argument("--cache-dir", help="planner cache: folder with datasets/<name>.h5 (default: made from --h5)")
     return ap.parse_args()
 
@@ -79,8 +90,43 @@ def load_cfg(args):
     return cfg
 
 
+def resolve_precision(args):
+    """--precision as a file, or a name in <run>/precision/ (static -> static.pt). None if unset."""
+    if not args.precision:
+        return None
+    p = Path(args.precision)
+    if not p.exists() and args.run:
+        p = Path(args.run) / "precision" / (args.precision if args.precision.endswith(".pt") else f"{args.precision}.pt")
+    if not p.exists():
+        sys.exit(f"--precision {args.precision}: no such file (fit it with scripts/precision_fit.py)")
+    return p.resolve()
+
+
+def precision_keys(plan: dict) -> dict:
+    """plan/<x> -> plan/precision/<x> (the same summary, stored next to the clean one)."""
+    return {"plan/precision/" + k[len("plan/"):]: v for k, v in plan.items()}
+
+
+def check_precision_args(args):
+    """Clear errors for combinations that make no sense."""
+    if not args.precision:
+        bad = [f for f, on in (("--precision-only", args.precision_only),
+                               ("--precision-mode nll", args.precision_mode != "weighted"),
+                               ("--precision-penalty", args.precision_penalty != 0.0)) if on]
+        if bad:
+            sys.exit(f"{', '.join(bad)} need --precision")
+        return
+    if args.skip_planning:
+        sys.exit("--precision plans with a precision-weighted cost: it cannot be combined with --skip-planning")
+    if args.precision_penalty and args.precision_mode != "nll":
+        sys.exit("--precision-penalty needs --precision-mode nll and a head fitted with --head-input pred")
+    if args.precision_penalty < 0:
+        sys.exit("--precision-penalty must be >= 0")
+
+
 def main():
     args = parse()
+    check_precision_args(args)
     cfg = load_cfg(args)
     name = args.name or (Path(args.run).name if args.run else args.hf.replace("/", "--"))
     out = Path(args.out) / name
@@ -228,15 +274,34 @@ def main():
             policy = str(Path(source).resolve())
         del model
         torch.cuda.empty_cache()
-        res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
-                           args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
-                           log=lambda s: print(s, flush=True))
-        write_episodes_csv(res, out / "planning_episodes.csv")
-        m.update(summarize(res["success"], res))
-        result["seconds"]["planning"] = res["seconds"]
-        print("[eval] planning: " + "  ".join(f"{s} {m[f'plan/{s}/success']:.1%} (n={m[f'plan/{s}/n']})"
-                                              for s in ("all", "must_move", "turn_needed")), flush=True)
-        if distractor is not None:
+        precision = resolve_precision(args)
+        if not (precision and args.precision_only):
+            res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
+                               args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
+                               log=lambda s: print(s, flush=True))
+            write_episodes_csv(res, out / "planning_episodes.csv")
+            m.update(summarize(res["success"], res))
+            result["seconds"]["planning"] = res["seconds"]
+            print("[eval] planning: " + "  ".join(f"{s} {m[f'plan/{s}/success']:.1%} (n={m[f'plan/{s}/n']})"
+                                                  for s in ("all", "must_move", "turn_needed")), flush=True)
+        if precision and "plan/all/success" not in m:
+            print("[eval] WARNING: no clean planning in metrics.json for this checkpoint; plan/precision/* has "
+                  "nothing to compare with (drop --precision-only)", flush=True)
+        if precision:
+            # I16: the same checkpoint and episodes, the goal cost weighted by the imagination's precision
+            res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
+                               args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
+                               log=lambda s: print(s, flush=True), precision=precision,
+                               precision_mode=args.precision_mode, precision_penalty=args.precision_penalty)
+            write_episodes_csv(res, out / "planning_episodes_precision.csv")
+            m.update(precision_keys(summarize(res["success"], res)))
+            result["seconds"]["planning_precision"] = res["seconds"]
+            result["precision"] = {"file": str(precision), "mode": args.precision_mode,
+                                   "penalty": args.precision_penalty}
+            print("[eval] planning with precision weights: " + "  ".join(
+                f"{s} {m[f'plan/precision/{s}/success']:.1%} (clean {m.get(f'plan/{s}/success', float('nan')):.1%})"
+                for s in ("all", "must_move", "turn_needed")), flush=True)
+        if distractor is not None and not (precision and args.precision_only):
             # the same checkpoint and episodes with the run's square painted on the planner's
             # observation (following the episode as in training) and an independent one on the goal
             res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,

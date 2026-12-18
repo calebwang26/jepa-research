@@ -1,0 +1,476 @@
+"""I16 precision-weighted planning: turn down the note dimensions the model imagines badly.
+
+The planner (CEM) scores a candidate action sequence by how far the imagined final note is
+from the goal note: sum over all 192 dimensions of (imagined - goal)^2, every dimension
+counted the same. But the predictor's imagination drifts unevenly: some dimensions are
+predicted well five steps ahead, others are close to guesswork. Counting a guessed
+dimension as much as a well-predicted one lets CEM chase noise.
+
+The brain's version (predictive coding): each prediction error is weighted by how reliable
+that channel is expected to be (its "precision" = 1 / variance). An unreliable channel is
+turned down, not switched off.
+
+Two pieces:
+1. Fit (scripts/precision_fit.py -> fit_precision): with the encoder and predictor frozen,
+   imagine k = 1..H steps ahead on recorded training clips EXACTLY as the planner does
+   (LeWM's rollout: start from the planner's 1 real note, window of history_size notes, real
+   actions) and compare with the encoder's notes of the real future frames.
+     static  per-dimension mean squared error at each k (no training)
+     head    a small MLP that predicts per-dimension log-variance, trained with Gaussian
+             negative log-likelihood against the real future notes. Its input is the CURRENT
+             REAL note and k (input=real, the default) or the IMAGINED note at step k
+             (input=pred, candidate-dependent; see "gaming" below).
+   basis=pca does the same in the eigenbasis of the rollout errors (a diagonal weighting in
+   raw note coordinates ignores that errors in different dimensions are correlated).
+2. Planning (install_precision, used by cube_planning.run_planning): replaces the model's
+   criterion (the goal cost) on the loaded model instance.
+     weighted  cost = sum_d w_d (zhat_d - zgoal_d)^2, w_d proportional to 1/(sigma_d^2 + eps),
+               normalised to mean 1 and kept inside [w_min, w_max] (default [0.25, 4]) so no
+               dimension is dropped (prior work found Cube's height and gripper information
+               in low-variance directions). Uniform sigma gives w = 1: the original cost.
+     nll       cost = sum_d (zhat_d - zgoal_d)^2 / sigma_d^2 + sum_d log sigma_d^2
+               (+ penalty * sum over steps and dims of log(sigma^2 / reference)), sigma^2 kept
+               within [ref / w_max, ref / w_min]. Required for an input=pred head.
+
+Gaming. If sigma depends on the candidate actions and only the weighted distance is used,
+CEM is rewarded for picking actions that make the model UNSURE (a large sigma shrinks the
+cost). So: weights that do not depend on the candidate (static, or a head that sees only the
+current real note) are the default; a candidate-dependent head is only allowed with the full
+Gaussian NLL, whose log sigma^2 term charges for that uncertainty.
+
+Thresholds and weights here never receive gradients during planning (it runs under
+inference_mode) and the world model itself is never changed.
+"""
+
+from __future__ import annotations
+
+import json
+import types
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+
+EPS = 1e-6
+DEFAULT_CLIP = (0.25, 4.0)
+
+
+# ----------------------------------------------------------------------------- imagination
+
+
+@torch.no_grad()
+def planner_dream(model, emb: torch.Tensor, act_emb: torch.Tensor, context: int, k: int, window: int) -> torch.Tensor:
+    """Imagine k notes the way LeWM's rollout (the planner) does: start from the first
+    `context` real notes, each new note predicted from the last <= `window` notes (real or
+    imagined) and their actions. emb: (B, T, D), act_emb: (B, T, A), T >= context + k.
+    Returns (B, k, D): imagined notes for frames context .. context + k - 1. With
+    context == window this is evaluation.open_loop."""
+    notes = emb[:, :context]
+    out = []
+    for i in range(k):
+        j = context + i
+        lo = max(0, j - window)
+        pred = model.predict(notes[:, lo:j], act_emb[:, lo:j])[:, -1:]
+        notes = torch.cat([notes, pred], dim=1)
+        out.append(pred)
+    return torch.cat(out, dim=1)
+
+
+@torch.no_grad()
+def collect(model, loader, context: int, horizon: int, window: int, img_size: int, device, max_batches=None) -> dict:
+    """Imagine `horizon` steps on every clip of `loader`. Returns CPU float tensors:
+    now (N, D) the last real context note (what the planner sees), pred (N, H, D) imagined
+    notes, real (N, H, D) the encoder's notes of the real future frames."""
+    from .data import prepare_pixels
+
+    now, pred, real = [], [], []
+    for b, batch in enumerate(loader):
+        if max_batches is not None and b >= max_batches:
+            break
+        px = batch["pixels"].to(device)
+        px = prepare_pixels(px, img_size) if px.dtype == torch.uint8 else px
+        act = torch.nan_to_num(batch["action"].to(device).float(), 0.0)  # NaN at episode ends, as in training
+        if px.size(1) < context + horizon:
+            raise ValueError(f"clips of {px.size(1)} frames; need context + horizon = {context + horizon}")
+        info = model.encode({"pixels": px, "action": act})
+        emb, act_emb = info["emb"], info["act_emb"]
+        p = planner_dream(model, emb, act_emb, context, horizon, window)
+        now.append(emb[:, context - 1].float().cpu())
+        pred.append(p.float().cpu())
+        real.append(emb[:, context:context + horizon].float().cpu())
+    if not now:
+        raise ValueError("no clips to fit on")
+    return {"now": torch.cat(now), "pred": torch.cat(pred), "real": torch.cat(real)}
+
+
+# ----------------------------------------------------------------------------- the fitted object
+
+
+def pca_basis(err: torch.Tensor) -> torch.Tensor:
+    """Orthonormal basis (D, D), columns = eigenvectors of the errors' second-moment matrix
+    E[e e^T], largest first. In this basis the errors are uncorrelated, so a diagonal
+    weighting is the full Gaussian one."""
+    e = err.double()
+    m = e.T @ e / len(e)
+    vals, vecs = torch.linalg.eigh(m)
+    return vecs[:, torch.argsort(vals, descending=True)].float()
+
+
+class PrecisionHead(nn.Module):
+    """(note, horizon index) -> per-dimension log-variance of the imagination's error."""
+
+    def __init__(self, dim: int, horizon: int, hidden: int = 256):
+        super().__init__()
+        self.dim, self.horizon, self.hidden = dim, horizon, hidden
+        self.net = nn.Sequential(nn.Linear(dim + horizon, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(),
+                                 nn.Linear(hidden, dim))
+
+    def forward(self, z: torch.Tensor, k: torch.Tensor | int) -> torch.Tensor:
+        """z: (..., D); k: 1-based horizon (int or tensor broadcastable to z[..., 0])."""
+        k = torch.as_tensor(k, device=z.device).expand(z.shape[:-1])
+        onehot = torch.nn.functional.one_hot(k.long() - 1, self.horizon).to(z.dtype)
+        return self.net(torch.cat([z, onehot], dim=-1))
+
+
+class Precision:
+    """A fitted precision: per-dimension error variance of the planner's imagination.
+
+    var       (H, D) static mean squared error at k = 1..H (in the chosen basis); always
+              present, also the reference that bounds the head's output
+    U         (D, D) basis (None = raw note coordinates)
+    head      PrecisionHead or None; head_input 'real' (current real note) or 'pred'
+    """
+
+    def __init__(self, var, U=None, head=None, head_input="real", settings=None):
+        self.var = torch.as_tensor(var, dtype=torch.float32)
+        self.U = None if U is None else torch.as_tensor(U, dtype=torch.float32)
+        self.head, self.head_input = head, head_input
+        self.settings = dict(settings or {})
+
+    @property
+    def horizon(self) -> int:
+        return self.var.shape[0]
+
+    @property
+    def mode(self) -> str:
+        return "static" if self.head is None else "head"
+
+    @property
+    def candidate_dependent(self) -> bool:
+        return self.head is not None and self.head_input == "pred"
+
+    def to(self, device):
+        self.var = self.var.to(device)
+        self.U = None if self.U is None else self.U.to(device)
+        if self.head is not None:
+            self.head.to(device).eval()
+        return self
+
+    def coords(self, x: torch.Tensor) -> torch.Tensor:
+        return x if self.U is None else x @ self.U.to(x.dtype)
+
+    def log_var(self, z: torch.Tensor, k: int) -> torch.Tensor:
+        """Log-variance (..., D) at horizon k for note(s) z (the current real note for a
+        static/real head; the imagined note at step k for a pred head). Static ignores z."""
+        if k < 1 or k > self.horizon:
+            raise ValueError(f"precision fitted for k = 1..{self.horizon}, asked for k = {k}")
+        if self.head is None:
+            return torch.log(self.var[k - 1] + EPS).expand(*z.shape[:-1], -1)
+        return self.head(z.float(), k).to(z.dtype)
+
+    def save(self, path: Path, extra_json: dict | None = None) -> None:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        blob = {"var": self.var.cpu(), "U": None if self.U is None else self.U.cpu(), "head_input": self.head_input,
+                "settings": self.settings, "head": None}
+        if self.head is not None:
+            blob["head"] = {"state": self.head.state_dict(), "dim": self.head.dim, "horizon": self.head.horizon,
+                            "hidden": self.head.hidden}
+        torch.save(blob, path)
+        info = {"mode": self.mode, "basis": "raw" if self.U is None else "pca", "head_input": self.head_input,
+                **self.settings, "var_per_dim": self.var.cpu().tolist(), **(extra_json or {})}
+        path.with_suffix(".json").write_text(json.dumps(info, indent=2))
+
+    @classmethod
+    def load(cls, path) -> "Precision":
+        blob = torch.load(Path(path), map_location="cpu", weights_only=False)
+        head = None
+        if blob.get("head"):
+            h = blob["head"]
+            head = PrecisionHead(h["dim"], h["horizon"], h["hidden"])
+            head.load_state_dict(h["state"])
+            head.eval()
+        return cls(blob["var"], blob.get("U"), head, blob.get("head_input", "real"), blob.get("settings"))
+
+
+# ----------------------------------------------------------------------------- weights and costs
+
+
+def normalised_weights(sigma2: torch.Tensor, clip=DEFAULT_CLIP, eps: float = EPS, iters: int = 60) -> torch.Tensor:
+    """w_d = clip(c / (sigma_d^2 + eps), w_min, w_max) over the last axis, with c chosen so
+    mean_d w_d = 1 exactly (bisection on c; the mean is monotone in c). Equal sigma -> all 1
+    (exactly), so the cost is the original one. clip=None: plain normalisation."""
+    p = 1.0 / (sigma2.double() + eps)
+    if bool((p == p[..., :1]).all()):
+        return torch.ones_like(sigma2)
+    w = p / p.mean(-1, keepdim=True)
+    if clip is None:
+        return w.to(sigma2.dtype)
+    lo, hi = clip
+    if not lo <= 1.0 <= hi:
+        raise ValueError(f"weight bounds {clip} must contain 1 (the mean)")
+    a = torch.full_like(w[..., :1], 1e-12)  # scale factors on w: mean(clip(a*w)) <= 1 <= mean(clip(b*w))
+    b = torch.full_like(w[..., :1], 1e12)
+    for _ in range(iters * 2):
+        mid = (a * b).sqrt()
+        too_big = (mid * w).clamp(lo, hi).mean(-1, keepdim=True) > 1.0
+        b = torch.where(too_big, mid, b)
+        a = torch.where(too_big, a, mid)
+    c = (a * b).sqrt()
+    return (c * w).clamp(lo, hi).to(sigma2.dtype)
+
+
+def lewm_cost(pred_emb: torch.Tensor, goal_emb: torch.Tensor) -> torch.Tensor:
+    """LeWM's criterion (third_party/le-wm/jepa.py JEPA.criterion), for reference and tests."""
+    goal = goal_emb[..., -1:, :].expand_as(pred_emb)
+    return torch.nn.functional.mse_loss(pred_emb[..., -1:, :], goal[..., -1:, :].detach(), reduction="none").sum(
+        dim=tuple(range(2, pred_emb.ndim)))
+
+
+def precision_cost(prec: Precision, info_dict: dict, mode: str = "weighted", penalty: float = 0.0,
+                   clip=DEFAULT_CLIP) -> torch.Tensor:
+    """The goal cost (B, S) with precision. info_dict as LeWM's criterion receives it:
+    predicted_emb (B, S, context + k, D), goal_emb (B, S, T, D), emb (B, S, context, D) the
+    real context notes (the planner's current observation)."""
+    pred, goal, ctx = info_dict["predicted_emb"], info_dict["goal_emb"], info_dict["emb"]
+    context = ctx.shape[-2]
+    k = pred.shape[-2] - context
+    fitted = prec.settings.get("context")
+    if fitted is not None and int(fitted) != context:
+        raise ValueError(f"precision fitted from {fitted} real note(s) but the planner starts from {context}; refit "
+                         f"with --context {context}")
+    diff = prec.coords(pred[..., -1, :] - goal[..., -1, :].detach())  # (B, S, D)
+    if mode == "weighted":
+        if prec.candidate_dependent:
+            raise ValueError("a head that reads the imagined note (input=pred) lets CEM pick actions that make the "
+                             "model unsure; use precision_mode='nll'")
+        if penalty:
+            raise ValueError("precision_penalty needs candidate-dependent sigma (an input=pred head, mode nll); "
+                             "with these weights it would add the same constant to every candidate")
+        sigma2 = prec.log_var(ctx[..., -1, :], k).exp()
+        w = normalised_weights(sigma2, clip)
+        return (w * diff.pow(2)).sum(-1)
+    if mode != "nll":
+        raise ValueError(f"precision_mode must be weighted or nll, got {mode}")
+    lo, hi = clip if clip is not None else (0.0, float("inf"))
+
+    def bounded_log_var(z, step):
+        ref = torch.log(prec.var[step - 1] + EPS).to(z.dtype)
+        lv = prec.log_var(z, step)
+        lo_lv = ref - float(np.log(hi)) if hi != float("inf") else torch.full_like(ref, -float("inf"))
+        hi_lv = ref - float(np.log(lo)) if lo > 0 else torch.full_like(ref, float("inf"))
+        return torch.maximum(torch.minimum(lv, hi_lv), lo_lv), ref
+
+    z_k = pred[..., -1, :] if prec.candidate_dependent else ctx[..., -1, :]
+    lv, _ = bounded_log_var(z_k, k)
+    cost = (diff.pow(2) * torch.exp(-lv)).sum(-1) + lv.sum(-1)
+    if penalty:
+        if not prec.candidate_dependent:
+            raise ValueError("precision_penalty needs an input=pred head (otherwise it is the same for every candidate)")
+        for step in range(1, k + 1):
+            lvs, ref = bounded_log_var(pred[..., context + step - 1, :], step)
+            cost = cost + penalty * (lvs - ref).sum(-1)
+    return cost
+
+
+def install_precision(model, prec: Precision | None, mode: str = "weighted", penalty: float = 0.0, clip=DEFAULT_CLIP):
+    """Replace the goal cost of THIS model instance (LeWM's get_cost calls self.criterion,
+    which the CEM solver calls for every batch of candidates). prec None: nothing changes.
+    Returns the model."""
+    if prec is None:
+        return model
+    if mode not in ("weighted", "nll"):
+        raise ValueError(f"precision_mode must be weighted or nll, got {mode}")
+    if mode == "weighted" and (prec.candidate_dependent or penalty):
+        raise ValueError("weighted mode needs candidate-independent weights and no penalty; use mode nll")
+    device = next(model.parameters()).device
+    prec.to(device)
+
+    def criterion(self, info_dict: dict):
+        return precision_cost(prec, info_dict, mode, penalty, clip)
+
+    model.criterion = types.MethodType(criterion, model)
+    model._precision = {"mode": mode, "penalty": penalty, "clip": clip, **prec.settings}
+    return model
+
+
+# ----------------------------------------------------------------------------- fitting
+
+
+def fit_static(data: dict, basis: str = "raw") -> Precision:
+    err = data["pred"] - data["real"]  # (N, H, D)
+    U = pca_basis(err[:, -1]) if basis == "pca" else None
+    e = err if U is None else err @ U
+    return Precision(e.pow(2).mean(0), U)
+
+
+def fit_head(data: dict, basis: str = "raw", head_input: str = "real", steps: int = 2000, batch: int = 512,
+             lr: float = 1e-3, hidden: int = 256, seed: int = 0, log=print) -> tuple[Precision, list]:
+    """Train a PrecisionHead with Gaussian NLL, 0.5 * (log s^2 + e^2 / s^2), on every (clip, k)."""
+    static = fit_static(data, basis)
+    err = data["pred"] - data["real"]
+    e = err if static.U is None else err @ static.U
+    N, H, D = e.shape
+    torch.manual_seed(seed)
+    head = PrecisionHead(D, H, hidden)
+    with torch.no_grad():  # start at the static answer (mean over k), so the head only learns the remainder
+        head.net[-1].weight.mul_(0.01)
+        head.net[-1].bias.copy_(torch.log(static.var.mean(0) + EPS))
+    opt = torch.optim.AdamW(head.parameters(), lr=lr, weight_decay=1e-4)
+    g = torch.Generator().manual_seed(seed)
+    losses = []
+    for step in range(steps):
+        i = torch.randint(0, N, (batch,), generator=g)
+        k = torch.randint(1, H + 1, (batch,), generator=g)
+        z = data["now"][i] if head_input == "real" else data["pred"][i, k - 1]
+        lv = head(z, k)
+        target = e[i, k - 1]
+        loss = 0.5 * (lv + target.pow(2) * torch.exp(-lv)).mean()
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        losses.append(float(loss.detach()))
+        if log and (step % max(1, steps // 10) == 0 or step == steps - 1):
+            log(f"  head step {step}: NLL {loss.item():.4f}")
+    head.eval()
+    return Precision(static.var, static.U, head, head_input), losses
+
+
+@torch.no_grad()
+def calibration(prec: Precision, data: dict) -> dict:
+    """Per horizon k, on the given clips: the predicted squared error (sum over dims of sigma^2)
+    vs the actual one, their ratio (1 = calibrated), the mean of e^2 / sigma^2 (1 =
+    calibrated per dim), the Gaussian NLL per dim, and the rank correlation over dims
+    between predicted and actual error (does it know WHICH dims are bad?)."""
+    err = prec.coords(data["pred"] - data["real"])
+    out = {}
+    for k in range(1, prec.horizon + 1):
+        z = data["pred"][:, k - 1] if prec.candidate_dependent else data["now"]
+        lv = prec.log_var(z, k).float()
+        s2, e2 = lv.exp(), err[:, k - 1].pow(2)
+        pd, ad = s2.mean(0).numpy(), e2.mean(0).numpy()
+        rank = lambda x: np.argsort(np.argsort(x))  # noqa: E731
+        out[f"k{k}"] = {
+            "pred_sq_err": float(s2.sum(-1).mean()), "actual_sq_err": float(e2.sum(-1).mean()),
+            "ratio_pred_over_actual": float(s2.sum(-1).mean() / e2.sum(-1).mean().clamp_min(1e-12)),
+            "mean_z2": float((e2 / s2).mean()), "nll_per_dim": float(0.5 * (lv + e2 / s2).mean()),
+            "dim_rank_corr": float(np.corrcoef(rank(pd), rank(ad))[0, 1]),
+        }
+    return out
+
+
+# ----------------------------------------------------------------------------- the whole fit on a finished run
+
+PLANNER_CONTEXT = 1  # stable_worldmodel PlanConfig.history_len default; LeWM's cube.yaml does not set it
+PLANNER_WINDOW = 3   # LeWM's get_cost calls rollout() with its default history_size=3
+
+
+def precision_name(mode: str, basis: str = "raw", head_input: str = "real") -> str:
+    return mode + ("-pca" if basis == "pca" else "") + ("-pred" if mode == "head" and head_input == "pred" else "")
+
+
+def loader_episodes(loader) -> np.ndarray:
+    """Episode ids of the clips a loader reads (a Subset of a dataset with clip_indices)."""
+    sub = loader.dataset
+    ci = np.asarray(sub.dataset.clip_indices)[np.asarray(sub.indices)]
+    return np.unique(ci[:, 0])
+
+
+def fit_data(cfg, context: int, horizon: int):
+    """Training and held-out clips of history_size + num_preds >= context + horizon frames.
+
+    No leakage: the held-out episodes are exactly the ones scripts/eval_run.py holds out
+    (evaluation.val_episodes on the run's ordinary clips, same data_seed), the precision is
+    fitted on the OTHER (training) episodes only, and calibration is reported on the held-out
+    ones. Returns (data, train_episodes, held_out_episodes); raises if they overlap."""
+    from omegaconf import OmegaConf
+
+    from .data import build_data, load_dataset
+    from .evaluation import val_episodes
+
+    held_out = val_episodes(load_dataset(cfg), cfg)
+    dcfg = cfg.copy()
+    dcfg.num_preds = max(1, context + horizon - int(cfg.history_size))
+    for block in ("streams.prog", "surprise"):  # plain clips: no later frame, no clip weights
+        if OmegaConf.select(dcfg, f"{block}.enabled"):
+            OmegaConf.update(dcfg, f"{block}.enabled", False)
+    data = build_data(dcfg, load_dataset(dcfg), val_episodes=held_out)
+    train_eps, val_eps = loader_episodes(data.train), loader_episodes(data.val)
+    if np.intersect1d(train_eps, held_out).size:
+        raise RuntimeError("precision fit clips include held-out (eval) episodes")
+    if not set(val_eps.tolist()) <= set(held_out.tolist()):
+        raise RuntimeError("calibration clips outside the held-out episodes")
+    return data, train_eps, held_out
+
+
+def fit_precision(run, mode: str = "static", horizon: int = 5, basis: str = "raw", head_input: str = "real",
+                  context: int = PLANNER_CONTEXT, window: int = PLANNER_WINDOW, max_clips: int = 20000,
+                  val_clips: int = 4096, steps: int = 2000, device=None, data=None, out=None, log=print) -> Path:
+    """Fit on a finished run and save <run>/precision/<name>.pt + .json. data: a Data with
+    .train/.val loaders (tests); default: the run's own recording."""
+    from omegaconf import OmegaConf
+
+    from .evaluation import load_model, pick_checkpoint
+    from .train import BASE_CONFIG
+
+    log = log or (lambda s: None)
+    if mode not in ("static", "head"):
+        raise ValueError(f"mode must be static or head, got {mode}")
+    if basis not in ("raw", "pca") or head_input not in ("real", "pred"):
+        raise ValueError("basis must be raw|pca, head_input real|pred")
+    if mode == "static" and head_input == "pred":
+        raise ValueError("head_input=pred needs mode=head (static weights read no note)")
+    if not (1 <= context and 1 <= window and 1 <= horizon):
+        raise ValueError("context, window and horizon must be >= 1")
+    run = Path(run)
+    cfg = OmegaConf.merge(OmegaConf.load(BASE_CONFIG), OmegaConf.load(run / "config.yaml"))
+    device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    ckpt = pick_checkpoint(run)
+    model, _ = load_model(ckpt, device)
+    split = {}
+    if data is None:
+        if cfg.get("surprise"):
+            cfg.surprise.enabled = False  # as scripts/eval_run.py: clip weights only matter for training
+        data, train_eps, held_out = fit_data(cfg, context, horizon)
+        split = {"train_episodes": [int(e) for e in train_eps], "heldout_episodes": [int(e) for e in held_out]}
+    bs = data.train.batch_size or 1
+    log(f"[precision] imagining k=1..{horizon} from {context} real note(s), window {window}: up to {max_clips} "
+        f"training clips, {val_clips} held-out")
+    train = collect(model, data.train, context, horizon, window, cfg.img_size, device, -(-max_clips // bs))
+    val = collect(model, data.val, context, horizon, window, cfg.img_size, device, -(-val_clips // bs))
+    extra = dict(split)
+    if mode == "static":
+        prec = fit_static(train, basis)
+    else:
+        prec, losses = fit_head(train, basis, head_input, steps=steps, log=log)
+        extra["head_nll_first_last"] = [losses[0], losses[-1]]
+        extra["static_calibration_val"] = calibration(fit_static(train, basis), val)
+    prec.settings = {"run": str(run.resolve()), "checkpoint": ckpt.name, "horizon": horizon, "context": context,
+                     "window": window, "train_clips": len(train["now"]), "val_clips": len(val["now"]),
+                     **({"head_steps": steps} if mode == "head" else {})}
+    extra["calibration_train"] = calibration(prec, train)
+    extra["calibration_val"] = calibration(prec, val)
+    # how uneven the imagination is at the planning horizon, and what the weights look like
+    w = normalised_weights(prec.var[-1][None])[0]
+    extra["planning_horizon_weights"] = {"min": float(w.min()), "max": float(w.max()),
+                                        "at_floor": int((w <= DEFAULT_CLIP[0] + 1e-9).sum()),
+                                        "at_cap": int((w >= DEFAULT_CLIP[1] - 1e-9).sum()),
+                                        "var_max_over_min": float(prec.var[-1].max() / prec.var[-1].min().clamp_min(1e-12))}
+    path = Path(out) if out else run / "precision" / f"{precision_name(mode, basis, head_input)}.pt"
+    prec.save(path, extra)
+    c = extra["calibration_val"][f"k{horizon}"]
+    log(f"[precision] wrote {path}: held-out k={horizon} predicted/actual squared error "
+        f"{c['ratio_pred_over_actual']:.2f}, mean e^2/s^2 {c['mean_z2']:.2f}, dim rank corr {c['dim_rank_corr']:.2f}; "
+        f"weights {w.min():.2f}..{w.max():.2f}")
+    return path

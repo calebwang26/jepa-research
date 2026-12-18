@@ -179,7 +179,8 @@ class PlanningPainter:
 
 def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 25,
                  cache_dir: str | None = None, dataset_name: str = "cube_single_expert",
-                 video_dir: Path | None = None, log=print, only=None, distractor=None) -> dict:
+                 video_dir: Path | None = None, log=print, only=None, distractor=None,
+                 precision=None, precision_mode: str = "weighted", precision_penalty: float = 0.0) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
     only: positions in the sampled list to run (default all). With `only`, every
@@ -222,6 +223,12 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         model = swm.wm.utils.load_pretrained(policy).to("cuda").eval()
         model.requires_grad_(False)
         model.interpolate_pos_encoding = True
+        if precision is not None:
+            from .precision import Precision, install_precision
+
+            prec = precision if isinstance(precision, Precision) else Precision.load(precision)
+            install_precision(model, prec, precision_mode, precision_penalty)
+            log(f"  planning cost: precision-weighted ({prec.mode}, {precision_mode}, penalty {precision_penalty})")
 
     class PaintedPolicy(swm.policy.WorldModelPolicy):
         """WorldModelPolicy that sees the distractor (PlanningPainter) on every frame."""

@@ -28,6 +28,10 @@ HEADLINE = [
     "plan/distractor/all/success", "plan/distractor/must_move/success", "plan/distractor/turn_needed/success",
     "plan/distractor/all/success_pose15", "plan/distractor/must_move/success_pose15",
     "plan/distractor/turn_needed/success_pose15", "plan/distractor/turn_needed/yaw_err_end_median",
+    # I16: same checkpoint, goal cost weighted by the imagination's per-dimension precision
+    "plan/precision/all/success", "plan/precision/must_move/success", "plan/precision/turn_needed/success",
+    "plan/precision/all/success_pose15", "plan/precision/must_move/success_pose15",
+    "plan/precision/turn_needed/success_pose15", "plan/precision/turn_needed/yaw_err_end_median",
     "probe/rotation_mean/linear", "probe/rotation_mean/knn", "probe/rotation_mean/trees",
     "probe/cube_pos_mean/linear", "probe/cube_pos_mean/trees", "probe/cube_yaw_mean/linear", "probe/cube_yaw_mean/trees",
     "probe/distractor_xy_mean/linear", "probe/distractor_xy_mean/knn", "probe/distractor_xy_mean/trees",
@@ -91,7 +95,8 @@ def planning_per_run(arms: dict) -> list[str]:
            + " | turn pose10 | turn pose15 | turn pose30 | turn yaw err end / start (median °) | turn halved |",
            "|---|" + "---|" * (len(SUBSETS) + 5)]
     for r in runs:
-        for p, label in (("plan/", r["name"]), ("plan/distractor/", f"{r['name']} + distractor")):
+        for p, label in (("plan/", r["name"]), ("plan/distractor/", f"{r['name']} + distractor"),
+                         ("plan/precision/", f"{r['name']} + precision")):
             m = r["metrics"]
             if f"{p}all/success" not in m:
                 continue
