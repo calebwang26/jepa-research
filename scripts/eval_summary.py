@@ -6,7 +6,8 @@ CI: t-distribution, mean +/- t(0.975, n-1) * sd / sqrt(n), sd with n-1. With one
 there is no CI ("n=1"). CLAUDE.md rule, checked against each baseline arm
 (*-sigreg-none, *-sigreg-idm): if the rotation probes improve but dream drift at
 k=10 gets worse, the arm is marked "not a win". The rule is checked twice, with
-normalized drift and with drift in cube position (cm), and disagreements are flagged.
+normalized drift and with the imagination's drift in cube position (pos_self_cm, cm),
+and disagreements are flagged.
 """
 from __future__ import annotations
 
@@ -29,7 +30,7 @@ HEADLINE = [
     "pdrift/k10/yaw_self_deg/model", "pdrift/k10/yaw_self_deg/copy_last",
     "health/effective_rank", "health/dead_slots",
 ]
-PROBE_KEY, DRIFT_KEY, POS_DRIFT_KEY = "probe/rotation_mean/linear", "drift/k10/model", "pdrift/k10/pos_cm/model"
+PROBE_KEY, DRIFT_KEY, POS_DRIFT_KEY = "probe/rotation_mean/linear", "drift/k10/model", "pdrift/k10/pos_self_cm/model"
 BASELINE_SUFFIXES = ("-sigreg-none", "-sigreg-idm")
 
 
@@ -91,7 +92,7 @@ def verdicts(stats: dict) -> list[str]:
             if q and bq and not math.isnan(q[0]) and not math.isnan(bq[0]):
                 dq = q[0] - bq[0]
                 tag2 = "**not a win** (probes up, drift worse)" if dp > 0 and dq > 0 else "ok by the drift rule"
-                line += f"; position drift k=10 {dq:+.2f} cm: {tag2}"
+                line += f"; imagination drift in cube position k=10 {dq:+.2f} cm: {tag2}"
                 if tag2 != tag:
                     line += " (**the two drift measures disagree**)"
             lines.append(line)
@@ -122,7 +123,9 @@ def summarize(folder: Path) -> str:
            "on clips from other held-out episodes. pos_cm = read(imagined) vs the true cube position; "
            "pos_cm/reader = read(real note) vs truth, the reader's own floor; pos_self_cm and yaw_self_deg = "
            "read(imagined) vs read(real note), the imagination alone (yaw is secondary: it is read far less well "
-           "than position).", ""]
+           "than position). In short: pos_self_cm = how much the imagination drifts (used for the drift rule); pos_cm = how "
+           "wrong the imagined cube position ends up (what a planner experiences); pos_cm/reader = how well position "
+           "can be read from the notes at all.", ""]
     seeds = {a: sorted(r["seed"] for r in arms[a] if r["seed"] is not None) for a in names}
     partial = [r["name"] for a in names for r in arms[a] if r.get("partial")]
     out.append("| metric | " + " | ".join(f"{a} (seeds {','.join(map(str, seeds[a]))})" if seeds[a] else a for a in names) + " |")

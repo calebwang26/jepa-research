@@ -150,14 +150,16 @@ def test_summary_table_and_drift_rule(tmp_path):
 def test_summary_flags_when_the_two_drift_measures_disagree(tmp_path):
     for s in range(2):
         write_metrics(tmp_path, f"cube-sigreg-none-s{s}", "cube-sigreg-none", s,
-                      **{"probe/rotation_mean/linear": 0.1, "drift/k10/model": 0.03, "pdrift/k10/pos_cm/model": 2.0})
+                      **{"probe/rotation_mean/linear": 0.1, "drift/k10/model": 0.03, "pdrift/k10/pos_self_cm/model": 2.0,
+                         "pdrift/k10/pos_cm/model": 2.0})
         write_metrics(tmp_path, f"cube-sigreg-none-x-s{s}", "cube-sigreg-none-x", s,  # normalized worse, cm better
-                      **{"probe/rotation_mean/linear": 0.2, "drift/k10/model": 0.05, "pdrift/k10/pos_cm/model": 1.5})
+                      **{"probe/rotation_mean/linear": 0.2, "drift/k10/model": 0.05, "pdrift/k10/pos_self_cm/model": 1.5,
+                         "pdrift/k10/pos_cm/model": 9.0})  # (a) worse: must not decide the verdict
     md = eval_summary.summarize(tmp_path)
     line = next(l for l in md.splitlines() if l.startswith("- cube-sigreg-none-x vs"))
     assert "drift k=10 +0.020: **not a win**" in line
-    assert "position drift k=10 -0.50 cm: ok by the drift rule" in line and "disagree" in line
-    assert "| pdrift/k10/pos_cm/model |" in md
+    assert "imagination drift in cube position k=10 -0.50 cm: ok by the drift rule" in line and "disagree" in line
+    assert "| pdrift/k10/pos_cm/model |" in md and "| pdrift/k10/pos_self_cm/model |" in md
 
 
 def test_arm_and_seed():

@@ -1,6 +1,6 @@
 # Evaluation summary
 
-Mean ± 95% CI over seeds (t-distribution). Planning success in %. Drift: error of the imagined note k steps ahead, divided by the spread of real notes (0 = perfect, 1 = no better than the average note); copy_last = always guessing the last real note. pdrift = the same drift in physical units, so arms with differently shaped notes share one ruler: a linear reader (fitted per run on the probe episodes) turns notes into cube position and yaw, scored on clips from other held-out episodes. pos_cm = read(imagined) vs the true cube position; pos_cm/reader = read(real note) vs truth, the reader's own floor; pos_self_cm and yaw_self_deg = read(imagined) vs read(real note), the imagination alone (yaw is secondary: it is read far less well than position).
+Mean ± 95% CI over seeds (t-distribution). Planning success in %. Drift: error of the imagined note k steps ahead, divided by the spread of real notes (0 = perfect, 1 = no better than the average note); copy_last = always guessing the last real note. pdrift = the same drift in physical units, so arms with differently shaped notes share one ruler: a linear reader (fitted per run on the probe episodes) turns notes into cube position and yaw, scored on clips from other held-out episodes. pos_cm = read(imagined) vs the true cube position; pos_cm/reader = read(real note) vs truth, the reader's own floor; pos_self_cm and yaw_self_deg = read(imagined) vs read(real note), the imagination alone (yaw is secondary: it is read far less well than position). In short: pos_self_cm = how much the imagination drifts (used for the drift rule); pos_cm = how wrong the imagined cube position ends up (what a planner experiences); pos_cm/reader = how well position can be read from the notes at all.
 
 | metric | cube-sigreg-idm-sur (seeds 0) | cube-sigreg-none (seeds 0) | cube-sigreg-none-sur (seeds 1) | published quentinll/lewm-cube |
 |---|---|---|---|---|
@@ -145,6 +145,6 @@ Mean ± 95% CI over seeds (t-distribution). Planning success in %. Drift: error 
 
 ## Drift rule (CLAUDE.md)
 
-- cube-sigreg-idm-sur vs cube-sigreg-none: rotation probe +0.527, drift k=10 +0.033: **not a win** (probes up, drift worse); position drift k=10 +0.19 cm: **not a win** (probes up, drift worse)
-- cube-sigreg-none-sur vs cube-sigreg-none: rotation probe +0.123, drift k=10 +0.024: **not a win** (probes up, drift worse); position drift k=10 -0.38 cm: ok by the drift rule (**the two drift measures disagree**)
-- published quentinll/lewm-cube vs cube-sigreg-none: rotation probe -0.023, drift k=10 +0.026: ok by the drift rule; position drift k=10 -0.58 cm: ok by the drift rule
+- cube-sigreg-idm-sur vs cube-sigreg-none: rotation probe +0.527, drift k=10 +0.033: **not a win** (probes up, drift worse); imagination drift in cube position k=10 +1.15 cm: **not a win** (probes up, drift worse)
+- cube-sigreg-none-sur vs cube-sigreg-none: rotation probe +0.123, drift k=10 +0.024: **not a win** (probes up, drift worse); imagination drift in cube position k=10 +0.13 cm: **not a win** (probes up, drift worse)
+- published quentinll/lewm-cube vs cube-sigreg-none: rotation probe -0.023, drift k=10 +0.026: ok by the drift rule; imagination drift in cube position k=10 -0.09 cm: ok by the drift rule
