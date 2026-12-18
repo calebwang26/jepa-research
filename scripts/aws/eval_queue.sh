@@ -39,11 +39,12 @@ running_ip() {
 }
 alive() { local now; now=$(running_ip); [ -n "$now" ] && [ "$now" = "$ip" ]; }
 
-# leftover root disks of reclaimed boxes (DeleteOnTermination=false in train.sh); eval keeps nothing there
+# disks a reclaimed box left behind: its root disk (DeleteOnTermination=false in train.sh) and a half-copied
+# data volume, which setup would otherwise try to reuse from the wrong zone. Only runs when no box is up.
 drop_old_disks() {
   local v
   for v in $(aws ec2 describe-volumes --filters "Name=tag:Run,Values=$box" "Name=tag:Project,Values=jepa-research" \
-      "Name=status,Values=available" --query "Volumes[?SnapshotId!='$SNAPSHOT'].VolumeId" --output text); do
+      "Name=status,Values=available" --query 'Volumes[].VolumeId' --output text); do
     aws ec2 delete-volume --volume-id "$v" && log "deleted leftover disk $v"
   done
 }
