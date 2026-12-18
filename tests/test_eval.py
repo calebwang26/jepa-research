@@ -756,12 +756,12 @@ def test_read_rows_restores_order():
     class DS:
         def get_row_data(self, idx):
             idx = np.asarray(idx)
-            assert (np.diff(idx) > 0).all(), "h5-style: increasing rows only"
+            assert (np.diff(idx) > 0).all(), "h5-style: strictly increasing rows only"
             return {"x": idx * 10, "y": np.stack([idx, -idx], 1), "name": "cube"}
 
-    got = read_rows(DS(), [5, 1, 9, 3])
-    assert got["x"].tolist() == [50, 10, 90, 30]
-    assert got["y"][:, 1].tolist() == [-5, -1, -9, -3]
+    got = read_rows(DS(), [5, 1, 9, 3, 5])  # repeats too: overlapping 25-row windows of nearby start rows
+    assert got["x"].tolist() == [50, 10, 90, 30, 50]
+    assert got["y"][:, 1].tolist() == [-5, -1, -9, -3, -5]
     assert got["name"] == "cube"
 
 
@@ -861,3 +861,21 @@ def test_end_split_classifies_failures_against_the_successes_yardstick():
     sub = end_split({"success": succ, "real_end_cost": real, "pred_end_cost": pred},
                     mask=np.r_[np.ones(10, bool), [True, False, False, False]], prefix="x/")
     assert sub["x/failures"] == 1 and sub["x/aliasing"] == 1 and sub["x/yardstick"] == out["plan/audit/end/yardstick"]
+
+
+def test_expert_action_plan_handles_start_rows_closer_than_a_plan():
+    from jepa_research.cube_planning import expert_action_plan
+
+    class DS:
+        def get_row_data(self, idx):
+            idx = np.asarray(idx)
+            assert (np.diff(idx) > 0).all(), "h5-style: strictly increasing rows only"
+            return {"action": np.stack([idx, idx], 1).astype(float)}
+
+    class Ident:
+        def transform(self, x):
+            return x
+
+    plan = expert_action_plan(DS(), [100, 110], {"action": Ident()}, horizon=5, block=5)  # windows overlap
+    assert plan.shape == (2, 5, 10)
+    assert plan[1].reshape(-1, 2)[0].tolist() == [110, 110] and plan[0].reshape(-1, 2)[-1].tolist() == [124, 124]

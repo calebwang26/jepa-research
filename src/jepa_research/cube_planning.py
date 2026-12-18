@@ -215,16 +215,14 @@ class ReachTracker:
 
 
 def read_rows(dataset, idx) -> dict:
-    """dataset.get_row_data for any order of rows: reads in increasing order (h5 fancy indexing needs it),
-    returns the rows in the order of idx."""
+    """dataset.get_row_data for any rows, in any order, repeats allowed: reads each distinct row once in
+    increasing order (h5 fancy indexing needs strictly increasing indices) and returns them in idx's order."""
     idx = np.asarray(idx)
-    order = np.argsort(idx, kind="stable")
-    if (order == np.arange(len(idx))).all():
+    uniq, inv = np.unique(idx, return_inverse=True)
+    if len(uniq) == len(idx) and (uniq == idx).all():
         return dataset.get_row_data(idx)
-    data = dataset.get_row_data(idx[order])
-    inv = np.empty_like(order)
-    inv[order] = np.arange(len(order))
-    return {k: (np.asarray(v)[inv] if np.ndim(v) and len(v) == len(idx) else v) for k, v in data.items()}
+    data = dataset.get_row_data(uniq)
+    return {k: (np.asarray(v)[inv] if np.ndim(v) and len(v) == len(uniq) else v) for k, v in data.items()}
 
 
 def subset_result(res: dict, keep) -> dict:
@@ -290,7 +288,7 @@ def expert_action_plan(dataset, rows, process, horizon: int, block: int) -> np.n
     in the planner's normalised action space, time-major within a block (as the planner flattens)."""
     rows = np.asarray(rows)
     idx = (rows[:, None] + np.arange(horizon * block)).reshape(-1)
-    a = np.asarray(dataset.get_row_data(idx)["action"], np.float64)
+    a = np.asarray(read_rows(dataset, idx)["action"], np.float64)  # start rows < 25 apart overlap
     a = process["action"].transform(a).astype(np.float32)
     return a.reshape(len(rows), horizon, -1)
 
@@ -460,7 +458,7 @@ class PlanAudit:
         if self.expert_dream is None or self.policy is None:
             return
         for j in range(1, self.h + 1):
-            d = self.dataset.get_row_data(self.rows + j * self.block)
+            d = read_rows(self.dataset, self.rows + j * self.block)
             info = {k: np.asarray(v)[:, None] for k, v in d.items()
                     if k == "pixels" or "effector" in k}
             enc = self._encode(info)
