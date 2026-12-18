@@ -41,6 +41,31 @@ slow  (S2) persistence block, the "what stays the same" stream.
       easiest slow thing (cube position rather than rotation), or with copies
       of one slow factor; SIGReg on the whole note works against copies, and
       the block's effective rank is logged to watch it.
+
+prog  (S3) progress block, the "how far along" stream (critic / dopamine counterpart).
+      Teacher: hindsight. A later frame of the same episode is a goal that was
+      in fact reached; frames farther apart in time should be farther apart in
+      the block. Prior work: Time-to-Goal (2611.05847, on a frozen encoder),
+      SD-JEPA (2605.31111, a subspace), VF-JEPA (2601.00844); here it trains the
+      encoder, on its own block only.
+
+      Each clip brings its 4 frames (times 0..3) plus one later frame of the
+      same episode at time 3 + u, u drawn from 1..max_ahead clip frames and
+      clipped at the episode end (data.py, FrameClips.later_step). For every
+      triple of these frames at times a < b < c (strictly), two hinge terms:
+
+          relu(margin + D(a, b) - D(a, c))   the anchor's distance grows with the gap
+          relu(margin + D(b, c) - D(a, c))   so does the distance to the later frame (the goal)
+
+      D(x, y) = ||p_x - p_y||^2 / (2 sum_d Var_batch(p_d) + eps) on the block p
+      only, the variance taken over the clip frames of the batch; about 1 for
+      two unrelated frames. As in `slow`, the variance stays
+      in the graph so D is scale invariant: the margin cannot be met by
+      inflating the block. 10 triples per clip; 7 when u is clipped to 0 and
+      the later frame ties with frame 3 (triples holding both are dropped).
+
+      Known failure to watch (not fixed here): the ranking can be met from arm
+      pose alone. The eval's per-block rotation reader will tell.
 """
 
 from __future__ import annotations
@@ -51,7 +76,7 @@ from omegaconf import DictConfig
 from ..metrics.rank import effective_rank
 from .base import Forward, LossTerm
 
-BLOCKS = ("slow",)
+BLOCKS = ("slow", "prog")
 
 
 def resolve_range(rng, D: int) -> list[int]:
@@ -122,6 +147,56 @@ class SlowTerm(LossTerm):
                 "rest_eff_rank": effective_rank(_rest(z, self.lo, self.hi))}
 
 
+def _triples(T: int) -> torch.Tensor:
+    """Every (a, b, c), a < b < c, over the T clip frames plus the later frame (index T)."""
+    return torch.combinations(torch.arange(T + 1), r=3)
+
+
+class ProgTerm(LossTerm):
+    """S3: hindsight temporal ranking on the block [lo, hi), including one later frame per clip."""
+
+    name = "prog"
+
+    def __init__(self, lo: int, hi: int, weight: float, margin: float, eps: float):
+        super().__init__()
+        self.lo, self.hi, self.weight, self.margin, self.eps = lo, hi, weight, margin, eps
+
+    def forward(self, model, fwd: Forward):
+        if "later_emb" not in fwd.extra:
+            raise ValueError("streams.prog needs the later frame (pixels_later, later_dt) in every batch")
+        z = torch.cat([fwd.emb, fwd.extra["later_emb"]], dim=1).float()        # (B, T+1, D)
+        B, T1 = z.shape[:2]
+        p = z[..., self.lo : self.hi]
+        t = torch.arange(T1 - 1, device=z.device, dtype=torch.float32).expand(B, -1)
+        t = torch.cat([t, fwd.extra["later_dt"].float().view(B, 1)], dim=1)     # (B, T+1) times
+        scale = 2 * p[:, :-1].flatten(0, 1).var(dim=0, unbiased=False).sum() + self.eps  # clip frames' spread
+        a, b, c = _triples(T1 - 1).to(z.device).unbind(1)
+        dist = lambda i, j: (p[:, i] - p[:, j]).pow(2).sum(-1) / scale          # (B, n_triples)
+        d_ab, d_bc, d_ac = dist(a, b), dist(b, c), dist(a, c)
+        valid = ((t[:, a] < t[:, b]) & (t[:, b] < t[:, c])).float()             # drop ties at the episode end
+        n = valid.sum().clamp_min(1)
+        hinge = (torch.relu(self.margin + d_ab - d_ac) + torch.relu(self.margin + d_bc - d_ac)) * valid
+        loss = hinge.sum() / (2 * n)
+        with torch.no_grad():
+            wrong = (((d_ab >= d_ac).float() + (d_bc >= d_ac).float()) * valid).sum() / (2 * n)
+            rest = _rest(z, self.lo, self.hi)
+            rs = 2 * rest[:, :-1].flatten(0, 1).var(dim=0, unbiased=False).sum() + self.eps
+            rd = lambda i, j: (rest[:, i] - rest[:, j]).pow(2).sum(-1) / rs
+            r_ab, r_bc, r_ac = rd(a, b), rd(b, c), rd(a, c)
+            rest_wrong = (((r_ab >= r_ac).float() + (r_bc >= r_ac).float()) * valid).sum() / (2 * n)
+        return {"loss": self.weight * loss, "rank_loss": loss.detach(),
+                "wrong_order": wrong,            # share of pairs ranked the wrong way (no margin)
+                "rest_wrong_order": rest_wrong,  # the same read on the rest of the note, for comparison
+                "far_dist": (d_ac * valid).sum().detach() / n,  # mean D over the triples' long spans
+                "later_dt": t[:, -1].mean(),
+                "triples": valid.sum(1).mean(),  # per clip: 10, or 7 at an episode end
+                "var": p.flatten(0, 1).var(dim=0).mean().detach()}
+
+    def rank_logs(self, z: torch.Tensor) -> dict[str, float]:
+        return {"eff_rank": effective_rank(z[:, self.lo : self.hi]),
+                "rest_eff_rank": effective_rank(_rest(z, self.lo, self.hi))}
+
+
 def build_streams(cfg: DictConfig) -> list[LossTerm]:
     st = cfg.get("streams")
     if not st:
@@ -131,4 +206,8 @@ def build_streams(cfg: DictConfig) -> list[LossTerm]:
         s = st.slow
         lo, hi = resolve_range(s.range, cfg.embed_dim)
         terms.append(SlowTerm(lo, hi, float(s.weight), float(s.eps)))
+    if st.get("prog") and st.prog.enabled:
+        g = st.prog
+        lo, hi = resolve_range(g.range, cfg.embed_dim)
+        terms.append(ProgTerm(lo, hi, float(g.weight), float(g.margin), float(g.eps)))
     return terms

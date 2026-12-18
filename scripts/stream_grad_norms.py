@@ -3,7 +3,7 @@
   uv run python scripts/stream_grad_norms.py outputs/cube-sigreg-none-s0 [--init] [--batches 8] [key=value ...]
 
 Loads the run's config.yaml and its latest weights (or fresh weights with --init),
-turns every stream block on with weight 1, and on a few training batches measures
+turns every stream block on with weight 1 (prog reads its later frame per clip), and on a few training batches measures
 the gradient norm, over the encoder and projector parameters only (where the
 losses compete), of: the prediction loss, SIGReg, and each block's unweighted
 loss. The weight that makes a block pull as hard as the prediction loss is the
@@ -41,7 +41,8 @@ def main(argv=None):
     saved = OmegaConf.load(a.run / "config.yaml")
     base = OmegaConf.load(BASE_CONFIG)  # current defaults, so a run saved before streams existed gets the keys
     cfg = OmegaConf.merge(base, saved, OmegaConf.from_dotlist([
-        "streams.slow.enabled=true", "streams.slow.weight=1.0", *a.overrides]))
+        "streams.slow.enabled=true", "streams.slow.weight=1.0",
+        "streams.prog.enabled=true", "streams.prog.weight=1.0", *a.overrides]))
     resolve_streams(cfg)
     tr = Trainer(cfg, run_dir=Path(tempfile.mkdtemp()))  # nothing is written: no fit()
     if not a.init:
@@ -69,7 +70,10 @@ def main(argv=None):
                 out = t(tr.model, fwd)
                 row[t.name] = grad_norm(out["loss"], params)
                 row[f"{t.name} value"] = float(out["loss"].detach())
-                row[f"{t.name} rest value"] = float(out["rest_slowness"])
+                if t.name == "slow":
+                    row["slow rest value"] = float(out["rest_slowness"])
+                if t.name == "prog":
+                    row["prog wrong order"], row["prog rest wrong order"] = float(out["wrong_order"]), float(out["rest_wrong_order"])
         rows.append(row)
         print({k: round(v, 4) for k, v in row.items()})
     med = {k: statistics.median(r[k] for r in rows) for k in rows[0]}
