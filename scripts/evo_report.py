@@ -96,6 +96,9 @@ def events_summary(run: Path) -> list[str]:
                 "Many repeats = reborn slots don't find a use",
                 f"  at reset: median fitness {resets['fitness'].median():.4f} vs threshold "
                 f"{resets['threshold'].median():.4f}, median judge R2 {resets['judge_skill'].median():.3f}"]
+        if "max_cos" in resets:  # competitive evo: how new is a reborn slot's direction?
+            out.append(f"  reborn direction vs existing slots: median max |cos| {resets['max_cos'].median():.3f} "
+                       f"(1 = a copy of an existing slot); candidates per round {resets['n_candidates'].median():.0f}")
     return out
 
 

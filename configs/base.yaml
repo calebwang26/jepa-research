@@ -116,6 +116,14 @@ evo:                     # grounded fitness + slot reset; src/jepa_research/regu
   stop_frac: 0.7         # no resets after this fraction of training (lr is falling to 0)
   dream_veto: false      # true = don't reset a slot the dream still uses. Use without SUR's floor
   veto_frac: 0.5         # "uses" = SUR's r_i above this fraction of an equal share of the error
+  # competitive evo (any of the three non-default -> run name -evocomp); see evo.py's docstring
+  fitness: jvp           # jvp = how far nudging the slot moves the judge's guess; unique = share of the action ONLY this slot explains (refit linear readout; copies score ~0)
+  select: patience       # patience = reset below an absolute bar for `patience` steps; rank = replace the rank_k least fit every `period` steps
+  rebirth: random        # random = new random write weights; residual = aimed at what the judge still gets wrong
+  period: 1000           # rank: steps between rounds. With rank_k 2 and cooldown 5000, at most ~10 slots (5%) are newborn at once
+  rank_k: 2              # rank: slots replaced per round
+  unique_ema: 0.99       # unique: running average of the second moments (~100 steps x 96 pairs)
+  unique_ridge: 1.0e-3   # unique: ridge, as a fraction of the mean slot variance
 
 wandb:
   enabled: false
