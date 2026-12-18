@@ -14,6 +14,9 @@
 #   (scripts/aws/eval.sh setup: spot first, on-demand fallback) and sets it up (data, code, swap);
 # - a run whose box dies mid-scoring is not marked failed: it is rescored on the next box;
 # - scores are committed and pushed as soon as each run is done.
+# - a restarted queue adopts a run that is still scoring on the box instead of starting it again,
+#   so the queue can be stopped and restarted at any time;
+# - between runs, the box's code is brought up to the local HEAD (sync_code).
 # Two boxes: start a second queue with another box name on the same runs.txt. Runs are claimed
 # (CLAIMS dir, one folder per run holding the claimer's pid), so the two never score the same run,
 # and git commits are serialised by a lock.
@@ -32,6 +35,7 @@ OUT=results/phase3/eval
 H=""; ip=""
 
 log() { echo "$(date -u +%H:%M:%S) [$box] $*"; }
+q() { ssh "${K[@]}" "$H" "$@" </dev/null; }   # one try: for yes/no questions, where "no" is not a failure
 r() { local i; for i in 1 2 3; do ssh "${K[@]}" "$H" "$@" </dev/null && return 0; sleep 10; done; return 1; }
 running_ip() {
   aws ec2 describe-instances --filters "Name=tag:Run,Values=$box" "Name=tag:Project,Values=jepa-research" \
@@ -78,6 +82,19 @@ ensure_box() {
      mkdir -p /scratch/jobs /scratch/repo/$OUT/videos; sudo shutdown -c 2>/dev/null; sudo shutdown -h +600" >/dev/null 2>&1
 }
 
+# the box runs exactly the local HEAD: when HEAD's eval code changed and no job is running, push it
+# (git archive of src scripts configs; uv sync only if pyproject.toml / uv.lock changed)
+sync_code() {
+  local rev; rev=$(git rev-parse HEAD:src)-$(git rev-parse HEAD:scripts)-$(git rev-parse HEAD:configs)
+  [ "$(r "cat /scratch/repo/.code_rev 2>/dev/null")" = "$rev" ] && return 0
+  q "pgrep -f 'scripts/[e]val_' >/dev/null" && return 0   # a job is running: next time
+  local deps; deps=$(git rev-parse HEAD:pyproject.toml)-$(git rev-parse HEAD:uv.lock 2>/dev/null)
+  git archive --format=tar.gz HEAD src scripts configs pyproject.toml $(git ls-files uv.lock) | \
+    ssh "${K[@]}" "$H" "tar -C /scratch/repo -xzf -" || return 1
+  r "cd /scratch/repo && [ \"\$(cat .deps_rev 2>/dev/null)\" = $deps ] || { export PATH=\$HOME/.local/bin:\$PATH; UV_CACHE_DIR=/scratch/uvcache uv sync -q && echo $deps > .deps_rev; }; echo $rev > .code_rev" || return 1
+  log "box code now at $(git rev-parse --short HEAD)"
+}
+
 claim() {   # atomic: mkdir succeeds for one claimer only; a claim whose pid is gone is stale
   local c="$CLAIMS/$1"
   if mkdir "$c" 2>/dev/null; then echo "$$ $box" > "$c/by"; return 0; fi
@@ -91,6 +108,9 @@ score() {
   local run=$1 d="$src/$1" w
   w=$(ls "$d"/checkpoints/weights_epoch_*.pt 2>/dev/null | sort -t_ -k3 -n | tail -1)
   [ -n "$w" ] || { log "$run: DONE but no weights file"; return 1; }
+  if q "test -f /scratch/jobs/$run.log && ! test -f /scratch/jobs/$run.exit && pgrep -f '[o]utputs/$run( |\$)' >/dev/null"; then
+    log "$run: already scoring on the box (queue restarted), waiting for it"
+  else
   log "$run: uploading $(basename "$w")"
   { r "rm -rf /scratch/outputs/$run && mkdir -p /scratch/outputs/$run/checkpoints /scratch/jobs" && \
     scp -q "${K[@]}" "$d/config.yaml" "$H:/scratch/outputs/$run/" && \
@@ -99,6 +119,7 @@ score() {
   [[ $run == *-s0 ]] && video="&& .venv/bin/python scripts/eval_videos.py --run /scratch/outputs/$run"
   r "cd /scratch/repo && rm -f /scratch/jobs/$run.exit && (nohup bash -c 'unset LD_LIBRARY_PATH; .venv/bin/python scripts/eval_run.py --run /scratch/outputs/$run --skip-planning && .venv/bin/python scripts/eval_run.py --run /scratch/outputs/$run --skip-probes --skip-drift $video; echo \$? > /scratch/jobs/$run.exit' > /scratch/jobs/$run.log 2>&1 &)" || { alive && return 1; return 2; }
   log "$run: evaluating"
+  fi
   until r "test -f /scratch/jobs/$run.exit"; do alive || { log "$run: box lost mid-scoring"; return 2; }; sleep 60; done
   local code; code=$(r "cat /scratch/jobs/$run.exit") || return 2
   mkdir -p "$OUT/logs"
@@ -127,6 +148,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 while true; do
   ensure_box || { log "no usable box yet, retrying in 5 min"; sleep 300; continue; }
+  sync_code || log "code sync failed, scoring with the box's current code"
   left=0; did=0
   for run in $(grep -v '^#' "$runs"); do
     [ -f "$OUT/$run/metrics.json" ] && continue
