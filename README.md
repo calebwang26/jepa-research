@@ -519,3 +519,26 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - **Nap on plain LeWM, three seeds:** drift 1.47 to 1.32, inside the seed spread; planning unchanged. Confirms the nap's large drift gain is specific to IDM.
   - **Evolution on plain with decoupled jitter (`none-evodj-s0`, `none-evodjspan-s0`): 62.5 and 64.5** against `none-s0`'s 64.0. Nothing.
   - The baseline rows differ a little from the earlier tables (78.5 ± 6.6, 64.2 ± 8.1) because these are the episode-seeded replays on shared rows; those tables used batch seeding.
+- **2026-12-18** **The planner uses the progress block, and the block alone carries the turn (cost-weight test, seed 0, with a control).** The planner's cost was re-weighted at scoring time on the same 200 episodes; nothing was retrained. "Mask" drops dims [144,168) from the cost, "only" keeps just those 24 dims. In `idm-prog-s0` they are the progress block; in `idm-s0` they are ordinary dims (the control). Paired counts are episodes won / lost against the same run's base.
+
+  | cost | `idm-prog-s0` all / must-move / turn | paired | `idm-s0` control | paired |
+  |---|---|---|---|---|
+  | base | 80.0 / 68.0 / 68.8 | | 77.0 / 63.2 / 58.3 | |
+  | mask | 77.5 / 64.0 / 56.3 | +4 / −9; turn +0 / −6 (p 0.03) | 75.0 / 60.0 / 54.2 | +3 / −7; turn +0 / −2 |
+  | only | 79.0 / 66.4 / 68.8 | +11 / −13; turn +6 / −6 | 70.0 / 52.0 / 29.2 | +4 / −18 (p 0.004); turn +1 / −15 (p 0.0005) |
+  | ×2 | 78.5 / 65.6 / 62.5 | +2 / −5 | 73.5 | +3 / −10 |
+  | ×4 | 79.5 / 67.2 / 68.8 | +6 / −7 | 73.5 | +3 / −10 |
+
+  - **The 24-dim block alone plans as well as the whole 192-dim note, turn included; 24 ordinary dims collapse on turning (68.8 against 29.2).** This line is specific to the block and is the strong one.
+  - **Masking the block takes turn-needed back to IDM's level** (56.3 against `idm-s0`'s 58.3). Six discordant turn episodes against two in the control: suggestive on one seed, not decisive.
+  - **Up-weighting the block adds nothing;** up-weighting ordinary dims hurts.
+  - Failure split (aliasing / dream wrong / both far, q75 yardstick): `idm-prog-s0` 40 failures = 4 / 33 / 3; `idm-s0` 46 = 8 / 35 / 3. Most failures in both are still the dream going wrong.
+  - **Decisions:** `idm-prog-s1` and `-s2` keep training; the mask line is run on each new seed so the claim becomes a three-seed one. `none-prog-s0` (progress block without IDM, held at step 15,500 since the reclaim) is resumed at about $5 including scoring, with the mask and only lines. No more cost-weight variants.
+- **2026-12-18** **Persistence block, paired counts** (adds to the means logged earlier today): against IDM on the same rows, +8 / −7, +8 / −10, +9 / −20 by seed; pooled +25 / −37 (p 0.16); turn-needed +14 / −12. No planning gain.
+- **2026-12-18** **Reviews of the eval-side and ring PRs.**
+  - **PR #57 (compass ring, already merged): no blocker;** with the ring off, six smoke arms are identical to base, and resume and bf16 work. Two findings change how the ring arm is read: `ring/resultant` scores three clumps at 120° or four at 90° as perfectly uniform, and an idle ring (theta = 0, static per clip) satisfies every loss. **Decision:** `none-ring-s0` is judged with a clump statistic and `ring/theta_zero_frac` / `ring/theta_abs` on the final checkpoint; `idm-ring-s0` stays held and is cancelled unrun if the ring is idle, clumped, or reads cube yaw no better than an ordinary 16-dim block. The code should-fixes (log the raw pair norm, larger eps, tests) wait until the ring shows a gain.
+  - **PR #59 (snap-back): one blocker.** With the fit's `.json` missing, the leak and checkpoint checks are skipped and a score is still written. Sent back, with two more required fixes (settings in the output folder name; refuse on a plain-vs-snap mismatch).
+  - **PR #60 (precision): no blocker, three required fixes** (tie the fit to the scored checkpoint; check episodes and seed in `--precision-only`; refuse an empty episode list).
+  - **Protocol rule for both:** settings chosen at scoring time are picked on a dev split (the 400 extra rows of a 600-row pass) and reported on the first 200. No snap-back or precision number is reported before the fixes merge.
+  - **Incident:** review helpers shared one scratch folder; a symlink to the real submodule let a copy-and-strip step delete `third_party/le-wm/.git` in the main checkout and drop a duplicate folder inside it. Source files were untouched. Restored the same day (`git submodule status` clean at 8edfeb3). Review briefs now require a private scratch folder and a real copy of the submodule.
+- **2026-12-18** **Scoring stays on three machines.** Remaining backlog is about 13 job-hours; more machines would save about 45 minutes for the same cost. The 600-episode pass ends about 19:50 UTC and I21 about 20:25; two machines stop at about 20:00, the third at about 21:30, and one is relaunched at 23:35 for `idm-prog-s1` and `none-prog-s0`.
