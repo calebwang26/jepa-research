@@ -522,18 +522,23 @@ def summarize_audit(res: dict) -> dict:
             for name, m in (("success", ok & s), ("failure", ok & ~s)):
                 out[f"plan/audit/gap_k{j}_over_onestep_{name}"] = med(g, m)
                 out[f"plan/audit/gap_k{j}_n_{name}"] = int((m & np.isfinite(g)).sum())
-    out.update(end_split(res))
-    if "move_cm" in res and "goal_yaw_change_deg" in res:
-        masks = subset_masks(res["move_cm"], res["goal_yaw_change_deg"])
+    # the split depends on where "close to the goal" is drawn, so it is given at three yardsticks
+    masks = subset_masks(res["move_cm"], res["goal_yaw_change_deg"]) if "move_cm" in res else {}
+    for q in (0.5, 0.75, 0.9):
+        tag = f"q{int(round(q * 100))}"
+        out.update(end_split(res, quantile=q, prefix=f"plan/audit/end_{tag}/"))
         for name in ("must_move", "turn_needed"):
             if name in masks:
-                out.update(end_split(res, mask=masks[name], prefix=f"plan/audit/end_{name}/"))
+                out.update(end_split(res, quantile=q, mask=masks[name], prefix=f"plan/audit/end_{tag}_{name}/"))
     return out
 
 
-def end_split(res: dict, quantile: float = 0.9, mask=None, prefix: str = "plan/audit/end/") -> dict:
+def end_split(res: dict, quantile: float = 0.9, mask=None, prefix: str = "plan/audit/end/", yard_mask=None) -> dict:
     """"Was the dream wrong, or is the cost blind?" for the failed episodes. Yardstick: the `quantile`
-    of the successes' real final cost (how close to the goal note a solved episode ends). A failure is
+    of the real final cost of the successes in `yard_mask` (default: must-move episodes when the facts are
+    there, else all). Not all successes: an episode whose cube already sits within 4 cm of the goal succeeds
+    at step 1 while the arm is far from the goal frame's pose, so its note is far from the goal note. A
+    failure is
       aliasing        real_end_cost <= yardstick: the note says goal reached, the task says no
       dream_wrong     real > yardstick, predicted <= yardstick: the plan did not do what the model said
       both_far        real and predicted > yardstick: even the model did not expect to reach the goal
@@ -543,13 +548,17 @@ def end_split(res: dict, quantile: float = 0.9, mask=None, prefix: str = "plan/a
     s = np.asarray(res["success"], bool)
     keep = np.ones(len(s), bool) if mask is None else np.asarray(mask, bool)
     real, pred = np.asarray(res["real_end_cost"], float), np.asarray(res["pred_end_cost"], float)
-    yard_src = real[s & np.isfinite(real)]  # yardstick from ALL successes, also when mask is a subset
+    if yard_mask is None and "move_cm" in res and "goal_yaw_change_deg" in res:
+        yard_mask = subset_masks(res["move_cm"], res["goal_yaw_change_deg"])["must_move"]
+    ym = np.ones(len(s), bool) if yard_mask is None else np.asarray(yard_mask, bool)
+    yard_src = real[s & ym & np.isfinite(real)]  # the same yardstick for every subset `mask`
     if len(yard_src) < 5:
         return {}
     yard = float(np.quantile(yard_src, quantile))
     f = ~s & keep & np.isfinite(real)
     out = {prefix + "yardstick": yard, prefix + "failures": int(f.sum()),
-           prefix + "real_median_success": float(np.median(yard_src)),
+           prefix + "yardstick_n": int(len(yard_src)), prefix + "real_median_success": float(np.median(yard_src)),
+           prefix + "pred_median_failure": float(np.nanmedian(pred[f])) if np.isfinite(pred[f]).any() else float("nan"),
            prefix + "real_median_failure": float(np.median(real[f])) if f.any() else float("nan")}
     lo_real, lo_pred = real <= yard, pred <= yard
     kinds = {"aliasing": f & lo_real, "dream_wrong": f & ~lo_real & np.isfinite(pred) & lo_pred,
