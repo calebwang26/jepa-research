@@ -138,10 +138,24 @@
     "pdrift/k7/yaw_self_deg/copy_last": 16.66370311627131,
     "pdrift/k8/yaw_self_deg/copy_last": 15.169771948165609,
     "pdrift/k9/yaw_self_deg/copy_last": 15.01059226698316,
-    "pdrift/k10/yaw_self_deg/copy_last": 15.935551611536829
+    "pdrift/k10/yaw_self_deg/copy_last": 15.935551611536829,
+    "health/redundancy/slots_r2_gt_0.9": 192,
+    "health/redundancy/slots_r2_gt_0.99": 192,
+    "health/redundancy/median_slot_r2": 0.9973721273712586,
+    "health/redundancy/pairs_corr_gt_0.9": 0,
+    "health/redundancy/pcs_90": 60,
+    "health/redundancy/pcs_99": 73,
+    "health/redundancy/constant_slots": 0,
+    "health/redundancy/loo_pos_droppable": 192,
+    "health/redundancy/loo_yaw_droppable": 102,
+    "health/redundancy/loo_both_droppable": 102,
+    "health/redundancy/loo_pos_max_drop": 0.0008416987073359694,
+    "health/redundancy/loo_yaw_max_drop": 0.009077294359439048,
+    "health/redundancy/reader_pos_r2": 0.9701603384473897,
+    "health/redundancy/reader_yaw_r2": -0.13481990537714938
   },
   "seconds": {
-    "probes": 260.67624616622925,
+    "probes": 225.04594731330872,
     "drift": 10.800757646560669,
     "planning": 552.9824879169464,
     "state_drift": 236.45499920845032

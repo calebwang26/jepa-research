@@ -29,6 +29,14 @@ Mean ± 95% CI over seeds (t-distribution). Planning success in %. Drift: error 
 | pdrift/k10/yaw_self_deg/copy_last | 11.644 (n=1) | 15.936 (n=1) | 15.111 (n=1) | 16.156 (n=1) |
 | health/effective_rank | 60.518 (n=1) | 92.924 (n=1) | 73.529 (n=1) | 124 (n=1) |
 | health/dead_slots | 0.000 (n=1) | 0.000 (n=1) | 0.000 (n=1) | 0.000 (n=1) |
+| health/redundancy/slots_r2_gt_0.9 | 192 (n=1) | 192 (n=1) | 192 (n=1) | 192 (n=1) |
+| health/redundancy/slots_r2_gt_0.99 | 192 (n=1) | 192 (n=1) | 192 (n=1) | 192 (n=1) |
+| health/redundancy/pairs_corr_gt_0.9 | 0.000 (n=1) | 0.000 (n=1) | 0.000 (n=1) | 0.000 (n=1) |
+| health/redundancy/pcs_90 | 34.000 (n=1) | 60.000 (n=1) | 44.000 (n=1) | 89.000 (n=1) |
+| health/redundancy/pcs_99 | 41.000 (n=1) | 73.000 (n=1) | 54.000 (n=1) | 109 (n=1) |
+| health/redundancy/loo_pos_droppable | 192 (n=1) | 192 (n=1) | 192 (n=1) | 192 (n=1) |
+| health/redundancy/loo_yaw_droppable | 192 (n=1) | 102 (n=1) | 87.000 (n=1) | 101 (n=1) |
+| health/redundancy/loo_both_droppable | 192 (n=1) | 102 (n=1) | 87.000 (n=1) | 101 (n=1) |
 | drift/k2/copy_last | 1.003 (n=1) | 1.102 (n=1) | 0.863 (n=1) | 0.758 (n=1) |
 | drift/k2/model | 0.016 (n=1) | 0.007 (n=1) | 0.010 (n=1) | 0.009 (n=1) |
 | drift/k3/copy_last | 1.325 (n=1) | 1.390 (n=1) | 1.209 (n=1) | 1.076 (n=1) |
@@ -45,6 +53,12 @@ Mean ± 95% CI over seeds (t-distribution). Planning success in %. Drift: error 
 | drift/k9/model | 0.055 (n=1) | 0.029 (n=1) | 0.056 (n=1) | 0.053 (n=1) |
 | drift/note_spread | 190 (n=1) | 191 (n=1) | 190 (n=1) | 193 (n=1) |
 | health/median_slot_std | 0.992 (n=1) | 0.989 (n=1) | 0.988 (n=1) | 1.007 (n=1) |
+| health/redundancy/constant_slots | 0.000 (n=1) | 0.000 (n=1) | 0.000 (n=1) | 0.000 (n=1) |
+| health/redundancy/loo_pos_max_drop | 0.000 (n=1) | 0.001 (n=1) | 0.001 (n=1) | 0.001 (n=1) |
+| health/redundancy/loo_yaw_max_drop | 0.003 (n=1) | 0.009 (n=1) | 0.006 (n=1) | 0.022 (n=1) |
+| health/redundancy/median_slot_r2 | 0.998 (n=1) | 0.997 (n=1) | 0.998 (n=1) | 0.996 (n=1) |
+| health/redundancy/reader_pos_r2 | 0.996 (n=1) | 0.970 (n=1) | 0.983 (n=1) | 0.990 (n=1) |
+| health/redundancy/reader_yaw_r2 | 0.735 (n=1) | -0.135 (n=1) | 0.113 (n=1) | -0.170 (n=1) |
 | pdrift/k1/pos_cm/copy_last | 4.439 (n=1) | 5.131 (n=1) | 4.884 (n=1) | 4.946 (n=1) |
 | pdrift/k1/pos_cm/reader | 1.051 (n=1) | 2.500 (n=1) | 1.918 (n=1) | 1.476 (n=1) |
 | pdrift/k1/pos_self_cm/copy_last | 4.473 (n=1) | 5.155 (n=1) | 4.813 (n=1) | 4.749 (n=1) |
