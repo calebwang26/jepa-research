@@ -81,7 +81,7 @@ def test_paints_only_the_square_and_reports_where(mode, h5):
             box = got[t, y0:y0 + side, x0:x0 + side]
             assert (box == np.round(rgb[t] * 255).astype(np.uint8)).all()
             assert ((changed >= [y0, x0]) & (changed < [y0 + side, x0 + side])).all()  # nothing outside the square
-            assert y0 >= round(0.78 * HW) - 1  # inside the bottom band
+            assert y0 >= round(0.85 * HW) - 1  # inside the bottom band
         assert ((xy >= d.lo - 1e-6) & (xy <= d.hi + 1e-6)).all()
 
 
