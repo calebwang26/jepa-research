@@ -73,3 +73,30 @@ In plain words:
 A bigger CEM, by itself, would likely make things worse, since it would find even better fooling plans.
 
 Scripts: `scripts/diag/contact_budget.py`, `scripts/diag/expert_vs_cem_cost.py`. Raw numbers: `results/phase3/eval/diag/`. Caveat: one checkpoint (idm-s0) and 43 episodes; the expert's actions are scored after the planner's action normalisation and grouped 5 env steps per model step, as the planner does.
+
+**Direct measurement of the exploitation (added the same day).**
+- *Why the cost comparison alone wasn't enough.* The planner searches for the plan the model scores best, so on any imperfect model its plan will out-score almost any fixed plan, including the expert's. That is why item 3 above looked the same on successes and failures.
+- *What we measured instead.* The planner's first plan runs whole for 25 steps before it re-plans. After each 5-step block of that plan, the planner audit compares two notes:
+  - the note the model *dreamed* for that moment;
+  - the note of the frame the simulator *really* produced.
+- *The scale.* Distances are given in units of the model's own one-step error on the expert's actions (its typical error after a single prediction).
+
+idm-s0, the first 60 of the 200 planning episodes, episodes still running at that point:
+
+| after the plan's block | successes | failures |
+|---|---|---|
+| 1 (5 steps) | 1.6x | 18.7x |
+| 2 (10 steps) | 4.1x | 34.8x |
+| 3 (15 steps) | 7.9x | 92.6x |
+| 5 (25 steps) | (all finished) | 186.5x |
+
+Episodes counted: about 8 to 15 successes per block and 17 failures; successes drop out of later blocks because they finish early.
+
+**What the table shows.**
+- On the *expert's* actions, the dream stays close: 2.7x after 5 blocks.
+- On the plans that *failed*, reality leaves the dream almost at once: 18.7x after the first 5 steps.
+- So failures are plans that only work in the dream. The planner found actions outside what the model learned from, and the model mispredicted them as reaching the goal. That is exploitation of model error, measured directly.
+
+These numbers are now computed for every scored run (`plan/audit/*` in metrics.json, five of them in summary.md):
+- `plan/audit/expert_rank`: the share of episodes where the expert's plan beats CEM's on the model's own cost. Higher means the model ranks the true plan better.
+- `plan/audit/gap_k1_over_onestep_failure`: how far reality leaves the dream after the first block on failed episodes.
