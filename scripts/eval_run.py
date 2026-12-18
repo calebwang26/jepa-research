@@ -46,6 +46,7 @@ def parse():
     ap.add_argument("--skip-probes", action="store_true")
     ap.add_argument("--skip-drift", action="store_true")
     ap.add_argument("--skip-planning", action="store_true")
+    ap.add_argument("--no-audit", action="store_true", help="skip PlanAudit (expert vs CEM cost, executed-plan dream gap)")
     ap.add_argument("--probe-episodes", type=int, default=250)
     ap.add_argument("--probe-stride", type=int, default=5, help="every Nth frame (5 = one model step)")
     ap.add_argument("--probe-from", choices=["val", "phase1"], default="val",
@@ -227,7 +228,8 @@ def main():
               + f" ({result['seconds']['state_drift']:.0f}s)", flush=True)
 
     if not args.skip_planning:
-        from jepa_research.cube_planning import planner_cache_dir, run_planning, summarize, write_episodes_csv
+        from jepa_research.cube_planning import (planner_cache_dir, run_planning, summarize, summarize_audit,
+                                                 write_episodes_csv)
 
         if args.hf:
             policy = args.hf
@@ -240,9 +242,15 @@ def main():
         torch.cuda.empty_cache()
         res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                            args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
-                           log=lambda s: print(s, flush=True), fovea=fovea)
+                           log=lambda s: print(s, flush=True), fovea=fovea, audit=not args.no_audit)
         write_episodes_csv(res, out / "planning_episodes.csv")
         m.update(summarize(res["success"], res))
+        m.update(summarize_audit(res))
+        if "plan/audit/expert_rank" in m:
+            print(f"[eval] audit: expert plan beats CEM's in {m['plan/audit/expert_rank']:.0%} of episodes; "
+                  f"expert cost = {m['plan/audit/cost_expert_over_onestep']:.1f}x one-step error; CEM plan's "
+                  f"dream-vs-reality gap after 1 block {m['plan/audit/gap_k1_over_onestep_success']:.1f}x "
+                  f"(successes) vs {m['plan/audit/gap_k1_over_onestep_failure']:.1f}x (failures)", flush=True)
         result["seconds"]["planning"] = res["seconds"]
         print("[eval] planning: " + "  ".join(f"{s} {m[f'plan/{s}/success']:.1%} (n={m[f'plan/{s}/n']})"
                                               for s in ("all", "must_move", "turn_needed")), flush=True)

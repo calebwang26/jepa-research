@@ -572,3 +572,83 @@ def test_reach_tracker_reads_the_env_info_key_names():
     tr({"proprio/effector_pos": np.array([[[0.5, 0.03, 0.02]]]), "privileged/block_0_pos": np.array([[[0.5, 0.0, 0.02]]]),
         "proprio/gripper_contact": np.array([[[1.0]]])})
     assert np.allclose(tr.min_cm, [3.0]) and tr.first_contact.tolist() == [0]
+
+
+def test_plan_audit_scores_expert_vs_cem_and_executed_gap():
+    """Fake model whose dream after block j is the j-th block of actions and whose note of a frame is
+    the frame itself; dataset frames r+5j equal the expert's block j, so the expert's dream is exact."""
+    import torch
+    from jepa_research.cube_planning import PlanAudit, summarize_audit
+
+    D, n, H, B = 25, 2, 5, 5
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.p = torch.nn.Parameter(torch.zeros(1))
+
+        def get_cost(self, infos, cand):  # cand (1, 3, H, D)
+            pred = torch.zeros(1, 3, H + 1, D)
+            pred[:, :, 1:] = cand
+            infos["predicted_emb"] = pred
+            return pred[:, :, -1].pow(2).sum(-1)
+
+        def encode(self, info):
+            px = info["pixels"].float()
+            info["emb"] = px.reshape(*px.shape[:2], -1)[..., :D]
+            return info
+
+    rows = np.array([100, 300])
+    frame = lambda r: np.full(D, float(r % 7))  # recorded frame r's note
+
+    class Dataset:
+        def get_row_data(self, idx):
+            idx = np.asarray(idx)
+            # action at row r: frame(r') for the block r belongs to, so a block of 5 actions,
+            # flattened time-major, is not needed exactly; build blocks directly below instead
+            return {"action": np.stack([self.act.get(int(i), np.zeros(D // B)) for i in idx]), "pixels": np.stack([frame(int(i)) for i in idx])}
+
+    ds = Dataset()
+    ds.act = {}
+    for r in rows:
+        for j in range(1, H + 1):  # block j (actions r+5(j-1) .. r+5j-1) flattened = frame(r + 5j)
+            blk = frame(r + B * j).reshape(B, D // B)
+            for k in range(B):
+                ds.act[int(r + B * (j - 1) + k)] = blk[k]
+
+    class Ident:
+        def transform(self, x):
+            return x
+
+    class Solver:
+        device, dtype = "cpu", torch.float32
+
+        def solve(self, info_dict, init_action=None):
+            return {"actions": torch.ones(len(info_dict["pixels"]), H, D)}
+
+    class Policy:
+        def _prepare_info(self, d):
+            return {k: torch.as_tensor(v) for k, v in d.items()}
+
+    a = PlanAudit(Model(), ds, rows, {"action": Ident()}, horizon=H, block=B)
+    pol, sol = Policy(), a.wrap_solver(Solver())
+    sol.solve({"pixels": torch.zeros(n, 1, D)})
+    for t in range(H * B + 1):
+        real = np.stack([np.ones(D), np.zeros(D)])[:, None]  # env 0 really reaches the dreamed note, env 1 does not
+        a.on_step(pol, {"pixels": real})
+    a.finish()
+    r = a.result()
+    assert np.allclose(r["cost_cem"], D) and np.allclose(r["cost_zero"], 0)
+    assert np.allclose(r["cost_expert"], [frame(r_ + 25).dot(frame(r_ + 25)) for r_ in rows])
+    assert np.allclose(r["gap_k5"], [0.0, D])
+    assert np.allclose(np.stack([r[f"expert_err_k{j}"] for j in range(1, 6)]), 0)  # expert dream is exact
+    s = summarize_audit({**r, "expert_err_k1": np.ones(2), "success": np.array([True, False])})
+    assert s["plan/audit/n"] == 2 and s["plan/audit/gap_k5_n_failure"] == 1
+    assert s["plan/audit/gap_k1_over_onestep_failure"] == D and s["plan/audit/gap_k1_over_onestep_success"] == 0
+
+
+def test_audit_refuses_distractor_planning():
+    from jepa_research.cube_planning import run_planning
+
+    with pytest.raises(ValueError, match="clean planning"):
+        run_planning("x", 1, 0, 1, "/nonexistent", distractor=object(), audit=True)
