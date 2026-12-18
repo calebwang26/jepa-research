@@ -141,15 +141,16 @@ Distances are in units of the model's own one-step error, so arms with different
    - So the rescoring pass plans **600 episodes** (one planner seed) for the baselines and key arms.
    - The first 200 are exactly today's episodes, so every earlier table stays a subset and comparable (`plan/first200/*`).
    - Turn-needed episodes triple, from 48 to about 144.
+3. **Which training seed we got:** IDM 75.5 / 80.5 / 79.5, SD 2.6 points.
+   - This one dominates the headline ± over three training seeds (the 95% multiplier is 4.3 when n = 3).
+   - **More planning episodes will not shrink the headline interval much; only more training seeds do.**
+
 **Protocol fact: most planning episodes come from recordings the model trained on.**
 - Following LeWM's evaluation, the planner draws start/goal pairs from the whole recording.
 - Only 1,000 of the 10,000 recorded episodes are held out from training, so about 90% of planning episodes start in one the model saw.
 - That's the same for every arm, so comparisons between arms stand.
 - From the rescoring pass on, scores are also split into `plan/heldout/*` (start in a held-out episode, about 60 of 600) and `plan/train_ep/*`.
 
-3. **Which training seed we got:** IDM 75.5 / 80.5 / 79.5, SD 2.6 points.
-   - This one dominates the headline ± over three training seeds (the 95% multiplier is 4.3 when n = 3).
-   - **More planning episodes will not shrink the headline interval much; only more training seeds do.**
 
 These numbers are now computed for every scored run (`plan/audit/*` in metrics.json, five of them in summary.md):
 - `plan/audit/expert_rank`: the share of episodes where the expert's plan beats CEM's on the model's own cost. Higher means the model ranks the true plan better.
