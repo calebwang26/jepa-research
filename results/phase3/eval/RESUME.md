@@ -42,4 +42,4 @@ bc-s0, idmenc-s0. Later: idm-prog-s1, idm-prog-s2.
 
 ## PR fix branches (review of #59 and #60)
 - i14/snapback: WIP commit fce1cae. No fixes made yet; the plan for each item is in that commit's message.
-- i16/precision: WIP commit 050e33b. Merged with main; fixes 1, 2, 3 and 5 are in the code but have no tests, and fix 4 is only a metrics note (the idea doc is not updated). The branch is RED: two tests in tests/test_precision.py still call the old check_precision_leak. Next: fix those tests, add tests for the fixes, update docs/ideas/I16, run the full suite.
+- i16/precision: WIP commit 050e33b. Merged with main; fixes 1, 2, 3 and 5 are in the code but have no tests, and fix 4 is only a metrics note (the idea doc is not updated). The branch is RED: tests/test_precision.py is 15 passed, 2 failed (test_eval_run_refuses_a_leaky_precision_file builds files without the new fit record; test_precision_fit_cli_on_a_recording calls the old check_precision_leak, now check_precision_file(pt, h5, ckpt, plan_episodes, plan_seed)). The rest of the suite was not run. Next: fix those tests, add tests for the fixes, update docs/ideas/I16, run the full suite.
