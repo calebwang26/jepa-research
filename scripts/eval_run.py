@@ -50,6 +50,9 @@ def parse():
                     help="batch = LeWM's CEM seeding (depends on batch composition); episode = per episode and step")
     ap.add_argument("--cem-seed", type=int, default=None, help="with --plan-seeding episode: another replay of the same episodes")
     ap.add_argument("--no-audit", action="store_true", help="skip PlanAudit (expert vs CEM cost, executed-plan dream gap)")
+    ap.add_argument("--extra-block", action="append", default=[], metavar="NAME:LO:HI",
+                    help="extra note block for block readers, half-open dims [LO, HI) (repeatable); e.g. a same-size "
+                         "control block on a run without streams")
     ap.add_argument("--probe-episodes", type=int, default=250)
     ap.add_argument("--probe-stride", type=int, default=5, help="every Nth frame (5 = one model step)")
     ap.add_argument("--probe-from", choices=["val", "phase1"], default="val",
@@ -152,6 +155,13 @@ def main():
         gate_rng = OmegaConf.select(cfg, "predictor.contact_gate.body_range")
         if OmegaConf.select(cfg, "predictor.contact_gate.enabled") and gate_rng is not None and "body" not in blocks:
             blocks.update(ev.stream_blocks({"body": list(gate_rng)}, d["z"].shape[1]))  # I17: gate-only body range
+        for spec in args.extra_block:
+            parts = spec.split(":")
+            if len(parts) != 3:
+                raise ValueError(f"--extra-block {spec!r}: expected NAME:LO:HI")
+            if parts[0] in blocks:
+                raise ValueError(f"--extra-block {parts[0]!r}: the run already has a block of that name")
+            blocks.update(ev.stream_blocks({parts[0]: [int(parts[1]), int(parts[2])]}, d["z"].shape[1]))
         if blocks and readers:
             m.update(ev.block_probes(d["z"], targets, d["episode"], blocks, readers))
             for part in ("whole", *[p for b in blocks for p in (b, f"{b}_rest")]):
