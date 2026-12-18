@@ -389,3 +389,37 @@ def test_note_redundancy_block_inverse_matches_explicit_ridge():
         others = [i for i in range(6) if i != j]
         w = Ridge(alpha=lam, fit_intercept=False).fit(Z[:, others], Z[:, j]).coef_
         assert np.allclose(-P[others, j] / P[j, j], w)
+
+
+def test_planning_pose_success_needs_position_and_yaw():
+    # 4 must_move episodes, 3 of them turn_needed. Pose success = position success AND yaw end <= d.
+    facts = {"move_cm": np.array([1.0, 10, 10, 10, 10]), "goal_yaw_change_deg": np.array([0.0, 2, 20, 40, 30]),
+             "final_yaw_err_deg": np.array([1.0, 1, 12, 25, 5]), "final_dist_cm": np.array([1.0, 3, 3, 9, 2])}
+    s = summarize(np.array([1, 1, 1, 0, 1]), facts)
+    assert s["plan/turn_needed/n"] == 3 and s["plan/turn_needed/success"] == pytest.approx(2 / 3)
+    assert s["plan/turn_needed/success_pose10"] == pytest.approx(1 / 3)  # only the 5-degree one
+    assert s["plan/turn_needed/success_pose15"] == pytest.approx(2 / 3)
+    assert s["plan/turn_needed/success_pose30"] == pytest.approx(2 / 3)  # the 25-degree one failed on position
+    assert s["plan/all/success_pose10"] == pytest.approx(3 / 5)
+    assert s["plan/turn_needed/yaw_err_end_median"] == 12 and s["plan/turn_needed/yaw_err_start_median"] == 30
+    assert s["plan/turn_needed/yaw_err_halved"] == pytest.approx(1 / 3)  # 20->12 no, 40->25 no, 30->5 yes
+    assert s["plan/check/final_pos_matches_success"] == 1.0
+    # Without the final pose (old results), only the position-only headline is produced.
+    old = summarize(np.array([1, 1, 1, 0, 1]), {k: facts[k] for k in ("move_cm", "goal_yaw_change_deg")})
+    assert not any("pose" in k or "yaw_err" in k for k in old)
+    nan = summarize(np.array([1, 1, 1, 0, 1]), {**facts, "final_yaw_err_deg": np.full(5, np.nan)})
+    assert not any("pose" in k for k in nan)
+
+
+def test_summary_lists_planning_per_run_with_wilson_ci(tmp_path):
+    lo, hi = eval_summary.wilson(0.5, 48)
+    assert lo == pytest.approx(0.3637, abs=1e-3) and hi == pytest.approx(0.6363, abs=1e-3)
+    write_metrics(tmp_path, "cube-sigreg-none-s0", "cube-sigreg-none", 0,
+                  **{"plan/all/success": 0.66, "plan/all/n": 200, "plan/must_move/success": 0.456, "plan/must_move/n": 125,
+                     "plan/turn_needed/success": 0.5, "plan/turn_needed/n": 48,
+                     "plan/turn_needed/success_pose15": 0.25, "plan/turn_needed/yaw_err_end_median": 14.2,
+                     "plan/turn_needed/yaw_err_start_median": 19.0, "plan/turn_needed/yaw_err_halved": 0.3})
+    md = eval_summary.summarize(tmp_path)
+    row = next(l for l in md.splitlines() if l.startswith("| cube-sigreg-none-s0 |"))
+    assert "50 [36–64] (48)" in row and "14.2 / 19.0" in row and row.count("–") >= 2  # pose10/30 missing
+    assert "| plan/turn_needed/success_pose15 | 25.0 (n=1) |" in md

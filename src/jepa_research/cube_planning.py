@@ -28,6 +28,7 @@ from .lewm import LEWM_DIR
 
 MOVE_CM = 4.0
 TURN_DEG = 5.0
+POSE_DEG = (10, 15, 30)  # rotation-aware success: within 4 cm AND folded yaw error <= this
 
 
 def planner_cache_dir(h5_path) -> str:
@@ -66,12 +67,55 @@ def subset_masks(move_cm, goal_yaw_change_deg) -> dict:
 
 
 def summarize(success, facts) -> dict:
+    """Headline: success = cube within 4 cm (LeWM/OGBench's rule, position only).
+    With final_yaw_err_deg in facts, also a rotation-aware view: success_pose<d> = success
+    AND the cube's final yaw is within d degrees of the goal's (folded to the cube's
+    90-degree symmetry, so 0-45). On turn_needed: the final yaw error next to the error at
+    the start (what doing nothing would leave), and the fraction that at least halved it."""
     out = {}
     success = np.asarray(success, bool)
+    yaw_end = facts.get("final_yaw_err_deg")
+    have_pose = yaw_end is not None and np.isfinite(np.asarray(yaw_end, float)).all()
     for name, mask in subset_masks(facts["move_cm"], facts["goal_yaw_change_deg"]).items():
         out[f"plan/{name}/success"] = float(success[mask].mean()) if mask.any() else float("nan")
         out[f"plan/{name}/n"] = int(mask.sum())
+        if not have_pose or not mask.any():
+            continue
+        end = np.asarray(yaw_end, float)[mask]
+        start = np.asarray(facts["goal_yaw_change_deg"], float)[mask]
+        for d in POSE_DEG:
+            out[f"plan/{name}/success_pose{d}"] = float((success[mask] & (end <= d)).mean())
+        if name == "turn_needed":
+            out[f"plan/{name}/yaw_err_end_mean"] = float(end.mean())
+            out[f"plan/{name}/yaw_err_end_median"] = float(np.median(end))
+            out[f"plan/{name}/yaw_err_start_mean"] = float(start.mean())
+            out[f"plan/{name}/yaw_err_start_median"] = float(np.median(start))
+            out[f"plan/{name}/yaw_err_halved"] = float((end < 0.5 * start).mean())
+    if have_pose and "final_dist_cm" in facts:
+        # Sanity check: the planner stops an episode at success, so the final position
+        # should agree with the success flag (1.0 = every episode agrees).
+        out["plan/check/final_pos_matches_success"] = float(
+            ((np.asarray(facts["final_dist_cm"]) <= 100 * 0.04) == success).mean())
     return out
+
+
+def final_cube_pose(world, n: int, log=print):
+    """Cube position (n,3) and yaw (n,) in each of the first n envs after world.evaluate.
+    Episodes run in 'wait' mode: an env that reached the goal is not stepped again, so this
+    is the pose at success (or at the end of the budget for a failure). NaN if unreadable,
+    so the position-only headline never depends on it."""
+    try:
+        from ogbench.manipspace import lie
+
+        pos, yaw = [], []
+        for env in world.envs.envs[:n]:
+            q = np.asarray(env.unwrapped._data.joint("object_joint_0").qpos, float).copy()
+            pos.append(q[:3])
+            yaw.append(float(lie.SO3(wxyz=q[3:7]).compute_yaw_radians()))
+        return np.array(pos), np.array(yaw)
+    except Exception as e:  # noqa: BLE001
+        log(f"  could not read the final cube pose ({e!r}); rotation-aware success skipped")
+        return np.full((n, 3), np.nan), np.full(n, np.nan)
 
 
 def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 25,
@@ -145,7 +189,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     if video_dir is not None:
         Path(video_dir).mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    succ = []
+    succ, end_pos, end_yaw = [], [], []
     pos = np.arange(len(idx)) if only is None else np.asarray(only, dtype=int)
     for b in range(0, len(pos), batch):
         sl = pos[b : b + batch]
@@ -158,6 +202,9 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
             video=(Path(video_dir) / f"batch{b // batch}") if video_dir is not None and (b == 0 or only is not None) else None,
         )
         succ += list(np.asarray(metrics["episode_successes"]).astype(bool))
+        p_end, y_end = final_cube_pose(world, len(sl), log)
+        end_pos.append(p_end)
+        end_yaw.append(y_end)
         getattr(world, "close", lambda: None)()
         del world
         log(f"  batch {b // batch}: running success {np.mean(succ):.3f} ({len(succ)} episodes, {time.time() - t0:.0f}s)")
@@ -165,8 +212,14 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     facts = episode_facts(start["observation"], start["privileged_block_0_yaw"], goal["privileged_block_0_yaw"],
                           start["privileged_block_0_pos"], goal["privileged_block_0_pos"])
     every = {"row": idx, "episode": np.asarray(start[ep_col]), "start_step": np.asarray(start["step_idx"]), **facts}
-    return {**{k: np.asarray(v)[pos] for k, v in every.items()}, "position": pos,
-            "success": np.array(succ), "seconds": time.time() - t0}
+    out = {**{k: np.asarray(v)[pos] for k, v in every.items()}, "position": pos,
+           "success": np.array(succ), "seconds": time.time() - t0}
+    g_pos = np.asarray(goal["privileged_block_0_pos"]).reshape(len(idx), 3)[pos]
+    g_yaw = np.asarray(goal["privileged_block_0_yaw"]).reshape(-1)[pos]
+    end_pos, end_yaw = np.concatenate(end_pos), np.concatenate(end_yaw)
+    out["final_dist_cm"] = 100 * np.linalg.norm(end_pos - g_pos, axis=1)
+    out["final_yaw_err_deg"] = np.degrees(fold(end_yaw - g_yaw, np.pi / 2))
+    return out
 
 
 def pick_video_episodes(facts: dict, n_turn: int = 3, n_move: int = 3) -> list[int]:
@@ -184,9 +237,11 @@ def write_episodes_csv(res: dict, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
+        end = [c for c in ("final_dist_cm", "final_yaw_err_deg") if c in res]
         w.writerow(["row", "episode", "start_step", "success", "rel_yaw_deg", "goal_yaw_change_deg",
-                    "move_cm", "lifted_at_start", "contact_at_start"])
+                    "move_cm", "lifted_at_start", "contact_at_start", *end])
         for i in range(len(res["row"])):
             w.writerow([int(res["row"][i]), int(res["episode"][i]), int(res["start_step"][i]), int(res["success"][i]),
                         f"{res['rel_yaw_deg'][i]:.1f}", f"{res['goal_yaw_change_deg'][i]:.1f}",
-                        f"{res['move_cm'][i]:.1f}", int(res["lifted_at_start"][i]), int(res["contact_at_start"][i])])
+                        f"{res['move_cm'][i]:.1f}", int(res["lifted_at_start"][i]), int(res["contact_at_start"][i]),
+                        *(f"{res[c][i]:.1f}" for c in end)])
