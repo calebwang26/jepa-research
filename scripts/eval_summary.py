@@ -28,6 +28,9 @@ HEADLINE = [
     "plan/distractor/all/success", "plan/distractor/must_move/success", "plan/distractor/turn_needed/success",
     "plan/distractor/all/success_pose15", "plan/distractor/must_move/success_pose15",
     "plan/distractor/turn_needed/success_pose15", "plan/distractor/turn_needed/yaw_err_end_median",
+    "plan/audit/expert_rank", "plan/audit/cost_expert_over_onestep",
+    "plan/audit/gap_k1_over_onestep_success", "plan/audit/gap_k1_over_onestep_failure",
+    "plan/audit/gap_k5_over_onestep_failure",
     "probe/rotation_mean/linear", "probe/rotation_mean/knn", "probe/rotation_mean/trees",
     "probe/cube_pos_mean/linear", "probe/cube_pos_mean/trees", "probe/cube_yaw_mean/linear", "probe/cube_yaw_mean/trees",
     "probe/distractor_xy_mean/linear", "probe/distractor_xy_mean/knn", "probe/distractor_xy_mean/trees",
@@ -91,7 +94,8 @@ def planning_per_run(arms: dict) -> list[str]:
            + " | turn pose10 | turn pose15 | turn pose30 | turn yaw err end / start (median °) | turn halved |",
            "|---|" + "---|" * (len(SUBSETS) + 5)]
     for r in runs:
-        for p, label in (("plan/", r["name"]), ("plan/distractor/", f"{r['name']} + distractor")):
+        extra = [(f"plan/actionprior/{t}/", f"{r['name']} + actionprior {t}") for t in prior_tags(r["metrics"])]
+        for p, label in (("plan/", r["name"]), ("plan/distractor/", f"{r['name']} + distractor"), *extra):
             m = r["metrics"]
             if f"{p}all/success" not in m:
                 continue
@@ -101,6 +105,47 @@ def planning_per_run(arms: dict) -> list[str]:
                        + " | " + " | ".join(prop(m, f"{p}turn_needed/success_pose{d}", tn) for d in (10, 15, 30))
                        + f" | {deg(m, p + 'turn_needed/yaw_err_end_median')} / {deg(m, p + 'turn_needed/yaw_err_start_median')}"
                        + f" | {prop(m, p + 'turn_needed/yaw_err_halved', tn)} |")
+    return out
+
+
+def prior_tags(m: dict) -> list[str]:
+    """I20 action-prior result names in one run's metrics (plan/actionprior/<tag>/all/success)."""
+    pre, suf = "plan/actionprior/", "/all/success"
+    return sorted(k[len(pre):-len(suf)] for k in m if k.startswith(pre) and k.endswith(suf))
+
+
+# I20: clean vs action prior, the numbers that confirm or refute "CEM fails by leaving the data"
+PRIOR_ROWS = [("must-move success %", "must_move/success", True), ("no-contact must-move success %",
+              "must_move_nocontact/success", True), ("all success %", "all/success", True),
+              ("CEM block Mahalanobis, failures", "audit/ood_cem_failure", False),
+              ("dream-vs-reality gap after 1 block, failures (x one-step)", "audit/gap_k1_over_onestep_failure", False),
+              ("dream-vs-reality gap after 1 block, successes (x one-step)", "audit/gap_k1_over_onestep_success", False),
+              ("expert plan beats CEM's (model's own cost) %", "audit/expert_rank", True)]
+
+
+def action_prior_table(arms: dict) -> list[str]:
+    runs = sorted((r for a in arms for r in arms[a]), key=lambda r: r["name"])
+    runs = [(r, t) for r in runs for t in prior_tags(r["metrics"])]
+    if not runs:
+        return []
+    out = ["", "## Action prior (I20): clean planning vs CEM kept near the recorded actions", "",
+           "Same checkpoint and episodes. The diagnosis is confirmed if no-contact must-move success goes UP and the "
+           "failures' dream-vs-reality gap goes DOWN. Mahalanobis: distance of CEM's 5-step blocks to the recorded "
+           "ones (expert blocks ~4).", "",
+           "| run | prior | " + " | ".join(name for name, _, _ in PRIOR_ROWS) + " |", "|---|---|" + "---|" * len(PRIOR_ROWS)]
+
+    def v(m, k, pct):
+        x = m.get(k)
+        if x is None or (isinstance(x, float) and math.isnan(x)):
+            return "–"
+        return f"{100 * x:.0f}" if pct else f"{x:.1f}"
+
+    for r, t in runs:
+        m = r["metrics"]
+        spec = r.get("actionprior", {}).get(t, {})
+        desc = t + (f" (w {spec['weight']:g})" if spec.get("weight") else "") + (f" (clip {spec['clip']:g})" if spec.get("clip") else "")
+        cells = [f"{v(m, 'plan/' + k, pct)} → {v(m, f'plan/actionprior/{t}/' + k, pct)}" for _, k, pct in PRIOR_ROWS]
+        out.append(f"| {r['name']} | {desc} | " + " | ".join(cells) + " |")
     return out
 
 
@@ -304,6 +349,7 @@ def summarize(folder: Path) -> str:
     if any(a in notes for a in names):
         out += ["", "## Arm notes", "", *[f"- **{a}**: {notes[a]}" for a in names if a in notes]]
     out += planning_per_run(arms)
+    out += action_prior_table(arms)
     out += derived_runs(arms)
     out += ["", "## Drift rule (CLAUDE.md)", "", *verdicts(stats)]
     if partial:

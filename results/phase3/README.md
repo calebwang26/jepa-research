@@ -46,3 +46,65 @@ In plain words:
 - 5 training epochs per run; our own protocol, not a published benchmark.
 - Extra arms have one seed only.
 - The "sur" (old rule) runs: SUR's weight hit 0 by about step 4k, so they are effectively not SUR. The real SUR arms are "surleaky".
+
+## Why IDM still fails on "no contact" episodes (diagnosis, 2026-12-18)
+
+**The question.** With IDM, planning succeeds 82–87% of the time when the gripper already touches the cube at the start, but only 21–40% when it doesn't (idm s0–s2, must-move episodes). 24 of those 43 no-contact episodes fail on all three seeds. Is that the planner running out of steps, the planner failing to find a good plan, or the model itself being wrong? Three checks on idm-s0's 43 no-contact, not-lifted must-move episodes (same seed, same episodes):
+
+1. **More steps don't help.** Planning budgets of 50, 100 and 150 env steps give exactly the same outcome, episode for episode: 12/43 succeed (27.9%). The 31 failures end as far from the goal as they started (median 19.0 cm).
+2. **The arm goes to the cube and stalls.** A tracker (`ReachTracker` in `src/jepa_research/cube_planning.py`) records the closest gripper-to-cube distance and the first contact step from the simulator's own state.
+   - The 12 successes all touch the cube, at about step 3–4.
+   - The 31 failures get close (median closest 3.9 cm; 87% come within 6 cm) and half of them touch it (first contact around step 14), yet the cube does not end up moved.
+3. **The model rates its own wrong plans above the real one.** For each episode we took the expert's 25 recorded actions from the same start. Their real end state *is* the goal frame. We scored them with the planner's own cost (how far the dreamed final note is from the goal note) and compared that with the plan CEM settled on.
+   - The expert plan scored **worse than CEM's plan in 40 of 43 episodes (93%)**, with median cost 2.55 vs 1.17. Doing nothing scores about 270, so both are far better than standing still.
+   - This holds for successes (11/12) and failures (29/31) alike.
+
+**What that means, in plain words.**
+- The search is not the problem: CEM does find plans the model likes *more* than the real answer.
+- The problem is that the model's dream can be fooled. Some action sequences make the dreamed future look like the goal without doing what the goal needs in the real world, and the planner, which is built to find whatever the model scores best, finds exactly those.
+- When that fooling plan happens to also work physically (cube already in hand), we succeed. When it needs a real grasp or push, the fooling plan approaches the cube but never does the hard part.
+- This is a known failure for planners on learned models: the optimizer exploits the model's errors.
+
+**What it points to.** Fixes that make the dream harder to fool:
+- a model that sees contact clearly (fovea #58, body + contact gate #56);
+- keeping imagined notes on the manifold of real ones (snap-back #59);
+- trusting the dream less where it is unreliable (precision #60).
+
+A bigger CEM, by itself, would likely make things worse, since it would find even better fooling plans.
+
+Scripts: `scripts/diag/contact_budget.py`, `scripts/diag/expert_vs_cem_cost.py`. Raw numbers: `results/phase3/eval/diag/`. Caveat: one checkpoint (idm-s0) and 43 episodes; the expert's actions are scored after the planner's action normalisation and grouped 5 env steps per model step, as the planner does.
+
+**Direct measurement of the exploitation (added the same day).**
+- *Why the cost comparison alone wasn't enough.* The planner searches for the plan the model scores best, so on any imperfect model its plan will out-score almost any fixed plan, including the expert's. That is why item 3 above looked the same on successes and failures.
+- *What we measured instead.* The planner's first plan runs whole for 25 steps before it re-plans. After each 5-step block of that plan, the planner audit compares two notes:
+  - the note the model *dreamed* for that moment;
+  - the note of the frame the simulator *really* produced.
+- *The scale.* Distances are given in units of the model's own one-step error on the expert's actions (its typical error after a single prediction).
+
+idm-s0, the first 60 of the 200 planning episodes, episodes still running at that point:
+
+| after the plan's block | successes | failures |
+|---|---|---|
+| 1 (5 steps) | 1.6x | 18.7x |
+| 2 (10 steps) | 4.1x | 34.8x |
+| 3 (15 steps) | 7.9x | 92.6x |
+| 5 (25 steps) | (all finished) | 186.5x |
+
+Episodes counted: about 8 to 15 successes per block and 17 failures; successes drop out of later blocks because they finish early.
+
+**What the table shows.**
+- On the *expert's* actions, the dream stays close: 2.7x after 5 blocks.
+- On the plans that *failed*, reality leaves the dream almost at once: 18.7x after the first 5 steps.
+- So failures are plans that only work in the dream. The planner found actions outside what the model learned from, and the model mispredicted them as reaching the goal. That is exploitation of model error, measured directly.
+
+These numbers are now computed for every scored run (`plan/audit/*` in metrics.json, five of them in summary.md):
+- `plan/audit/expert_rank`: the share of episodes where the expert's plan beats CEM's on the model's own cost. Higher means the model ranks the true plan better.
+- `plan/audit/gap_k1_over_onestep_failure`: how far reality leaves the dream after the first block on failed episodes.
+
+## Slow block (seed 0): IDM + slow vs IDM, plain + slow vs plain (scored 2026-12-18)
+
+- **IDM + slow (idm-slow-s0)** is better than idm-s0 on every row at n = 1: planning 79.0 / 66.4 / 62.5 vs 75.5 / 60.8 / 54.2, turn pose15 60% vs 48%, and drift pos_self 2.01 vs 2.53 cm, below all three IDM seeds.
+  - **The planning gain alone is not significant.** Episode by episode, it solves 12 that idm-s0 does not and loses 5 (exact sign test p = 0.14).
+  - **The drift drop is the firmer part.** On the 43 no-contact must-move episodes: 33% vs 21%.
+  - Seeds 1 and 2 are training.
+- **Plain + slow (none-slow-s0)** has the steadiest dream of any run (pos_self 1.08 cm), but plans worse than none-s0 (61.5 vs 66.0; 10 wins, 19 losses, p = 0.14). The note still carries no cube yaw, so steadier dreams don't help without IDM.

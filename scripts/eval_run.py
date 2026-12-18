@@ -6,6 +6,10 @@ for what is measured and why.
 
 Our run (latest finished epoch, else resume.pt):
     python scripts/eval_run.py --run /scratch/outputs/cube-sigreg-none-s0
+I20, the same checkpoint planned again with an action prior (cost / sample / corr), next to the
+clean plan/* (--action-prior-only keeps the clean planning results already in metrics.json):
+    python scripts/eval_run.py --run /scratch/outputs/cube-sigreg-idm-s0 --skip-probes --skip-drift \
+        --action-prior cost --action-prior-only
 Published model, Phase 1 episodes (to check the pipeline reproduces Phase 1):
     python scripts/eval_run.py --hf quentinll/lewm-cube --config configs/cube.yaml \
         --h5 /scratch/cube_single_expert.h5 --probe-from phase1
@@ -46,6 +50,7 @@ def parse():
     ap.add_argument("--skip-probes", action="store_true")
     ap.add_argument("--skip-drift", action="store_true")
     ap.add_argument("--skip-planning", action="store_true")
+    ap.add_argument("--no-audit", action="store_true", help="skip PlanAudit (expert vs CEM cost, executed-plan dream gap)")
     ap.add_argument("--probe-episodes", type=int, default=250)
     ap.add_argument("--probe-stride", type=int, default=5, help="every Nth frame (5 = one model step)")
     ap.add_argument("--probe-from", choices=["val", "phase1"], default="val",
@@ -61,6 +66,16 @@ def parse():
     ap.add_argument("--plan-fovea-goal-current", action="store_true",
                     help="fovea runs (I07): also plan with the goal crop centred on the CURRENT hand instead of "
                          "the goal row's recorded hand (the fairness control); metrics under plan/fovea_goal_current/")
+    ap.add_argument("--action-prior", choices=["cost", "sample", "corr"],
+                    help="I20: also plan with CEM kept near the recorded actions (src/jepa_research/prior_cem.py): "
+                         "cost = + weight * Mahalanobis^2 penalty; sample = start from the data's mean/std and clip; "
+                         "corr = sample with the data's correlations. Results under plan/actionprior/<tag>/")
+    ap.add_argument("--action-prior-weight", type=float, default=None, help="cost mode only (default 1.0)")
+    ap.add_argument("--action-prior-clip", type=float, default=None,
+                    help="sample/corr only: clip samples to mean +/- this many std (default 3; 0 = off)")
+    ap.add_argument("--action-prior-tag", help="name of the results (default: the mode), e.g. cost-w0.3")
+    ap.add_argument("--action-prior-only", action="store_true",
+                    help="with --action-prior: skip the clean planning (keeps plan/* from an earlier call)")
     ap.add_argument("--cache-dir", help="planner cache: folder with datasets/<name>.h5 (default: made from --h5)")
     return ap.parse_args()
 
@@ -83,8 +98,35 @@ def load_cfg(args):
     return cfg
 
 
+def action_prior_spec(args):
+    """The PriorSpec and results tag for --action-prior, or (None, None); exits on nonsense combinations."""
+    import re
+
+    if not args.action_prior:
+        bad = [f for f, on in (("--action-prior-only", args.action_prior_only),
+                               ("--action-prior-weight", args.action_prior_weight is not None),
+                               ("--action-prior-clip", args.action_prior_clip is not None),
+                               ("--action-prior-tag", args.action_prior_tag is not None)) if on]
+        if bad:
+            sys.exit(f"{', '.join(bad)} need --action-prior")
+        return None, None
+    if args.skip_planning:
+        sys.exit("--action-prior plans with an action prior: it cannot be combined with --skip-planning")
+    from jepa_research.prior_cem import PriorSpec
+
+    try:
+        spec = PriorSpec.from_args(args.action_prior, args.action_prior_weight, args.action_prior_clip)
+    except ValueError as e:
+        sys.exit(f"--action-prior {args.action_prior}: {e}")
+    tag = args.action_prior_tag or spec.tag()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]*", tag):
+        sys.exit(f"--action-prior-tag {tag!r}: use lower-case letters, digits, '.', '_' or '-'")
+    return spec, tag
+
+
 def main():
     args = parse()
+    prior_spec, prior_tag = action_prior_spec(args)
     cfg = load_cfg(args)
     name = args.name or (Path(args.run).name if args.run else args.hf.replace("/", "--"))
     out = Path(args.out) / name
@@ -230,7 +272,8 @@ def main():
               + f" ({result['seconds']['state_drift']:.0f}s)", flush=True)
 
     if not args.skip_planning:
-        from jepa_research.cube_planning import planner_cache_dir, run_planning, summarize, write_episodes_csv
+        from jepa_research.cube_planning import (planner_cache_dir, read_episodes_csv, run_planning, summarize,
+                                                 summarize_audit, summarize_contact, write_episodes_csv)
 
         if args.hf:
             policy = args.hf
@@ -241,15 +284,50 @@ def main():
             policy = str(Path(source).resolve())
         del model
         torch.cuda.empty_cache()
-        res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
-                           args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
-                           log=lambda s: print(s, flush=True), fovea=fovea)
-        write_episodes_csv(res, out / "planning_episodes.csv")
-        m.update(summarize(res["success"], res))
-        result["seconds"]["planning"] = res["seconds"]
-        print("[eval] planning: " + "  ".join(f"{s} {m[f'plan/{s}/success']:.1%} (n={m[f'plan/{s}/n']})"
-                                              for s in ("all", "must_move", "turn_needed")), flush=True)
-        if distractor is not None:
+        clean = not (prior_spec is not None and args.action_prior_only)
+        if clean:
+            res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
+                               args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
+                               log=lambda s: print(s, flush=True), fovea=fovea, audit=not args.no_audit)
+            write_episodes_csv(res, out / "planning_episodes.csv")
+            m.update(summarize(res["success"], res))
+            m.update(summarize_contact(res["success"], res))
+            m.update(summarize_audit(res))
+            if "plan/audit/expert_rank" in m:
+                print(f"[eval] audit: expert plan beats CEM's in {m['plan/audit/expert_rank']:.0%} of episodes; "
+                      f"expert cost = {m['plan/audit/cost_expert_over_onestep']:.1f}x one-step error; CEM plan's "
+                      f"dream-vs-reality gap after 1 block {m['plan/audit/gap_k1_over_onestep_success']:.1f}x "
+                      f"(successes) vs {m['plan/audit/gap_k1_over_onestep_failure']:.1f}x (failures)", flush=True)
+            result["seconds"]["planning"] = res["seconds"]
+            print("[eval] planning: " + "  ".join(f"{s} {m[f'plan/{s}/success']:.1%} (n={m[f'plan/{s}/n']})"
+                                                  for s in ("all", "must_move", "turn_needed")), flush=True)
+        elif (out / "planning_episodes.csv").exists():  # the clean run's contact split, from its episodes
+            prev = read_episodes_csv(out / "planning_episodes.csv")
+            m.update(summarize_contact(prev["success"], prev))
+        if prior_spec is not None:
+            if "plan/all/success" not in m:
+                print("[eval] WARNING: no clean planning in metrics.json for this checkpoint; plan/actionprior/* "
+                      "has nothing to compare with (drop --action-prior-only)", flush=True)
+            # I20: the same checkpoint and episodes, CEM kept near the recorded actions
+            res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
+                               args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
+                               log=lambda s: print(s, flush=True), fovea=fovea, audit=not args.no_audit,
+                               action_prior=prior_spec)
+            write_episodes_csv(res, out / f"planning_episodes_actionprior_{prior_tag}.csv")
+            p = f"plan/actionprior/{prior_tag}/"
+            part = {**summarize(res["success"], res), **summarize_contact(res["success"], res), **summarize_audit(res)}
+            m.update({p + k[len("plan/"):]: v for k, v in part.items()})
+            result["seconds"][f"planning_actionprior_{prior_tag}"] = res["seconds"]
+            result.setdefault("actionprior", {})[prior_tag] = prior_spec.as_dict()
+            print(f"[eval] planning with action prior {prior_tag}: " + "  ".join(
+                f"{s} {m[f'{p}{s}/success']:.1%} (clean {m.get(f'plan/{s}/success', float('nan')):.1%})"
+                for s in ("all", "must_move", "must_move_nocontact")), flush=True)
+            if f"{p}audit/gap_k1_over_onestep_failure" in m:
+                print(f"[eval] action prior {prior_tag} audit: CEM blocks' Mahalanobis {m.get(p + 'audit/ood_cem_failure', float('nan')):.1f} "
+                      f"(failures; clean {m.get('plan/audit/ood_cem_failure', float('nan')):.1f}); dream-vs-reality gap after 1 "
+                      f"block on failures {m[p + 'audit/gap_k1_over_onestep_failure']:.1f}x "
+                      f"(clean {m.get('plan/audit/gap_k1_over_onestep_failure', float('nan')):.1f}x)", flush=True)
+        if distractor is not None and clean:
             # the same checkpoint and episodes with the run's square painted on the planner's
             # observation (following the episode as in training) and an independent one on the goal
             res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
@@ -262,7 +340,7 @@ def main():
                 f"{s} {m[f'plan/distractor/{s}/success']:.1%} (clean {m[f'plan/{s}/success']:.1%})"
                 for s in ("all", "must_move", "turn_needed")), flush=True)
 
-        if fovea is not None and args.plan_fovea_goal_current:
+        if fovea is not None and args.plan_fovea_goal_current and clean:
             import copy
 
             ctl = copy.copy(fovea)

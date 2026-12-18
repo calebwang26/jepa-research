@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+import torch
 
 from .evaluation import fold
 from .fovea import PlanningFovea
@@ -178,9 +179,212 @@ class PlanningPainter:
         return out
 
 
+class ReachTracker:
+    """Records, per env and per env step, how close the gripper gets to the cube and whether it
+    touches it, from the World's info dict (proprio_effector_pos, privileged_block_0_pos,
+    proprio_gripper_contact: the same columns the dataset was recorded with). Diagnostic only:
+    the policy never sees it. Answers "did the planner reach the cube at all?"."""
+
+    def __init__(self, n: int):
+        self.min_cm = np.full(n, np.inf)
+        self.first_contact = np.full(n, -1)
+        self.t = 0
+
+    @staticmethod
+    def _last(info, key):
+        v = np.asarray(info[key], dtype=float)
+        return v[:, -1] if v.ndim == 3 else v  # (n, hist, d) -> (n, d)
+
+    @staticmethod
+    def _key(info, name):  # the env's info says proprio/effector_pos, the dataset proprio_effector_pos
+        for k in (name, name.replace("_", "/", 1)):
+            if k in info:
+                return k
+        return None
+
+    def __call__(self, info: dict) -> None:
+        ee, cube, contact = (self._key(info, n) for n in ("proprio_effector_pos", "privileged_block_0_pos",
+                                                           "proprio_gripper_contact"))
+        if ee and cube:
+            d = 100 * np.linalg.norm(self._last(info, ee) - self._last(info, cube), axis=1)
+            self.min_cm = np.minimum(self.min_cm, d)
+        if contact:
+            c = self._last(info, contact).reshape(len(self.min_cm), -1)[:, 0] > 0.5
+            self.first_contact[(self.first_contact < 0) & c] = self.t
+        self.t += 1
+
+
+class PlanAudit:
+    """Is the planner exploiting model error? Diagnostic only: it never changes what the planner does.
+    At each batch's first solve (t=0, every env replans) it scores three plans with the planner's own
+    cost: CEM's plan, the EXPERT's recorded actions from the same start (whose real end state is the
+    goal frame), and all-zero actions, and keeps the dreams of CEM's and the expert's plans.
+    - gap_k<j>: after j blocks (j*action_block env steps) of CEM's first plan (executed whole, no
+      replanning in between), the squared distance between the note CEM dreamed for that moment and the
+      note of the frame the simulator really reached. NaN for an env that already succeeded (stopped).
+      Large gaps = the plan worked only in the dream. real_goal_gap: the real frame at the end of the
+      plan vs the goal frame's note (CEM's dream said this would be about cost_cem).
+    - expert_err_k<j>: squared distance between the expert plan's dream after j model steps and the
+      note of the recorded frame j*action_block steps later. expert_err_k1 is the model's one-step error
+      on these episodes, the natural scale for the costs (all costs are squared note distances, LeWM's
+      criterion)."""
+
+    def __init__(self, model, dataset, rows, process, edits=(), horizon: int = 5, block: int = 5,
+                 action_stats=None):
+        self.model, self.dataset, self.rows = model, dataset, np.asarray(rows)
+        self.stats = action_stats  # action_prior.ActionStats (fit without the planning episodes) or None
+        self.process, self.edits = process, list(edits)
+        self.h, self.block, self.n = int(horizon), int(block), len(self.rows)
+        self.t, self.policy, self.scored = 0, None, False
+        nan = lambda *s: np.full((self.n, *s), np.nan)
+        self.cost = nan(3)  # cem, expert, zero
+        self.ood = nan(3)  # mean Mahalanobis distance of the blocks of: cem, expert; cem's share beyond q99
+        self.gap, self.expert_err, self.real_goal_gap = nan(self.h), nan(self.h), nan()
+        self.real_exec = None
+        self.cem_dream = self.expert_dream = None
+
+    def expert_actions(self) -> np.ndarray:
+        """(n, horizon, block * action_dim) in the planner's normalised action space."""
+        steps = self.h * self.block
+        rows = (self.rows[:, None] + np.arange(steps)).reshape(-1)
+        a = np.asarray(self.dataset.get_row_data(rows)["action"], np.float64)
+        a = self.process["action"].transform(a).astype(np.float32)
+        return a.reshape(self.n, self.h, -1)  # time-major within a block, as the planner flattens
+
+    def wrap_solver(self, solver):
+        orig = solver.solve
+
+        def solve(info_dict, init_action=None):
+            out = orig(info_dict, init_action)
+            if not self.scored:
+                self.scored = True
+                if len(next(iter(info_dict.values()))) == self.n:
+                    self._score(solver, info_dict, out)
+            return out
+        solver.solve = solve
+        return solver
+
+    @torch.no_grad()
+    def _score(self, solver, info_dict, out):
+        import torch as T
+        dev, dt = solver.device, solver.dtype
+        cem = out["actions"].to(dev, dt)
+        expert = self.expert_actions()
+        cand = T.stack([cem, T.from_numpy(expert).to(dev, dt), T.zeros_like(cem)], 1)
+        if self.stats is not None:
+            dc = self.stats.mahalanobis(out["actions"].float().cpu().numpy())  # (n, H)
+            self.ood[:, 0], self.ood[:, 1] = dc.mean(1), self.stats.mahalanobis(expert).mean(1)
+            self.ood[:, 2] = (dc > self.stats.q99).mean(1)
+        cems, dreams = [], []
+        for i in range(self.n):  # the solver scores one env at a time (batch_size 1); do the same
+            infos = {}
+            for k, v in info_dict.items():
+                v = v[i:i + 1]
+                if T.is_tensor(v):
+                    v = v.to(dev, dt if v.is_floating_point() else None)
+                    infos[k] = v.unsqueeze(1).expand(1, 3, *v.shape[1:])
+                elif isinstance(v, np.ndarray):
+                    infos[k] = np.repeat(v[:, None], 3, axis=1)
+            self.cost[i] = self.model.get_cost(infos, cand[i:i + 1]).float().cpu().numpy()[0]
+            pred = infos["predicted_emb"][0].float()  # (3, history + horizon, D)
+            cems.append(pred[0, -self.h:].cpu())
+            dreams.append(pred[1, -self.h:].cpu())
+        self.cem_dream, self.expert_dream = T.stack(cems), T.stack(dreams)
+
+    @torch.no_grad()
+    def _encode(self, info: dict) -> "torch.Tensor":
+        """Notes of the frames in a raw (n, history, ...) info dict, preprocessed as the planner does."""
+        for e in self.edits:
+            info = e(info)
+        prep = self.policy._prepare_info({k: info[k] for k in ("pixels", "fovea_xy") if k in info})
+        dev = next(self.model.parameters()).device
+        enc = {k: v.to(dev).float() if torch.is_tensor(v) else torch.as_tensor(v, device=dev).float()
+               for k, v in prep.items()}
+        return self.model.encode(enc)["emb"][:, -1].float().cpu()
+
+    def on_step(self, policy, info: dict) -> None:
+        self.policy = policy
+        j, r = divmod(self.t, self.block)
+        if r == 0 and 1 <= j <= self.h and self.cem_dream is not None:
+            # after j blocks of CEM's first plan; only envs still running (one that already succeeded
+            # has stopped, so its frame is not the outcome of the plan)
+            term = np.asarray(info.get("terminated", np.zeros(self.n)), bool).reshape(self.n, -1).any(1)
+            real = self._encode(dict(info))
+            gap = ((self.cem_dream[:, j - 1] - real) ** 2).sum(-1).numpy()
+            self.gap[:, j - 1] = np.where(term, np.nan, gap)
+            if j == self.h:
+                self.real_exec, self.alive = real, ~term
+        self.t += 1
+
+    def finish(self) -> None:
+        if self.expert_dream is None or self.policy is None:
+            return
+        for j in range(1, self.h + 1):
+            d = self.dataset.get_row_data(self.rows + j * self.block)
+            info = {k: np.asarray(v)[:, None] for k, v in d.items()
+                    if k == "pixels" or "effector" in k}
+            enc = self._encode(info)
+            self.expert_err[:, j - 1] = ((self.expert_dream[:, j - 1] - enc) ** 2).sum(-1).numpy()
+            if j == self.h and self.real_exec is not None:  # enc = the goal frame's note
+                g = ((self.real_exec - enc) ** 2).sum(-1).numpy()
+                self.real_goal_gap = np.where(self.alive, g, np.nan)
+
+    def result(self) -> dict:
+        r = {"cost_cem": self.cost[:, 0], "cost_expert": self.cost[:, 1], "cost_zero": self.cost[:, 2],
+             "real_goal_gap": self.real_goal_gap,
+             "ood_cem": self.ood[:, 0], "ood_expert": self.ood[:, 1], "ood_cem_q99frac": self.ood[:, 2]}
+        r.update({f"gap_k{j + 1}": self.gap[:, j] for j in range(self.h)})
+        r.update({f"expert_err_k{j + 1}": self.expert_err[:, j] for j in range(self.h)})
+        return r
+
+
+AUDIT_COLS = ("cost_cem", "cost_expert", "cost_zero", "real_goal_gap", "ood_cem", "ood_expert", "ood_cem_q99frac", *(f"gap_k{j}" for j in range(1, 6)), *(f"expert_err_k{j}" for j in range(1, 6)))
+
+
+def summarize_audit(res: dict) -> dict:
+    """plan/audit/* from run_planning(..., audit=True). Medians (costs are heavy-tailed). 'onestep' = the
+    expert plan's one-step dream error on the same episodes, the scale for the other numbers.
+    gap_k<j>_over_onestep_<success|failure>: how far reality ended from CEM's dream after j blocks of its
+    first plan, among episodes still running then (successes often finish within the first plan)."""
+    if "cost_cem" not in res:
+        return {}
+    s = np.asarray(res["success"], bool)
+    c, e, one = (np.asarray(res[k], float) for k in ("cost_cem", "cost_expert", "expert_err_k1"))
+    ok = np.isfinite(c) & np.isfinite(e)
+
+    def med(x, m):
+        x = np.asarray(x, float)[m]
+        return float(np.nanmedian(x)) if np.isfinite(x).any() else float("nan")
+
+    out = {"plan/audit/n": int(ok.sum()),
+           "plan/audit/expert_rank": float((e[ok] < c[ok]).mean()) if ok.any() else float("nan"),
+           "plan/audit/cost_cem_median": med(c, ok), "plan/audit/cost_expert_median": med(e, ok),
+           "plan/audit/onestep_err_median": med(one, ok)}
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out["plan/audit/cost_expert_over_onestep"] = med(e / one, ok)
+        if "expert_err_k5" in res:
+            out["plan/audit/expert_err_k5_over_onestep"] = med(np.asarray(res["expert_err_k5"], float) / one, ok)
+        if "real_goal_gap" in res:
+            out["plan/audit/real_goal_gap_over_onestep"] = med(np.asarray(res["real_goal_gap"], float) / one, ok)
+        if "ood_cem" in res and np.isfinite(np.asarray(res["ood_cem"], float)).any():
+            # how far CEM's actions are from the recorded ones (Mahalanobis per 5-step block, ~5 typical)
+            out["plan/audit/ood_expert_median"] = med(res["ood_expert"], ok)
+            for name, m in (("success", ok & s), ("failure", ok & ~s)):
+                out[f"plan/audit/ood_cem_{name}"] = med(res["ood_cem"], m)
+                out[f"plan/audit/ood_cem_q99frac_{name}"] = float(np.nanmean(np.asarray(res["ood_cem_q99frac"], float)[m])) if m.any() else float("nan")
+        for j in range(1, 6):
+            if f"gap_k{j}" not in res:
+                continue
+            g = np.asarray(res[f"gap_k{j}"], float) / one
+            for name, m in (("success", ok & s), ("failure", ok & ~s)):
+                out[f"plan/audit/gap_k{j}_over_onestep_{name}"] = med(g, m)
+                out[f"plan/audit/gap_k{j}_n_{name}"] = int((m & np.isfinite(g)).sum())
+    return out
+
 def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 25,
                  cache_dir: str | None = None, dataset_name: str = "cube_single_expert",
-                 video_dir: Path | None = None, log=print, only=None, distractor=None, fovea=None) -> dict:
+                 video_dir: Path | None = None, log=print, only=None, distractor=None, fovea=None,
+                 budget: int | None = None, track: bool = False, audit: bool = False, action_prior=None) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
     only: positions in the sampled list to run (default all). With `only`, every
@@ -189,7 +393,25 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     goal images (PlanningPainter); None = clean frames.
     fovea: a fovea.Fovea (the run's own, I07). Required for a model trained with a fovea: the planner
     then gets each frame's crop centre from the simulator's live hand position, and the goal's from
-    the goal row's RECORDED hand position (PlanningFovea)."""
+    the goal row's RECORDED hand position (PlanningFovea).
+    budget: env steps allowed per episode (default LeWM's 50). track: record per episode the
+    closest gripper-cube distance and the first contact step (ReachTracker; diagnostic).
+    audit: score CEM's vs the expert's plan and measure the dream-vs-reality gap of the executed plan
+    (PlanAudit; diagnostic, adds per-episode cost_*/gap_k*/expert_err_k* columns).
+    action_prior: a prior_cem.PriorSpec (I20): plan with prior_cem.PriorCEMSolver and an ActionPrior fitted
+    on the recording's action blocks WITHOUT the planning episodes (refused otherwise). None = stock CEM,
+    the solver LeWM's config names (the default path is untouched)."""
+    if audit and distractor is not None:
+        raise ValueError("audit=True is for clean planning; the distractor run would encode painted frames")
+    if action_prior is not None:
+        from .prior_cem import PriorSpec
+
+        if not isinstance(action_prior, PriorSpec):
+            raise TypeError(f"action_prior must be a prior_cem.PriorSpec, got {type(action_prior).__name__}")
+        if policy == "random":
+            raise ValueError("action_prior changes the planner; the random policy does not plan")
+        if distractor is not None:
+            raise ValueError("action_prior is for clean planning (I20); plan the distractor separately")
     os.environ.setdefault("MUJOCO_GL", "egl")
     import hdf5plugin  # noqa: F401
     import hydra
@@ -208,6 +430,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
             f"eval.num_eval={num_eval}", f"seed={seed}", f"policy={policy}",
             f"eval.dataset_name={dataset_name}", f"+cache_dir={cache_dir}",
         ])
+    if budget is not None:
+        cfg.eval.eval_budget = int(budget)
     cfg.world.max_episode_steps = 2 * cfg.eval.eval_budget
     cfg.world.num_envs = batch
     transform = {"pixels": lewm_eval.img_transform(cfg), "goal": lewm_eval.img_transform(cfg)}
@@ -231,25 +455,38 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         """WorldModelPolicy whose info dict goes through `edits` first, in order: the distractor
         (PlanningPainter) on every frame, then the fovea centres (PlanningFovea)."""
 
-        def __init__(self, edits, **kw):
+        def __init__(self, edits, tracker=None, audit=None, **kw):
             super().__init__(**kw)
-            self.edits = edits
+            self.edits, self.tracker, self.audit = edits, tracker, audit
 
         def get_action(self, info_dict, **kw):
+            if self.tracker is not None:
+                self.tracker(info_dict)  # raw simulator state, before any edit
+            if self.audit is not None:
+                self.audit.on_step(self, info_dict)
             for edit in self.edits:
                 info_dict = edit(info_dict)
             return super().get_action(info_dict, **kw)
 
-    def make_policy(painter=None):
+    def make_policy(painter=None, tracker=None, audit=None):
         # A fresh planner per batch: the policy keeps internal state (planned-action
         # queue, frame history), and reusing it across batches lowered success
         # (68% -> 54% on the same 50 episodes).
         if model is None:
             return swm.policy.RandomPolicy()
-        solver = hydra.utils.instantiate(cfg.solver, model=model)
+        if prior is None:
+            solver = hydra.utils.instantiate(cfg.solver, model=model)
+        else:  # I20: LeWM's CEM settings, with the action prior
+            from .prior_cem import make_prior_solver
+
+            solver = make_prior_solver(OmegaConf.to_container(cfg.solver, resolve=True), model, prior, action_prior)
+        if audit is not None:
+            audit.wrap_solver(solver)
         kw = dict(solver=solver, config=swm.PlanConfig(**cfg.plan_config), process=process, transform=transform)
         edits = [e for e in (painter, PlanningFovea(fovea) if fovea is not None else None) if e is not None]
-        return PaintedPolicy(edits, **kw) if edits else swm.policy.WorldModelPolicy(**kw)
+        if not edits and tracker is None and audit is None:
+            return swm.policy.WorldModelPolicy(**kw)
+        return PaintedPolicy(edits, tracker, audit, **kw)
 
     # Same start-state sampling as eval.py.
     ep_col = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
@@ -263,20 +500,42 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     start = dataset.get_row_data(idx)
     goal = dataset.get_row_data(idx + cfg.eval.goal_offset_steps)
 
+    action_stats = prior = None
+    if (audit or action_prior is not None) and model is not None:
+        from jepa_research.action_prior import ActionPrior, fit_action_stats
+
+        # recorded action blocks, normalised as the planner's; the planning episodes are excluded
+        plan_eps = np.unique(start[ep_col])
+        action_stats = fit_action_stats(process["action"].transform(dataset.get_col_data("action")),
+                                        dataset.get_col_data(ep_col), exclude=plan_eps,
+                                        block=cfg.plan_config.action_block)
+        log(f"  action statistics from {action_stats.n_blocks} blocks ({len(action_stats.fit_episodes)} "
+            f"episodes, none of the {len(plan_eps)} planning episodes; q99 distance {action_stats.q99:.1f})")
+        if action_prior is not None:
+            prior = ActionPrior(action_stats, plan_eps)  # refuses statistics that saw a planning episode
+            log(f"  planner: CEM with action prior {action_prior.as_dict()}")
+
     # Batches: each episode is a separate simulator process, and 200 at once exhausted
     # a 16 GB machine. Each batch gets a fresh World and policy.
     if video_dir is not None:
         Path(video_dir).mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    succ, end_pos, end_yaw = [], [], []
+    succ, end_pos, end_yaw, reach_cm, first_contact, audits = [], [], [], [], [], []
     pos = np.arange(len(idx)) if only is None else np.asarray(only, dtype=int)
     for b in range(0, len(pos), batch):
         sl = pos[b : b + batch]
-        world = swm.World(**cfg.world, image_shape=(224, 224))
+        world = swm.World(**{**cfg.world, "num_envs": len(sl)}, image_shape=(224, 224))  # last batch may be smaller
         painter = None
         if distractor is not None and model is not None:
             painter = PlanningPainter(distractor, start[ep_col][sl], start["step_idx"][sl], cfg.eval.goal_offset_steps)
-        world.set_policy(make_policy(painter))
+        tracker = ReachTracker(len(sl)) if track and model is not None else None
+        auditor = None
+        if audit and model is not None:
+            auditor = PlanAudit(model, dataset, idx[sl], process,
+                                edits=[PlanningFovea(fovea)] if fovea is not None else (),
+                                horizon=cfg.plan_config.horizon, block=cfg.plan_config.action_block,
+                                action_stats=action_stats)
+        world.set_policy(make_policy(painter, tracker, auditor))
         metrics = world.evaluate(
             dataset=dataset, start_steps=start["step_idx"][sl].tolist(), goal_offset=cfg.eval.goal_offset_steps,
             eval_budget=cfg.eval.eval_budget, episodes_idx=start[ep_col][sl].tolist(),
@@ -284,6 +543,12 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
             video=(Path(video_dir) / f"batch{b // batch}") if video_dir is not None and (b == 0 or only is not None) else None,
         )
         succ += list(np.asarray(metrics["episode_successes"]).astype(bool))
+        if auditor is not None:
+            auditor.finish()
+            audits.append(auditor.result())
+        if tracker is not None:
+            reach_cm.append(tracker.min_cm.copy())
+            first_contact.append(tracker.first_contact.copy())
         p_end, y_end = final_cube_pose(world, len(sl), log)
         end_pos.append(p_end)
         end_yaw.append(y_end)
@@ -301,6 +566,11 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     end_pos, end_yaw = np.concatenate(end_pos), np.concatenate(end_yaw)
     out["final_dist_cm"] = 100 * np.linalg.norm(end_pos - g_pos, axis=1)
     out["final_yaw_err_deg"] = np.degrees(fold(end_yaw - g_yaw, np.pi / 2))
+    if reach_cm:
+        out["min_reach_cm"] = np.concatenate(reach_cm)
+        out["first_contact_step"] = np.concatenate(first_contact)
+    for k in (audits[0] if audits else {}):
+        out[k] = np.concatenate([a[k] for a in audits])
     return out
 
 
@@ -320,10 +590,35 @@ def write_episodes_csv(res: dict, path: Path) -> None:
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
         end = [c for c in ("final_dist_cm", "final_yaw_err_deg") if c in res]
+        aud = [c for c in AUDIT_COLS if c in res]
         w.writerow(["row", "episode", "start_step", "success", "rel_yaw_deg", "goal_yaw_change_deg",
-                    "move_cm", "lifted_at_start", "contact_at_start", *end])
+                    "move_cm", "lifted_at_start", "contact_at_start", *end, *aud])
         for i in range(len(res["row"])):
             w.writerow([int(res["row"][i]), int(res["episode"][i]), int(res["start_step"][i]), int(res["success"][i]),
                         f"{res['rel_yaw_deg'][i]:.1f}", f"{res['goal_yaw_change_deg'][i]:.1f}",
                         f"{res['move_cm'][i]:.1f}", int(res["lifted_at_start"][i]), int(res["contact_at_start"][i]),
-                        *(f"{res[c][i]:.1f}" for c in end)])
+                        *(f"{res[c][i]:.1f}" for c in end), *(f"{res[c][i]:.4g}" for c in aud)])
+
+
+def summarize_contact(success, facts) -> dict:
+    """Must-move success split by whether the gripper touches the cube at the start (I20's target: the
+    no-contact episodes are where the planner exploits the model; see results/phase3/README.md)."""
+    s = np.asarray(success, bool)
+    move = np.asarray(facts["move_cm"], float) > MOVE_CM
+    contact = np.asarray(facts["contact_at_start"]).astype(bool)
+    out = {}
+    for name, m in (("must_move_contact", move & contact), ("must_move_nocontact", move & ~contact)):
+        out[f"plan/{name}/success"] = float(s[m].mean()) if m.any() else float("nan")
+        out[f"plan/{name}/n"] = int(m.sum())
+    return out
+
+
+def read_episodes_csv(path: Path) -> dict:
+    """The columns summarize_contact needs, from a planning_episodes*.csv written by write_episodes_csv."""
+    import csv
+
+    with open(path, newline="") as f:
+        rows = list(csv.DictReader(f))
+    return {"success": np.array([int(r["success"]) for r in rows], bool),
+            "move_cm": np.array([float(r["move_cm"]) for r in rows]),
+            "contact_at_start": np.array([int(r["contact_at_start"]) for r in rows], bool)}
