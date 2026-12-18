@@ -16,6 +16,7 @@ parity test in tests/test_parity.py checks that step for step):
   5. AdamW step, then advance the learning-rate schedule (once per batch)
   6. update the EMA target, if anti_collapse=ema_target; LossTerm.after_step hooks
   7. LossTerm.edit_weights hooks (evo's slot resets); nothing by default
+  8. update the slow weight averages, if consolidate.enabled (I19, consolidate.py); never trained
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ from .regularizers import (
     build_evo,
     build_sur,
 )
+from .consolidate import Consolidator
 from .distractor import run_suffix as distractor_suffix
 from .contact_gate import resolve_contact_gate
 from .contact_gate import run_suffix as gate_suffix
@@ -337,6 +339,10 @@ class Trainer:
         self.terms = torch.nn.ModuleList(terms).to(self.device)
         if self.ema is not None:
             self.ema.to(self.device)
+        # I19: a slow weight average of the model, for imagination at test time (None = off).
+        # Rides along: no run-name suffix; written as <run>/derived/<run>-cons at epoch ends
+        cons = cfg.get("consolidate")
+        self.cons = Consolidator(cfg, self.model, self.total_steps) if cons and cons.get("enabled") else None
 
         # every trainable parameter: the model plus any LossTerm's own (e.g. IDM head)
         self.params = [p for p in [*self.model.parameters(), *self.terms.parameters()] if p.requires_grad]
@@ -389,6 +395,8 @@ class Trainer:
         ctx = StepContext(self.step, self.model, {t.name: t for t in self.terms}, self.opt, batch, self.ema)
         for term in self.terms:
             self.events += [(term.name, e) for e in term.edit_weights(ctx)]
+        if self.cons is not None:
+            self.cons.after_step(self.model, self.step, batch, self.autocast(), self.ema)
         logs.update(lr=lr, grad_norm=grad_norm)
         return logs
 
@@ -451,11 +459,14 @@ class Trainer:
             old = sorted(self.ckpt_dir.glob("weights_epoch_*.pt"), key=lambda p: int(p.stem.split("_")[-1]))
             for p in old[:-keep] if keep else []:
                 p.unlink()
+            if self.cons is not None:  # <run>/derived/<run>-<kind>/, same format
+                self.cons.save(self)
 
         state = {
             "model": self.model.state_dict(),
             "terms": self.terms.state_dict(),
             "ema": self.ema.state_dict() if self.ema is not None else None,
+            **({"consolidate": self.cons.state_dict()} if self.cons is not None else {}),
             "opt": self.opt.state_dict(),
             "sched": self.sched.state_dict(),
             "step": self.step,
@@ -500,6 +511,8 @@ class Trainer:
         self.terms.load_state_dict(s["terms"])
         if self.ema is not None:
             self.ema.load_state_dict(s["ema"])
+        if self.cons is not None and "consolidate" in s:
+            self.cons.load_state_dict(s["consolidate"])
         self.opt.load_state_dict(s["opt"])
         self.sched.load_state_dict(s["sched"])
         self.step, self.epoch = s["step"], s["epoch"]

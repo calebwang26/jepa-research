@@ -195,7 +195,13 @@ def verdicts(stats: dict) -> list[str]:
     return lines
 
 
-DERIVED_LABELS = {"sleep": "idm + sleep", "nap": "idm + nap"}
+DERIVED_LABELS = {"sleep": "idm + sleep", "nap": "idm + nap",
+                  "cons": "slow average (all)", "conspred": "slow average (predictor)"}
+# derived kinds whose ENCODER differs from the source (I19 consolidate, what=all): readers are expected to
+# move, so they are shown as rows instead of checked for equality
+ENCODER_CHANGED = ("cons",)
+DERIVED_READERS = ["probe/rotation_mean/linear", "probe/cube_pos_mean/linear", "probe/cube_yaw_mean/linear",
+                   "health/effective_rank"]
 DERIVED_PLAN = [
     "plan/all/success", "plan/must_move/success", "plan/turn_needed/success",
     "plan/all/success_pose15", "plan/must_move/success_pose15", "plan/turn_needed/success_pose10",
@@ -222,17 +228,22 @@ def derived_runs(arms: dict) -> list[str]:
     for src, kids in groups.items():
         seed = kids[0][2]
         cols = [(src, f"{src} (source)")] + [(n, f"{DERIVED_LABELS.get(kind, kind)} (seed {seed})") for n, kind, _ in kids]
-        out += ["", f"## Runs derived from {src} (same encoder, predictor retrained)", "",
+        out += ["", f"## Runs derived from {src} (sleep, nap: same encoder, predictor retrained; cons: slow weight average)", "",
                 "| metric | " + " | ".join(label for _, label in cols) + " |", "|---|" + "---|" * len(cols)]
         rows = [k for k in DERIVED_PLAN] + [f"pdrift/k{k}/{q}/model" for q in ("pos_self_cm", "yaw_self_deg") for k in range(1, 11)] \
             + ["pdrift/k10/pos_cm/model", "drift/k10/model"]
+        if any(kind in ENCODER_CHANGED for _, kind, _ in kids):
+            rows += DERIVED_READERS
         for k in rows:
             vals = [runs[n]["metrics"].get(k) for n, _ in cols]
             if all(v is None for v in vals):
                 continue
             out.append(f"| {k} | " + " | ".join((f"{100 * float(v):.1f}" if is_pct(k) else f"{float(v):.3f}") if v is not None else "–" for v in vals) + " |")
         ref = runs[src]["metrics"]
-        for n, _, _ in kids:
+        for n, kind, _ in kids:
+            if kind in ENCODER_CHANGED:
+                out += ["", f"- {n}: encoder averaged too, so readers are expected to differ (not checked)"]
+                continue
             keys = [k for k in ref if k.startswith(FROZEN_PREFIXES) and k in runs[n]["metrics"]]
             bad = [k for k in keys if not _same(ref[k], runs[n]["metrics"][k])]
             out.append("")

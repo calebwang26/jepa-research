@@ -412,7 +412,13 @@ def encode_frames_h5(model, h5_path, episodes, stride: int, img_size: int, devic
         for c in columns:
             cols[c] = f[c][:][rows]  # small columns: read whole, then index
         px = f["pixels"]
-        fxy = fovea.xy(f[fovea.column][:][rows]) if fovea is not None else None
+        fxy = None
+        if fovea is not None:
+            from .data import check_hand_column
+
+            hand = f[fovea.column][:]
+            check_hand_column(hand, fovea.column)
+            fxy = fovea.xy(hand[rows])
         if distractor is not None:
             # the truth is filled row by row (by mask), so it can only line up with its own frame
             if not (np.diff(rows) > 0).all():

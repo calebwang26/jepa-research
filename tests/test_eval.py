@@ -652,3 +652,25 @@ def test_audit_refuses_distractor_planning():
 
     with pytest.raises(ValueError, match="clean planning"):
         run_planning("x", 1, 0, 1, "/nonexistent", distractor=object(), audit=True)
+
+
+def test_summary_shows_a_consolidated_run_beside_its_source_with_its_readers(tmp_path):
+    """I19: <run>-cons averages the encoder too, so its readers differ by design: shown, not flagged."""
+    from eval_summary import summarize
+
+    def put(name, arm, seed, metrics):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "metrics.json").write_text(json.dumps({"name": name, "arm": arm, "seed": seed, "metrics": metrics}))
+
+    base = {"probe/rotation_mean/linear": 0.6, "health/effective_rank": 76.0, "plan/all/success": 0.795,
+            "pdrift/k10/pos_self_cm/model": 2.4}
+    put("cube-sigreg-idm-s0", "cube-sigreg-idm", 0, base)
+    put("cube-sigreg-idm-s0-cons", "cube-sigreg-idm-s0-cons", None,
+        {**base, "probe/rotation_mean/linear": 0.65, "pdrift/k10/pos_self_cm/model": 2.0})
+    put("cube-sigreg-idm-s0-conspred", "cube-sigreg-idm-s0-conspred", None, base)
+    md = summarize(tmp_path)
+    assert "slow average (all) (seed 0)" in md and "slow average (predictor) (seed 0)" in md
+    assert next(l for l in md.splitlines() if l.startswith("| probe/rotation_mean/linear | 0.600 | 0.650"))
+    assert "cube-sigreg-idm-s0-cons: encoder averaged too" in md and "CHECK FAILED" not in md
+    assert "cube-sigreg-idm-s0-conspred: all 2 reader and health values equal" in md

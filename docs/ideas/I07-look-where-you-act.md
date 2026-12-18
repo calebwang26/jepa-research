@@ -54,12 +54,12 @@ projector([CLS_full, CLS_fovea]) -> note (192)
 | training (`FrameClips`) | `proprio_effector_pos` at the clip's recorded rows; the `streams.prog` later frame gets its own |
 | eval probes (`encode_frames_h5`) | the same column, same rows |
 | eval drift clips | the same reader as training |
-| planning, current frames (`PlanningFovea`) | the simulator's live `proprio/effector_pos` (fallback: the state observation, dims 12:15) |
+| planning, current frames (`PlanningFovea`) | the state observation's hand (dims 12:15), then `proprio/effector_pos`. The order matters: after the World resets and `set_state()`s each env to the recorded start, it refreshes only the info keys that are recording columns (`observation` is one, `proprio/effector_pos` is not). Until the first env step, `proprio/effector_pos` still holds the *reset* pose, 28 cm off in the reviewer's repro. Fixed 2026-12-18 and tested on a real `swm.World`. |
 | planning, **goal image** | the goal row's **recorded** hand position (`goal_proprio_effector_pos`). LeWM's `get_cost` drops the `goal_` prefix when it encodes the goal, so the goal image is foveated at the goal's own hand. This means the goal uses where the expert's hand was 25 steps later. |
 
 ### Works with / refused
 - Works with: `aux_loss=idm|bc`, SUR, `streams.slow`, `streams.prog`, `rollout.k > 1` (every frame of the longer clip carries its centre), surprise weights, and the distractor. The distractor is painted on the raw frame in the reader *before* the model cuts the crop, so the fovea sees the square whenever it's near the hand, just as the full frame does. In planning the painter runs first, then the fovea centres are added.
-- Refused with a clear error: `data.reader=swm`, `anti_collapse=ema_target` (the EMA copy encodes pixels without the fovea), `evo` (it re-encodes through the bare encoder), and a missing `data.fovea.P`. `sleep.py` would hit the model's own "needs fovea_xy" error.
+- Refused with a clear error: `data.reader=swm`, `anti_collapse=ema_target` (the EMA copy encodes pixels without the fovea), `evo` (it re-encodes through the bare encoder), and a missing `data.fovea.P`. `sleep.py` passes the clips' centres through (tested); any other path that encodes without `fovea_xy` hits the model's own "needs fovea_xy" error.
 
 ### Cost
 Two encoder passes per frame instead of one. Measured on a laptop CPU, one full train step (forward and backward) with 8 clips x 4 frames at 224 px, IDM on:
@@ -77,6 +77,16 @@ The encoder is almost all of a step's compute, so the GPU step time should also 
 python -m jepa_research.train configs/cube.yaml aux_loss=idm data.fovea.enabled=true seed=0   # -> cube-sigreg-idm-fovea-s0
 ```
 Eval needs nothing extra: `scripts/eval_run.py --run ...` reads `data.fovea` from the run's config.yaml. It passes the hand positions to probes, drift and planning, and it adds `fovea/cube_in_crop_frac`: the share of probe frames whose cube centre lies inside the crop.
+
+### Fairness note: the goal crop
+At planning the goal image's crop is centred on the goal row's **recorded** hand position, where the expert's hand was 25 steps later. It is not cube state, and the goal image itself already shows that hand. But it does hand the fovea model one extra fact about the goal frame, "look here", that the baselines never get explicitly: an aiming hint. If the fovea arm wins at planning, the control is **"goal crop centred on the current hand"**, which uses no information from the goal row. It is built in: `data.fovea.goal_center: current` (default `recorded`). For an already-trained run, run `scripts/eval_run.py --run ... --plan-fovea-goal-current`; it plans again and writes `plan/fovea_goal_current/...` next to the default numbers. If the win survives the control, the aiming hint wasn't the cause.
+
+### Review fixes (2026-12-18, after PR #58)
+- **Sampling grid in float32.** Under bf16 autocast, `affine_grid` returned a bf16 grid. That moved crop samples by 0.10 px on average (0.52 px max) against a 0.29 px sample step, in training and `validate()` only (eval and planning run in fp32). The crop is now always computed in float32 with autocast off. Any run started before this fix trained on slightly jittered crops; `cube-sigreg-idm-fovea-s0` restarts from step 0.
+- **Live hand at planning step 0** (see the table above).
+- **Finite check:** a NaN/inf in the hand column is refused when the column is loaded, with the row numbers. One NaN row would otherwise turn a whole batch's notes into NaN through the projector's BatchNorm.
+- `scripts/eval_videos.py` now passes the run's fovea to the planner, so a fovea run no longer raises `KeyError`.
+- New tests cover: bf16 equals fp32, mid-epoch resume, distractor + fovea, sleep, the real-World hand, and the goal-centre control.
 
 ### Known limits
 - **When the hand is raised, the cube is not in the crop.** At hand height 0.21-0.27 m the cube (on the table) projects 35-60 px below the hand, outside a 64 px crop. The fovea therefore sees the cube mostly while reaching, grasping, carrying and placing it, which is when it gets turned. `fovea/cube_in_crop_frac` measures how often. If it's low, `data.fovea.offset: [0, 0, -0.1]` (aim below the hand) or a bigger `crop_px` are one-line changes.

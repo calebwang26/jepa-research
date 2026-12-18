@@ -28,6 +28,18 @@ rollout:                 # dreaming while awake: multi-step loss during training
                          # every window + weight x dream loss over steps 2..k. Held-out episodes: the ordinary split
   weight: 0.5            # on the dream loss: matches the one-step loss's pull at 0.91 (fresh) .. 0.33 (trained Two-Room). Not swept
 
+consolidate:             # I19: a slow weight average kept beside the fast model, for imagination (consolidate.py)
+  enabled: false         # rides along on any run, no run-name suffix. Written at epoch ends as <run>/derived/<run>-cons
+                         # (what=predictor: -conspred); train.sh finish copies it to outputs/<run>-cons with a DONE
+  decay: 0.9999          # per optimizer step; memory ~1/(1 - decay) = 10k steps (Cube: 64k). Not 0.999: with the cosine
+                         # schedule the last 1k steps barely move the weights (lr < 0.1% of peak), so it would equal the fast model
+  what: all              # all = every model parameter (the notes change too) | predictor = all but encoder + projector
+                         # (readers identical to the source) | both = one model of each
+  start_frac: 0.1        # averaging starts at this fraction of training, from the fast weights (as SWA does)
+  start_step: null       # overrides start_frac when set
+  bn_every: 10           # steps between BatchNorm refreshes: each copy runs the training batch once (no grad) so its running
+                         # statistics fit its own weights. 0 = copy the fast model's statistics instead
+
 # --- data ----------------------------------------------------------------------
 data:
   dataset: {}            # passed to stable_worldmodel.data.load_dataset (set by env config)
@@ -48,6 +60,7 @@ data:
     out_px: 224          # crop resampled to this before the encoder: 224 = 2x encoder compute; 112 = 1.25x
     offset: [0.0, 0.0, 0.0]  # added to the hand position (metres) before projecting; 0 = look at the hand itself
     column: proprio_effector_pos  # recording column with the hand position (the robot's own proprioception)
+    goal_center: recorded  # planning only: goal crop at the goal row's recorded hand (recorded) or the current hand (current, the control)
 
 loader:
   batch_size: 128
@@ -194,6 +207,8 @@ predictor:               # I17 (B); contact_gate.py
     hidden: 64           # contact head: [z_t, act_emb_t] -> hidden -> 1
     init_bias: 4.0       # starts open: g = sigmoid(4) = 0.98, so training starts as the plain predictor
     detach_gate: true    # true: only the BCE trains the gate (the prediction loss can't hold it open); false: both
+    detach_inputs: false # false: the BCE also trains the encoder, projector and action encoder through the head's
+                         # inputs (the note learns the contact sensor). true: it trains the gate head only
 
 wandb:
   enabled: false
