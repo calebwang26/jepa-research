@@ -3,7 +3,8 @@
   uv run python scripts/stream_grad_norms.py outputs/cube-sigreg-none-s0 [--init] [--batches 8] [key=value ...]
 
 Loads the run's config.yaml and its latest weights (or fresh weights with --init),
-turns every stream block on with weight 1 (prog reads its later frame per clip), and on a few training batches measures
+turns every stream block on with weight 1 (prog reads its later frame per clip; pass
+rollout.k=3 to also measure the rollout dream loss), and on a few training batches measures
 the gradient norm, over the encoder and projector parameters only (where the
 losses compete), of: the prediction loss, SIGReg, and each block's unweighted
 loss. The weight that makes a block pull as hard as the prediction loss is the
@@ -66,6 +67,9 @@ def main(argv=None):
             row = {"pred": grad_norm(pred, params)}
             if sig is not None:
                 row["sigreg(weighted)"] = grad_norm(sig(tr.model, fwd)["loss"], params)
+            if "rollout_loss" in fwd.extra:  # rollout.k > 1: the dream loss over steps 2..k, unweighted
+                row["rollout"] = grad_norm(fwd.extra["rollout_loss"], params)
+                row["rollout value"] = float(fwd.extra["rollout_loss"].detach())
             for t in blocks:
                 out = t(tr.model, fwd)
                 row[t.name] = grad_norm(out["loss"], params)
@@ -78,8 +82,8 @@ def main(argv=None):
         print({k: round(v, 4) for k, v in row.items()})
     med = {k: statistics.median(r[k] for r in rows) for k in rows[0]}
     print("median:", {k: round(v, 4) for k, v in med.items()})
-    for t in blocks:
-        print(f"{t.name}: weight matching the prediction loss's pull = {med['pred'] / med[t.name]:.3g}")
+    for name in [t.name for t in blocks] + (["rollout"] if "rollout" in med else []):
+        print(f"{name}: weight matching the prediction loss's pull = {med['pred'] / med[name]:.3g}")
 
 
 if __name__ == "__main__":
