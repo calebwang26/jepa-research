@@ -275,6 +275,18 @@ def train_loader(dataset, seed: int, shuffle: bool = True, **loader_kw) -> DataL
 def build_data(cfg: DictConfig, dataset=None, val_episodes=None) -> Data:
     """val_episodes: hold out exactly these episodes instead of drawing the split here
     (the sleep phase: its longer clips must keep the source run's held-out episodes)."""
+    roll = cfg.get("rollout")
+    if dataset is None and roll and int(roll.k) > 1:
+        # rollout.k > 1 trains on clips of history_size + k frames, but holds out the episodes
+        # of the ordinary clips: the split the eval and every other run use. (Longer clips drop
+        # short episodes, and the split, drawn over episodes with a clip, would reshuffle.)
+        if val_episodes is None:
+            short = np.asarray(load_dataset(cfg).clip_indices)[:, 0]
+            _, vi, _, _ = episode_split(short, cfg.data.train_split, cfg.data_seed)
+            val_episodes = np.unique(short[vi])
+        long = cfg.copy()
+        long.num_preds = cfg.num_preds + int(roll.k) - 1
+        dataset = load_dataset(long)
     dataset = dataset if dataset is not None else load_dataset(cfg)
     clip_episode = np.asarray(dataset.clip_indices)[:, 0]
     if val_episodes is None:

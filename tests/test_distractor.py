@@ -182,6 +182,15 @@ def test_eval_encoder_paints_the_same_frames(h5):
         assert np.allclose(out["distractor_xy"][j], xy[0]) and np.allclose(out["distractor_rgb"][j], rgb[0])
     plain = encode_frames_h5(Spy(), h5, [1], stride=3, img_size=HW, device="cpu", columns=("proprio",))
     assert "distractor_xy" not in plain
+    # small batches that split episodes: the truth still lines up frame by frame
+    small = encode_frames_h5(Spy(), h5, [0, 1, 3], stride=2, img_size=HW, device="cpu", columns=("proprio",),
+                             distractor=d, batch=5)
+    for j, (ep, row) in enumerate(zip(small["episode"], np.concatenate([ds.base.offsets[e] + np.arange(0, EPS[e], 2)
+                                                                       for e in (0, 1, 3)]))):
+        xy, _ = d.state(int(ep), [int(row - ds.base.offsets[ep])])
+        assert np.allclose(small["distractor_xy"][j], xy[0])
+    with pytest.raises(ValueError, match="increasing rows"):
+        encode_frames_h5(Spy(), h5, [3, 1], stride=3, img_size=HW, device="cpu", columns=("proprio",), distractor=d)
 
 
 def test_planning_overlay_draws_independently():

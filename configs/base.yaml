@@ -23,6 +23,11 @@ history_size: 3          # notes the predictor sees
 num_preds: 1             # clip = history_size + num_preds frames
 model: {}                # optional overrides on top of le-wm/config/train/model/lewm.yaml
 
+rollout:                 # dreaming while awake: multi-step loss during training. Run name -roll<k>
+  k: 1                   # 1 = off (ordinary one-step loss). k > 1: clips of history_size + k frames, one-step loss on
+                         # every window + weight x dream loss over steps 2..k. Held-out episodes: the ordinary split
+  weight: 0.5            # on the dream loss: matches the one-step loss's pull at 0.91 (fresh) .. 0.33 (trained Two-Room). Not swept
+
 # --- data ----------------------------------------------------------------------
 data:
   dataset: {}            # passed to stable_worldmodel.data.load_dataset (set by env config)

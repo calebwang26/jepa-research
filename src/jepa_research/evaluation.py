@@ -354,22 +354,27 @@ def encode_frames_h5(model, h5_path, episodes, stride: int, img_size: int, devic
         for c in columns:
             cols[c] = f[c][:][rows]  # small columns: read whole, then index
         px = f["pixels"]
-        dxy, drgb = [], []
+        if distractor is not None:
+            # the truth is filled row by row (by mask), so it can only line up with its own frame
+            if not (np.diff(rows) > 0).all():
+                raise ValueError("encode_frames_h5 needs increasing rows (pass episodes sorted)")
+            dxy = np.zeros((len(rows), 2), np.float32)
+            drgb = np.zeros((len(rows), 3), np.float32)
         for i in range(0, len(rows), batch):
-            frames = px[rows[i : i + batch]]
+            r, e_b = rows[i : i + batch], eps[i : i + batch]
+            frames = px[r]
             if distractor is not None:
                 frames = frames.copy()
-                for e in np.unique(eps[i : i + batch]):
-                    m = eps[i : i + batch] == e
-                    frames[m], xy, rgb = distractor.apply(frames[m], int(e), rows[i : i + batch][m] - offs[e])
-                    dxy.append(xy)
-                    drgb.append(rgb)
+                for e in np.unique(e_b):
+                    m = e_b == e
+                    frames[m], xy, rgb = distractor.apply(frames[m], int(e), r[m] - offs[e])
+                    dxy[i : i + batch][m], drgb[i : i + batch][m] = xy, rgb
             x = torch.from_numpy(frames).to(device).permute(0, 3, 1, 2)
             x = prepare_pixels(x, img_size)
             out = model.encode({"pixels": x[:, None]})
             zs.append(out["emb"][:, 0].float().cpu())
     if distractor is not None:
-        cols.update(distractor_xy=np.concatenate(dxy), distractor_rgb=np.concatenate(drgb))
+        cols.update(distractor_xy=dxy, distractor_rgb=drgb)
     return {"z": torch.cat(zs).numpy(), "episode": eps, **cols}
 
 
