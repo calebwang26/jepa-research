@@ -58,6 +58,9 @@ def parse():
     ap.add_argument("--plan-episodes", type=int, default=200)
     ap.add_argument("--plan-seed", type=int, default=42)
     ap.add_argument("--plan-batch", type=int, default=25)
+    ap.add_argument("--plan-fovea-goal-current", action="store_true",
+                    help="fovea runs (I07): also plan with the goal crop centred on the CURRENT hand instead of "
+                         "the goal row's recorded hand (the fairness control); metrics under plan/fovea_goal_current/")
     ap.add_argument("--cache-dir", help="planner cache: folder with datasets/<name>.h5 (default: made from --h5)")
     return ap.parse_args()
 
@@ -257,6 +260,21 @@ def main():
             result["seconds"]["planning_distractor"] = res["seconds"]
             print("[eval] planning with the distractor: " + "  ".join(
                 f"{s} {m[f'plan/distractor/{s}/success']:.1%} (clean {m[f'plan/{s}/success']:.1%})"
+                for s in ("all", "must_move", "turn_needed")), flush=True)
+
+        if fovea is not None and args.plan_fovea_goal_current:
+            import copy
+
+            ctl = copy.copy(fovea)
+            ctl.goal_center = "current"
+            res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
+                               args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
+                               log=lambda s: print(s, flush=True), fovea=ctl)
+            write_episodes_csv(res, out / "planning_episodes_fovea_goal_current.csv")
+            m.update({"plan/fovea_goal_current/" + k[len("plan/"):]: v for k, v in summarize(res["success"], res).items()})
+            result["seconds"]["planning_fovea_goal_current"] = res["seconds"]
+            print("[eval] planning, goal crop at the current hand: " + "  ".join(
+                f"{s} {m[f'plan/fovea_goal_current/{s}/success']:.1%} (recorded hand {m[f'plan/{s}/success']:.1%})"
                 for s in ("all", "must_move", "turn_needed")), flush=True)
 
     (out / "metrics.json").write_text(json.dumps(result, indent=2, default=float))

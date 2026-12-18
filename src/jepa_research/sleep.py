@@ -161,7 +161,10 @@ class SleepTrainer(Trainer):
         """Frozen real notes (B, T, D) and the embedded actions (B, T, A), the latter trainable."""
         act = torch.nan_to_num(batch["action"], 0.0)  # NaN at sequence boundaries, as in training
         with torch.no_grad():
-            z = self.model.encode({"pixels": batch["pixels"]})["emb"]
+            info = {"pixels": batch["pixels"]}
+            if "fovea_xy" in batch:  # I07: a fovea run's clips carry each frame's crop centre
+                info["fovea_xy"] = batch["fovea_xy"]
+            z = self.model.encode(info)["emb"]
         return z, self.model.action_encoder(act)
 
     def losses(self, batch: dict) -> tuple[torch.Tensor, dict]:
