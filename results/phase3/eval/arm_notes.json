@@ -8,5 +8,12 @@
   "cube-sigreg-idm-evo75": "evo with a stricter bar, exploratory, 1 seed",
   "cube-sigreg-idm-evoveto": "evo with the SUR-usefulness veto, 1 seed",
   "cube-sigreg-idm-rs": "IDM + real-surprise weighting (I02, rotation only), 1 seed",
-  "cube-sigreg-none-evodj": "evolution with a detached judge: selection without IDM's gradient; compare against cube-sigreg-none"
+  "cube-sigreg-none-evodj": "evolution with a detached judge: selection without IDM's gradient; compare against cube-sigreg-none (s1, s2 stopped early to free GPUs)",
+  "cube-sigreg-bc": "imitation control for IDM (action from one frame), 1 seed",
+  "cube-sigreg-idmshuf": "extra-head control for IDM (IDM head trained on other clips' actions), 1 seed",
+  "cube-sigreg-none-slow": "persistence block (I13 S2), streams.slow = dims 168-191, 1 seed",
+  "cube-sigreg-idm-slow": "persistence block (I13 S2) + IDM, streams.slow = dims 168-191, 1 seed",
+  "cube-sigreg-idm-evospan": "evo with span rebirth (reborn slot aimed outside the others' top-PC span), 1 seed",
+  "cube-sigreg-none-evodjspan": "evo, detached judge + span rebirth, 1 seed",
+  "cube-sigreg-idm-surleakypred": "SUR (fixed) + IDM, SUR pushes only the predictor (notes detached), 1 seed"
 }

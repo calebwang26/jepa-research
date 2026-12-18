@@ -21,5 +21,10 @@ cube-sigreg-idm-surleaky-s2
 cube-sigreg-idm-surleaky-evo-s0
 cube-sigreg-idm-surleakyfloor-s0
 cube-sigreg-none-evodj-s0
-cube-sigreg-none-evodj-s1
-cube-sigreg-none-evodj-s2
+cube-sigreg-bc-s0
+cube-sigreg-idmshuf-s0
+cube-sigreg-none-slow-s0
+cube-sigreg-idm-slow-s0
+cube-sigreg-idm-evospan-s0
+cube-sigreg-none-evodjspan-s0
+cube-sigreg-idm-surleakypred-s0
