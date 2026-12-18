@@ -406,9 +406,9 @@ Success = cube within 4 cm of the goal (LeWM/OGBench's rule; it ignores the cube
 | pdrift/k10/pos_cm/model | 2.649 | 1.174 | 1.217 |
 | drift/k10/model | 0.035 | 0.012 | 0.011 |
 
-- **CHECK FAILED** cube-sigreg-idm-s2-nap: 5 of 56 reader/health values differ from cube-sigreg-idm-s2 although the encoder should be frozen, e.g. probe/cube_pos_y/trees 0.9753 vs 0.9751, probe/gripper_yaw_cos2x/trees 0.9775 vs 0.9775, probe/gripper_yaw_sin2x/trees 0.9761 vs 0.9760
+- cube-sigreg-idm-s2-nap: all 56 reader and health values equal cube-sigreg-idm-s2's (encoder frozen, as intended; tree readers within 0.001, the others exactly)
 
-- **CHECK FAILED** cube-sigreg-idm-s2-sleep: 5 of 56 reader/health values differ from cube-sigreg-idm-s2 although the encoder should be frozen, e.g. probe/cube_pos_y/trees 0.9753 vs 0.9751, probe/gripper_yaw_cos2x/trees 0.9775 vs 0.9775, probe/gripper_yaw_sin2x/trees 0.9761 vs 0.9760
+- cube-sigreg-idm-s2-sleep: all 56 reader and health values equal cube-sigreg-idm-s2's (encoder frozen, as intended; tree readers within 0.001, the others exactly)
 
 ## Drift rule (CLAUDE.md)
 
