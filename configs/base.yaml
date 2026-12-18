@@ -75,6 +75,7 @@ idm:                     # Strohm et al. 2610.03137: head width 256, alpha_inv =
   hidden: 256
   alpha_inv: 1.0
   alpha_pid: 1.0
+  shuffle_actions: false # control (ours): targets = another clip's actions (cyclic shift in the batch). Run name -idmshuf
 bc:                      # ours: control for idm (action from z_t alone). Same width and weight as idm
   hidden: 256            # (alpha = idm.alpha_inv); docs/ideas/I13-streams.md, S1
   alpha: 1.0

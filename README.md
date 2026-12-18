@@ -257,3 +257,8 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - **Choice:** no counterpart of IDM's predictor term (BC never looks at a predicted note), so a bc run has no head gradient into the predictor. Noted, not tuned.
   - **Cost:** the head is as cheap as IDM's (both about 3 ms forward+backward on a laptop CPU at batch 128; a small share of a GPU step), so the step time matches the IDM arm.
   - Model and checkpoint format unchanged (the head lives with the loss terms, saved only in `resume.pt`).
+- **2026-12-18** **Control: IDM on shuffled actions, `idm.shuffle_actions=true`** (master's request, before S2). Run name `cube-sigreg-idmshuf-s0`.
+  - **What:** the same IDM head, both terms, same weights, gradient into the encoder as usual. The difference is the target: each clip's target is the action sequence of another clip in the batch, a cyclic shift by one. That is a fixed derangement (no clip keeps its own actions), and since the batch order is random, so is the pairing.
+  - **Why:** it separates an "extra head" effect (more gradient, a second job for the notes) from action information. The targets have the real action distribution but say nothing about these frames. Strohm et al. ran this control (0.002 vs 0.348).
+  - No random numbers are drawn, so the rest of the run (init, batch order) matches `sigreg + idm` exactly. Refused together with evo, whose judge is the IDM head.
+  - **Cost:** none beyond the IDM arm (one tensor roll).
