@@ -304,3 +304,57 @@ def test_signed_floor_rule_is_still_available():
     t = SURTerm(6, [1], n_slots=6, batch_subset=None, m=0.01, floor_lambda="signed", lambda_lr=0.1)
     t.train(); t(LinearDream(torch.eye(6)), toy_fwd())
     assert t._viol[0].item() < 0                            # signed: healthy slots give a negative signal
+
+
+# --- sur.detach_notes: SUR may push only the predictor, never the encoder ------------------
+
+
+def sur_grads(smoke_cfg, fake, tmp_path, *extra):
+    """Gradients of the SUR term ALONE on one real batch: {param name: grad or None}."""
+    from jepa_research.train import jepa_forward
+
+    cfg = smoke_cfg("sur.enabled=true", "sur.m=0.5", "sur.check_every=0", *extra)
+    tr = Trainer(cfg, data=fake(), run_dir=tmp_path)
+    batch = tr.to_device(next(iter(tr.data.train)))
+    sur = next(t for t in tr.terms if t.name == "sur")
+    fwd, _ = jepa_forward(tr.model, batch, cfg, tr.ema)
+    fwd.terms = {t.name: t for t in tr.terms}
+    tr.model.zero_grad(set_to_none=True)
+    loss = sur(tr.model, fwd)["loss"]
+    assert loss > 0  # m = 0.5 puts every slot below the floor, so there is a push to look at
+    loss.backward()
+    return {n: p.grad for n, p in tr.model.named_parameters()}, sur
+
+
+def pushed(grads, prefix):
+    return any(g is not None and g.abs().sum() > 0 for n, g in grads.items() if n.startswith(prefix))
+
+
+def test_detached_notes_give_the_encoder_exactly_zero_gradient(smoke_cfg, fake, tmp_path):
+    grads, sur = sur_grads(smoke_cfg, fake, tmp_path / "a", "sur.detach_notes=true")
+    for n, g in grads.items():
+        if n.startswith(("encoder.", "projector.")):
+            assert g is None or (g == 0).all(), n
+    assert pushed(grads, "predictor.")                     # the predictor is still pushed to use slots
+    for b in (sur.m, sur.g_max, sur.lambda_f, sur.lambda_c):  # hard rule: thresholds get no gradient
+        assert not b.requires_grad and b.grad is None
+    # the default really does reach the encoder: this is the path the flag cuts
+    grads, _ = sur_grads(smoke_cfg, fake, tmp_path / "b")
+    assert pushed(grads, "encoder.") and pushed(grads, "projector.")
+
+
+def test_detach_notes_run_name_and_default(smoke_cfg):
+    assert smoke_cfg("sur.enabled=true").run_name.endswith("-sur-s0")
+    assert smoke_cfg("sur.enabled=true", "sur.detach_notes=true").run_name.endswith("-surpred-s0")
+    assert build_sur(smoke_cfg("sur.enabled=true"))[0].detach_notes is False
+
+
+def test_train_csv_logs_batch_rank_on_logged_rows(smoke_cfg, fake, tmp_path):
+    import csv
+
+    cfg = smoke_cfg("trainer.max_steps=5", "trainer.log_every=2")
+    Trainer(cfg, data=fake(), run_dir=tmp_path).fit()
+    rows = list(csv.DictReader(open(tmp_path / "train.csv")))
+    assert [int(r["step"]) for r in rows] == [2, 4, 5]
+    D = cfg.embed_dim
+    assert all(1 <= float(r["z_eff_rank_batch"]) <= D for r in rows)

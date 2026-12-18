@@ -218,3 +218,8 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
     - full runs and resume with the IDM judge and the detached judge
     - 5 deliberate breaks all caught
   - **Prior art (no novelty claim):** Continual Backprop (Dohare et al.), ReDo (Sokar et al. 2023, arXiv 2302.12902), GradMax (Evci et al. 2022), SAE dead-latent resampling (Bricken et al. 2023, "Towards Monosemanticity"), VQ-VAE codebook resets, and dictionary-learning atom replacement (e.g. K-SVD). Nearest JEPA work, per the master's literature check: Plastic-JEPA, which gates dimensions instead of replacing them. Paper IDs beyond ReDo still to be added by whoever owns the related-work check.
+- **2026-12-17** **`sur.detach_notes`** (master's request, after fixed SUR cut z_eff_rank by about a third at epoch 1: 42–45 vs 64–71 for the no-SUR twins).
+  - With it on, SUR's gradient stops at the notes. Only the predictor and action encoder are pushed to use every slot; the image encoder cannot reshape the notes to satisfy SUR. Off by default; run name `-surpred`.
+  - Test: the encoder and projector get exactly zero gradient from SUR with the flag, and nonzero without it. Thresholds stay gradient-free buffers. A deliberate break (no detach) is caught.
+  - If rank recovers in this arm, SUR's encoder path caused the drop.
+  - Also: `train.csv` gets `z_eff_rank_batch` on every logged row: the effective rank of the current batch's notes, so rank can be watched during training. It reads lower than val's `z_eff_rank` (fewer, correlated frames), so compare runs with each other, not with val.
