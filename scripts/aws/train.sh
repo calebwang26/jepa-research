@@ -102,7 +102,13 @@ launch)
 
   # data: copy the rechunked file from a volume made from the snapshot, then drop the volume
   if ! "${SSH[@]}" ubuntu@"$ip" 'test -f /scratch/DATA_OK' </dev/null; then
-    vol=$(aws ec2 describe-volumes --filters "Name=tag:Run,Values=$run" "Name=snapshot-id,Values=$SNAPSHOT" --query 'Volumes[0].VolumeId' --output text)
+    # A data volume left behind by a reclaimed box in ANOTHER zone can never attach here (2026-12-18:
+    # a relaunch sat in setup for 1h45 on InvalidVolume.ZoneMismatch). Drop those; reuse only one in this zone.
+    for stale in $(aws ec2 describe-volumes --filters "Name=tag:Run,Values=$run" "Name=snapshot-id,Values=$SNAPSHOT" Name=status,Values=available \
+        --query "Volumes[?AvailabilityZone!='$az'].VolumeId" --output text); do
+      aws ec2 delete-volume --volume-id "$stale" >/dev/null 2>&1 && echo "deleted data volume $stale (other zone)"
+    done
+    vol=$(aws ec2 describe-volumes --filters "Name=tag:Run,Values=$run" "Name=snapshot-id,Values=$SNAPSHOT" "Name=availability-zone,Values=$az" --query 'Volumes[0].VolumeId' --output text)
     if [ -z "$vol" ] || [ "$vol" = None ]; then
       vol=$(aws ec2 create-volume --snapshot-id "$SNAPSHOT" --availability-zone "$az" --volume-type gp3 --iops 16000 --throughput 1000 \
         --tag-specifications "ResourceType=volume,Tags=[{Key=Project,Value=jepa-research},{Key=Run,Value=$run}]" --query VolumeId --output text)
