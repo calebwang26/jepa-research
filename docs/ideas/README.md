@@ -37,7 +37,8 @@ Lit checks aren't exhaustive. "Open" means "not found yet", never a novelty clai
 
 | ID | Idea | Source | Targets | Lit verdict | Status |
 |---|---|---|---|---|---|
-| [I01](I01-neurogenesis.md) | Neurogenesis: recycle useless latent slots | 🧠 adult neurogenesis + pruning | partial collapse | **Open** | ⭐ next test brief |
+| [I01](I01-neurogenesis.md) | Neurogenesis: recycle useless latent slots | 🧠 adult neurogenesis + pruning | partial collapse | Partly done (Plastic-JEPA, unverified) | built as Evo; runs in eval |
+| [I12](I12-keep-what-matters.md) | Keep what matters: reversible, multi-judge slot turnover | 🧠 sleep downscaling, tagging, neurogenesis, consolidation, degeneracy | partial collapse without losing information | Partly done (Plastic-JEPA overlaps) | ⭐ first step: redundancy group-removal test (free) |
 | [I02](I02-reality-surprise.md) | Learn harder from *real* surprise | 🧠 dopamine / norepinephrine | partial collapse, grounding | Partly done | 🔧 switch built (`surprise.enabled`), awaiting GPU arm |
 | [I07](I07-look-where-you-act.md) | Look where you act: a foveal second view | 🧠 foveal vision, eye-hand coordination | partial collapse (small objects), efficiency | Partly done | ⭐ candidate |
 | [I08](I08-blur-to-sharp.md) | Blur-to-sharp developmental curriculum | 🧠 infant visual acuity | partial collapse | Partly done | candidate (pairs with I01) |
@@ -76,6 +77,9 @@ graph LR
   I04[I04 Efference copy] --> GR
   I10[I10 Sleep] --> DD((Dream drift)):::problem
   I11[I11 Matryoshka] --> PC
+  I12[I12 Keep what matters] -- fade, judge, grow --> I01
+  I10 -- downscaling as the fade --> I12
+  I12 --> PC
 
   classDef problem fill:#fde,stroke:#a36;
   classDef ours fill:#def,stroke:#36a;
@@ -87,3 +91,6 @@ graph LR
   - Lab started.
   - First lit sweep: 12 web searches over 11 ideas.
   - Notion was the first choice, but the workspace has hit its free block limit, so the lab lives here (readable on GitHub, or as a linked graph in Obsidian).
+- **2026-12-17 (evening)**:
+  - I12 added: Caleb's goal is to never lose anything important, so pruning should be reversible and judged by several real-world signals.
+  - Lit sweep of 7 searches: Plastic-JEPA (2026-12-15, code only) overlaps I01/I12. I01 moved to Partly done.
