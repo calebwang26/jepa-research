@@ -369,6 +369,8 @@ class Trainer:
                 _, logs = compute_losses(self.model, list(self.terms), batch, self.cfg, self.ema)
                 cls = self.model.encoder(batch["pixels"][:, 0].float(), interpolate_pos_encoding=True).last_hidden_state[:, 0]
                 z = self.model.projector(cls)
+                if hasattr(self.model, "normalize_ring"):  # I15 ring: the note as model.encode returns it
+                    z = self.model.normalize_ring(z)
             bsz = batch["pixels"].size(0)
             for k, v in logs.items():
                 sums[k] = sums.get(k, 0.0) + float(v) * bsz

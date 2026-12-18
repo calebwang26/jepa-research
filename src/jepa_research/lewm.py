@@ -53,6 +53,11 @@ def model_config(cfg: DictConfig, action_dim: int) -> DictConfig:
     scope.model.action_encoder.input_dim = cfg.data.dataset.frameskip * action_dim
     scope.model = OmegaConf.merge(scope.model, cfg.get("model") or {})
     resolved = OmegaConf.to_container(scope, resolve=True)["model"]
+    # I15 compass ring (streams.ring.enabled): the same parts, built as jepa_research.ring.RingJEPA.
+    # Off: nothing added, the config is LeWM's exactly.
+    from .regularizers.ring import model_overrides
+
+    resolved.update(model_overrides(cfg, resolved["action_encoder"]["emb_dim"]))
     return OmegaConf.create(resolved)
 
 
