@@ -481,12 +481,41 @@ def summarize_audit(res: dict) -> dict:
                 out[f"plan/audit/gap_k{j}_n_{name}"] = int((m & np.isfinite(g)).sum())
     return out
 
+def sample_start_rows(step_idx, rows_ep, max_start: dict, num_eval: int, seed: int, extra_eval: int = 0,
+                      start_episodes=None) -> np.ndarray:
+    """Planning start rows. Default: eval.py's draw (rows whose step leaves room for the goal, num_eval of
+    them, seeded), plus extra_eval more from a second generator. start_episodes: only rows of those episodes,
+    from a separate generator ([seed, 2]), num_eval of them, sorted: the same rows for every arm that passes
+    the same episodes and seed (held-out planning, e.g. the trainer's validation episodes)."""
+    rows_ep = np.asarray(rows_ep).reshape(-1)
+    step_idx = np.asarray(step_idx).reshape(-1)
+    valid = np.nonzero(step_idx <= np.array([max_start[e] for e in rows_ep]))[0]
+    if start_episodes is not None:
+        eps = np.unique(np.asarray(start_episodes).reshape(-1))
+        unknown = np.setdiff1d(eps, np.asarray(list(max_start)))
+        if len(unknown):
+            raise ValueError(f"{len(unknown)} start_episodes are not in the recording (e.g. {unknown[:5].tolist()})")
+        pool = valid[np.isin(rows_ep[valid], eps)]
+        if len(pool) < num_eval:
+            raise ValueError(f"only {len(pool)} start rows in start_episodes, {num_eval} asked")
+        g = np.random.default_rng([int(seed), 2])
+        return np.sort(g.choice(pool, size=int(num_eval), replace=False))
+    g = np.random.default_rng(seed)
+    idx = np.sort(valid[g.choice(len(valid) - 1, size=num_eval, replace=False)])
+    if extra_eval:
+        pool = np.setdiff1d(valid[: len(valid) - 1], idx)  # the same range the first draw used, minus its rows
+        g2 = np.random.default_rng([int(seed), 1])
+        idx = np.concatenate([idx, np.sort(g2.choice(pool, size=int(extra_eval), replace=False))])
+    return idx
+
+
 def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 25,
                  cache_dir: str | None = None, dataset_name: str = "cube_single_expert",
                  video_dir: Path | None = None, log=print, only=None, distractor=None, fovea=None,
                  budget: int | None = None, track: bool = False, audit: bool = False,
                  seeding: str = "episode", cem_seed: int | None = None, solver_overrides: dict | None = None,
-                 oracle_init: bool = False, extra_eval: int = 0) -> dict:
+                 oracle_init: bool = False, extra_eval: int = 0, start_episodes=None, proposal=None,
+                 proposal_mode: str = "init") -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
     only: positions in the sampled list to run (default all). With `only`, every
@@ -510,7 +539,38 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     batch size differ), 'episode' = reseed per episode and step (EpisodeSeeding; cem_seed overrides the
     base seed, for replay-noise estimates with the same episodes).
     audit: score CEM's vs the expert's plan and measure the dream-vs-reality gap of the executed plan
-    (PlanAudit; diagnostic, adds per-episode cost_*/gap_k*/expert_err_k* columns)."""
+    (PlanAudit; diagnostic, adds per-episode cost_*/gap_k*/expert_err_k* columns).
+    start_episodes: plan only from rows of these episodes (e.g. the trainer's validation episodes): num_eval
+    rows from a separate seeded generator (sample_start_rows); every arm with the same episodes and seed gets
+    the same rows.
+    proposal (I21): a proposal head (proposal.ProposalHead or a path to proposal_head.pt) that gives CEM its
+    starting mean at EVERY solve from the current and goal notes (proposal.ProposalInit). proposal_mode:
+    'init' = CEM starts at the head's plan; 'only' = execute the head's plan, no search (imitation control);
+    'shuffled' = CEM starts at the plan for another env of the batch (control). Needs start_episodes, all
+    held out from the head's training."""
+    if proposal is None and proposal_mode != "init":
+        raise ValueError("proposal_mode only applies with a proposal head")
+    if proposal is not None:
+        from .proposal import MODES
+
+        if proposal_mode not in MODES:
+            raise ValueError(f"proposal_mode must be one of {MODES}, got {proposal_mode!r}")
+        if oracle_init:
+            raise ValueError("proposal and oracle_init both set CEM's starting mean; use one")
+        if policy == "random":
+            raise ValueError("a proposal head needs a world-model policy (it reads the model's notes)")
+        if distractor is not None or fovea is not None:
+            raise ValueError("proposal heads are trained on clean, full frames; distractor/fovea runs are not supported")
+        if start_episodes is None:
+            raise ValueError("a proposal head must be scored on held-out start rows: pass start_episodes")
+        n_plan = len(only) if only is not None else num_eval + extra_eval
+        if proposal_mode == "shuffled" and (batch < 2 or n_plan % batch == 1 or n_plan < 2):
+            raise ValueError("proposal_mode='shuffled' needs every batch to have at least 2 envs "
+                             f"({n_plan} episodes in batches of {batch})")
+    if start_episodes is not None and extra_eval:
+        raise ValueError("extra_eval extends the default draw; with start_episodes ask for more num_eval instead")
+    if extra_eval and seeding != "episode":
+        raise ValueError("extra_eval needs seeding='episode' (otherwise the first num_eval results change)")
     if seeding not in ("batch", "episode"):
         raise ValueError(f"seeding must be 'batch' (LeWM's: one generator per batch) or 'episode', got {seeding!r}")
     if cem_seed is not None and seeding != "episode":
@@ -561,6 +621,17 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         model = swm.wm.utils.load_pretrained(policy).to("cuda").eval()
         model.requires_grad_(False)
         model.interpolate_pos_encoding = True
+    head = None
+    if proposal is not None:
+        from .proposal import ProposalHead, check_fingerprint, check_proposal_fits, load_proposal
+
+        head = proposal.to("cuda") if isinstance(proposal, ProposalHead) else load_proposal(proposal, "cuda")
+        check_proposal_fits(head.meta, horizon=cfg.plan_config.horizon, block=cfg.plan_config.action_block,
+                            goal_offset=cfg.eval.goal_offset_steps, action_mean=process["action"].mean_,
+                            action_scale=process["action"].scale_, start_episodes=start_episodes)
+        check_fingerprint(head.meta, model)
+        log(f"  proposal head ({proposal_mode}): trained on {head.meta['train_pairs']} pairs from "
+            f"{head.meta['train_episodes_n']} episodes of {head.meta['run_name']}")
 
     class PaintedPolicy(swm.policy.WorldModelPolicy):
         """WorldModelPolicy whose info dict goes through `edits` first, in order: the distractor
@@ -579,7 +650,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                 info_dict = edit(info_dict)
             return super().get_action(info_dict, **kw)
 
-    def make_policy(painter=None, tracker=None, audit=None, oracle=None):
+    def make_policy(painter=None, tracker=None, audit=None, oracle=None, prop=None):
         # A fresh planner per batch: the policy keeps internal state (planned-action
         # queue, frame history), and reusing it across batches lowered success
         # (68% -> 54% on the same 50 episodes).
@@ -590,6 +661,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
             EpisodeSeeding(seed if cem_seed is None else cem_seed).wrap(solver)
         if oracle is not None:  # outside the seeding wrapper: it hands each env its slice of the plan
             oracle.wrap(solver)
+        if prop is not None:  # likewise outside: a per-env (n, horizon, D) mean, sliced per env by the seeding
+            prop.wrap(solver)
         if audit is not None:
             audit.wrap_solver(solver)
         kw = dict(solver=solver, config=swm.PlanConfig(**cfg.plan_config), process=process, transform=transform)
@@ -598,21 +671,14 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
             return swm.policy.WorldModelPolicy(**kw)
         return PaintedPolicy(edits, tracker, audit, **kw)
 
-    # Same start-state sampling as eval.py.
+    # Same start-state sampling as eval.py (or held-out start rows: start_episodes).
     ep_col = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
     ep_ids = np.unique(dataset.get_col_data(ep_col))
     ep_len = lewm_eval.get_episodes_length(dataset, ep_ids)
     max_start = dict(zip(ep_ids, ep_len - cfg.eval.goal_offset_steps - 1))
     rows_ep = dataset.get_col_data(ep_col)
-    valid = np.nonzero(dataset.get_col_data("step_idx") <= np.array([max_start[e] for e in rows_ep]))[0]
-    g = np.random.default_rng(cfg.seed)
-    idx = np.sort(valid[g.choice(len(valid) - 1, size=cfg.eval.num_eval, replace=False)])
-    if extra_eval:
-        if seeding != "episode":
-            raise ValueError("extra_eval needs seeding='episode' (otherwise the first num_eval results change)")
-        pool = np.setdiff1d(valid[: len(valid) - 1], idx)  # the same range the first draw used, minus its rows
-        g2 = np.random.default_rng([int(cfg.seed), 1])
-        idx = np.concatenate([idx, np.sort(g2.choice(pool, size=int(extra_eval), replace=False))])
+    idx = sample_start_rows(dataset.get_col_data("step_idx"), rows_ep, max_start, cfg.eval.num_eval, cfg.seed,
+                            extra_eval=extra_eval, start_episodes=start_episodes)
     start = read_rows(dataset, idx)
     goal = read_rows(dataset, idx + cfg.eval.goal_offset_steps)
 
@@ -650,7 +716,12 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         if oracle_init and model is not None:
             oracle = OracleInit(expert_action_plan(dataset, idx[sl], process, cfg.plan_config.horizon,
                                                    cfg.plan_config.action_block))
-        world.set_policy(make_policy(painter, tracker, auditor, oracle))
+        prop = None
+        if head is not None:
+            from .proposal import ProposalInit
+
+            prop = ProposalInit(head, model, proposal_mode)
+        world.set_policy(make_policy(painter, tracker, auditor, oracle, prop))
         metrics = world.evaluate(
             dataset=dataset, start_steps=start["step_idx"][sl].tolist(), goal_offset=cfg.eval.goal_offset_steps,
             eval_budget=cfg.eval.eval_budget, episodes_idx=start[ep_col][sl].tolist(),
