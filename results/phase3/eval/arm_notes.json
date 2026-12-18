@@ -31,5 +31,6 @@
  "cube-sigreg-none-ring-s0-cons": "Slow average (all weights) of none-ring-s0, written during the same training run (I19 consolidation).",
  "cube-sigreg-none-ring-s0-conspred": "Slow average of the predictor only, on none-ring-s0's live encoder (I19).",
  "cube-sigreg-none-prog-s0-cons": "Slow average (all weights) of none-prog-s0 (I19).",
- "cube-sigreg-none-prog-s0-conspred": "Slow average of the predictor only, on none-prog-s0's live encoder (I19)."
+ "cube-sigreg-none-prog-s0-conspred": "Slow average of the predictor only, on none-prog-s0's live encoder (I19).",
+ "cube-sigreg-idm-slow-s0-nap": "Nap on idm-slow-s0 (one more epoch, predictor only, frozen encoder). Compare with idm-s0-nap, exactly paired (episode seeding): does the persistence block still beat IDM once both have had a nap, or was its drift gain (2.53 -> 2.01 cm) something a nap gives for free?"
 }

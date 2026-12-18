@@ -180,6 +180,12 @@ These numbers are now computed for every scored run (`plan/audit/*` in metrics.j
 - The planner, the readers and the drift eval use the running statistics instead.
 - The nap retrains the predictor on exactly the eval-mode notes, which would close that train/eval gap.
 
+**Seed 0 repeats it (idm-s0-nap):**
+- Drift: position 2.53 → 1.11 cm at k = 10, yaw 8.96 → 3.27°, one-step error −53%.
+- Planning, compared on exactly the same episodes and planner seed: 75.0% vs 77.0%. The nap wins 5 episodes and loses 9 (p = 0.42), so no change.
+- On the 33 episodes idm-s0 *always* fails, the nap solves only 2. **Halving drift doesn't rescue the episodes where the model is fooled.**
+- *Watch:* turn-needed went 58.3 → 47.9 on seed 0. That is 5 episodes out of 48, and seed 2 was flat, so it isn't read as a cost yet. The 600-episode rescoring (about 144 turn-needed episodes) will settle it.
+
 **BatchNorm gap: checked and rejected.** The original models predict *better* on the eval-mode notes than on batch-statistic notes (`scripts/diag/bn_gap.py`; raw numbers in `results/phase3/eval/diag/bn_gap_*`).
 - Normalised one-step error: idm-s2 0.0128 eval mode vs 0.0163 batch statistics; none-s2 0.0038 vs 0.0073.
 - The nap cut idm-s2's eval-mode error by 55% (to 0.0058), but its batch-statistic error by only 22% (to 0.0127).

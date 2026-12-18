@@ -11,6 +11,7 @@ cube-sigreg-idmshuf-s0
 cube-sigreg-idmenc-s0
 cube-sigreg-none-slow-s0
 cube-sigreg-idm-slow-s0
+cube-sigreg-idm-slow-s0-nap
 cube-sigreg-idm-s2-sleep
 cube-sigreg-idm-s2-nap
 cube-sigreg-none-s0-nap
