@@ -24,6 +24,10 @@ HEADLINE = [
     "plan/turn_needed/success_pose15", "plan/turn_needed/success_pose30",
     "plan/turn_needed/yaw_err_end_median", "plan/turn_needed/yaw_err_start_median",
     "plan/turn_needed/yaw_err_end_mean", "plan/turn_needed/yaw_err_start_mean", "plan/turn_needed/yaw_err_halved",
+    # same checkpoint, the run's distractor painted on the planner's frames (runs trained with one)
+    "plan/distractor/all/success", "plan/distractor/must_move/success", "plan/distractor/turn_needed/success",
+    "plan/distractor/all/success_pose15", "plan/distractor/must_move/success_pose15",
+    "plan/distractor/turn_needed/success_pose15", "plan/distractor/turn_needed/yaw_err_end_median",
     "probe/rotation_mean/linear", "probe/rotation_mean/knn", "probe/rotation_mean/trees",
     "probe/cube_pos_mean/linear", "probe/cube_pos_mean/trees", "probe/cube_yaw_mean/linear", "probe/cube_yaw_mean/trees",
     "probe/distractor_xy_mean/linear", "probe/distractor_xy_mean/knn", "probe/distractor_xy_mean/trees",
@@ -87,13 +91,16 @@ def planning_per_run(arms: dict) -> list[str]:
            + " | turn pose10 | turn pose15 | turn pose30 | turn yaw err end / start (median °) | turn halved |",
            "|---|" + "---|" * (len(SUBSETS) + 5)]
     for r in runs:
-        m = r["metrics"]
-        n = {s: m.get(f"plan/{s}/n") for s in SUBSETS}
-        tn = n["turn_needed"]
-        out.append(f"| {r['name']} | " + " | ".join(f"{prop(m, f'plan/{s}/success', n[s])} ({n[s]})" for s in SUBSETS)
-                   + " | " + " | ".join(prop(m, f"plan/turn_needed/success_pose{d}", tn) for d in (10, 15, 30))
-                   + f" | {deg(m, 'plan/turn_needed/yaw_err_end_median')} / {deg(m, 'plan/turn_needed/yaw_err_start_median')}"
-                   + f" | {prop(m, 'plan/turn_needed/yaw_err_halved', tn)} |")
+        for p, label in (("plan/", r["name"]), ("plan/distractor/", f"{r['name']} + distractor")):
+            m = r["metrics"]
+            if f"{p}all/success" not in m:
+                continue
+            n = {s: m.get(f"{p}{s}/n") for s in SUBSETS}
+            tn = n["turn_needed"]
+            out.append(f"| {label} | " + " | ".join(f"{prop(m, f'{p}{s}/success', n[s])} ({n[s]})" for s in SUBSETS)
+                       + " | " + " | ".join(prop(m, f"{p}turn_needed/success_pose{d}", tn) for d in (10, 15, 30))
+                       + f" | {deg(m, p + 'turn_needed/yaw_err_end_median')} / {deg(m, p + 'turn_needed/yaw_err_start_median')}"
+                       + f" | {prop(m, p + 'turn_needed/yaw_err_halved', tn)} |")
     return out
 
 

@@ -495,3 +495,57 @@ def test_summary_shows_distractor_readers_as_lower_is_better(tmp_path):
     lines = md.splitlines()
     assert lines.index(next(l for l in lines if l.startswith("| probe/cube_pos_mean/linear"))) < \
         lines.index(next(l for l in lines if l.startswith("| probe/distractor_xy_mean/linear")))
+
+
+def test_planning_painter_follows_the_episode_like_training_and_gives_the_goal_its_own_square():
+    from jepa_research.cube_planning import GOAL_KEY, PlanningPainter
+    from jepa_research.distractor import Distractor
+
+    rng = np.random.default_rng(0)
+    frames = rng.integers(0, 255, size=(2, 3, 224, 224, 3), dtype=np.uint8)  # 2 envs, history 3
+    goal = rng.integers(0, 255, size=(2, 3, 224, 224, 3), dtype=np.uint8)
+    for mode in ("fixed", "drift", "flicker"):
+        d = Distractor(mode, seed=7, region=(0, 0.85, 1, 1))
+        p = PlanningPainter(d, episodes=[11, 42], starts=[3, 60], goal_offset=25)
+        for t in range(4):
+            out = p({"pixels": frames, "goal": goal, "other": 1})
+            for i, (ep, s0) in enumerate(((11, 3), (42, 60))):
+                steps = s0 + np.maximum(0, t - np.array([2, 1, 0]))
+                want, _, _ = d.apply(frames[i], ep, steps)  # what training paints on those frames
+                assert np.array_equal(out["pixels"][i], want), (mode, t, i)
+                gwant, gxy, grgb = d.apply(goal[i][:1], GOAL_KEY + ep, [s0 + 25])
+                assert np.array_equal(out["goal"][i][0], gwant[0])
+                oxy, orgb = d.state(ep, [s0 + t])
+                assert not np.allclose(gxy, oxy) and not np.allclose(grgb, orgb)  # independent goal square
+            assert out["other"] == 1
+        assert not np.array_equal(out["pixels"], frames)  # inputs are copies, never painted in place
+        assert np.array_equal(frames, frames.copy())
+
+
+def test_planning_painter_handles_frames_without_a_history_axis():
+    from jepa_research.cube_planning import PlanningPainter
+    from jepa_research.distractor import Distractor
+
+    frames = np.zeros((2, 224, 224, 3), dtype=np.uint8)
+    d = Distractor("drift", seed=1, region=(0, 0.85, 1, 1))
+    p = PlanningPainter(d, episodes=[5, 6], starts=[0, 10], goal_offset=25)
+    p({"pixels": frames})
+    out = p({"pixels": frames})  # second call = one env step later
+    want, _, _ = d.apply(frames[1][None], 6, [11])
+    assert np.array_equal(out["pixels"][1], want[0])
+
+
+def test_summary_lists_distractor_planning_next_to_clean(tmp_path):
+    from eval_summary import summarize
+
+    m = {}
+    for p, v in (("plan/", 0.7), ("plan/distractor/", 0.5)):
+        for s, n in (("all", 200), ("must_move", 125), ("turn_needed", 48)):
+            m[f"{p}{s}/success"], m[f"{p}{s}/n"] = v, n
+    d = tmp_path / "cube-sigreg-none-ddrift-s0"
+    d.mkdir()
+    (d / "metrics.json").write_text(json.dumps({"name": d.name, "arm": "cube-sigreg-none-ddrift", "seed": 0, "metrics": m}))
+    md = summarize(tmp_path)
+    assert "| cube-sigreg-none-ddrift-s0 | 70 [" in md
+    assert "| cube-sigreg-none-ddrift-s0 + distractor | 50 [" in md
+    assert "| plan/distractor/all/success | 50.0 (n=1) |" in md

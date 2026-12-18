@@ -118,13 +118,74 @@ def final_cube_pose(world, n: int, log=print):
         return np.full((n, 3), np.nan), np.full(n, np.nan)
 
 
+# I13 phase 2: planning with the run's distractor painted in. The goal image gets a square of its own,
+# drawn under an episode key no recorded episode uses, so its place and colour are independent of the
+# observation's square (a planner that matched the square would be chasing a pixel, not the cube).
+GOAL_KEY = 10_000_000
+
+
+class PlanningPainter:
+    """Paints the run's distractor onto the planner's inputs the way training painted it.
+
+    The policy sees no episode index, so this is told each env's recorded episode and start step
+    up front and counts its own calls: stable-worldmodel's World calls get_action once per env
+    step, all envs in lockstep, so on call t env i shows the scene of episode ep[i] at step
+    start[i] + t. The observation square comes from Distractor.state(ep[i], start[i] + t):
+    fixed = constant for the episode, drift = moving by the same rule per step, flicker =
+    redrawn per step, exactly as on the training frames. The goal (the recorded frame
+    goal_offset steps later) gets Distractor.state(GOAL_KEY + ep[i], start[i] + goal_offset).
+    A history axis (n, h, H, W, C) is painted frame by frame, frame j at step
+    start + max(0, t - (h - 1 - j)) (the first frames of a fresh history repeat the start)."""
+
+    def __init__(self, distractor, episodes, starts, goal_offset: int):
+        self.d = distractor
+        self.ep = np.asarray(episodes, dtype=np.int64).reshape(-1)
+        self.start = np.asarray(starts, dtype=np.int64).reshape(-1)
+        self.goal_offset = int(goal_offset)
+        self.t = 0
+        g = [self.d.state(GOAL_KEY + int(e), [int(s) + self.goal_offset]) for e, s in zip(self.ep, self.start)]
+        self.goal_xy = np.concatenate([x for x, _ in g])
+        self.goal_rgb = np.concatenate([c for _, c in g])
+
+    def _paint(self, img, xy_rgb_for):
+        a = np.asarray(img)
+        out = a.copy()
+        n = len(self.ep)
+        if a.ndim == 5:  # (n, h, H, W, C)
+            for i in range(n):
+                xy, rgb = xy_rgb_for(i, a.shape[1])
+                out[i] = self.d.draw(a[i], xy, rgb)
+        else:  # (n, H, W, C)
+            for i in range(n):
+                xy, rgb = xy_rgb_for(i, 1)
+                out[i] = self.d.draw(a[i][None], xy, rgb)[0]
+        return out
+
+    def obs_state(self, i: int, h: int):
+        steps = self.start[i] + np.maximum(0, self.t - (h - 1 - np.arange(h)))
+        return self.d.state(int(self.ep[i]), steps)
+
+    def __call__(self, info: dict) -> dict:
+        """A copy of the World's info dict with the squares painted; advances the step counter."""
+        out = dict(info)
+        if "pixels" in info:
+            out["pixels"] = self._paint(info["pixels"], self.obs_state)
+        if "goal" in info:
+            out["goal"] = self._paint(info["goal"], lambda i, h: (np.repeat(self.goal_xy[i:i + 1], h, 0),
+                                                                    np.repeat(self.goal_rgb[i:i + 1], h, 0)))
+        self.t += 1
+        return out
+
+
 def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 25,
                  cache_dir: str | None = None, dataset_name: str = "cube_single_expert",
-                 video_dir: Path | None = None, log=print, only=None) -> dict:
+                 video_dir: Path | None = None, log=print, only=None, distractor=None) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
     only: positions in the sampled list to run (default all). With `only`, every
-    batch is filmed into video_dir/batch<b>/env_<i>.mp4; otherwise just the first."""
+    batch is filmed into video_dir/batch<b>/env_<i>.mp4; otherwise just the first.
+    distractor: a distractor.Distractor (the run's own) to paint on the planner's observation and
+    goal images (PlanningPainter); None = clean frames."""
     os.environ.setdefault("MUJOCO_GL", "egl")
     import hdf5plugin  # noqa: F401
     import hydra
@@ -162,15 +223,25 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         model.requires_grad_(False)
         model.interpolate_pos_encoding = True
 
-    def make_policy():
+    class PaintedPolicy(swm.policy.WorldModelPolicy):
+        """WorldModelPolicy that sees the distractor (PlanningPainter) on every frame."""
+
+        def __init__(self, painter, **kw):
+            super().__init__(**kw)
+            self.painter = painter
+
+        def get_action(self, info_dict, **kw):
+            return super().get_action(self.painter(info_dict), **kw)
+
+    def make_policy(painter=None):
         # A fresh planner per batch: the policy keeps internal state (planned-action
         # queue, frame history), and reusing it across batches lowered success
         # (68% -> 54% on the same 50 episodes).
         if model is None:
             return swm.policy.RandomPolicy()
         solver = hydra.utils.instantiate(cfg.solver, model=model)
-        return swm.policy.WorldModelPolicy(solver=solver, config=swm.PlanConfig(**cfg.plan_config),
-                                           process=process, transform=transform)
+        kw = dict(solver=solver, config=swm.PlanConfig(**cfg.plan_config), process=process, transform=transform)
+        return PaintedPolicy(painter, **kw) if painter is not None else swm.policy.WorldModelPolicy(**kw)
 
     # Same start-state sampling as eval.py.
     ep_col = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
@@ -194,7 +265,10 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     for b in range(0, len(pos), batch):
         sl = pos[b : b + batch]
         world = swm.World(**cfg.world, image_shape=(224, 224))
-        world.set_policy(make_policy())
+        painter = None
+        if distractor is not None and model is not None:
+            painter = PlanningPainter(distractor, start[ep_col][sl], start["step_idx"][sl], cfg.eval.goal_offset_steps)
+        world.set_policy(make_policy(painter))
         metrics = world.evaluate(
             dataset=dataset, start_steps=start["step_idx"][sl].tolist(), goal_offset=cfg.eval.goal_offset_steps,
             eval_budget=cfg.eval.eval_budget, episodes_idx=start[ep_col][sl].tolist(),

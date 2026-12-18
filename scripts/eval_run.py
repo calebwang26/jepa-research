@@ -236,6 +236,18 @@ def main():
         result["seconds"]["planning"] = res["seconds"]
         print("[eval] planning: " + "  ".join(f"{s} {m[f'plan/{s}/success']:.1%} (n={m[f'plan/{s}/n']})"
                                               for s in ("all", "must_move", "turn_needed")), flush=True)
+        if distractor is not None:
+            # the same checkpoint and episodes with the run's square painted on the planner's
+            # observation (following the episode as in training) and an independent one on the goal
+            res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
+                               args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
+                               log=lambda s: print(s, flush=True), distractor=distractor)
+            write_episodes_csv(res, out / "planning_episodes_distractor.csv")
+            m.update({"plan/distractor/" + k[len("plan/"):]: v for k, v in summarize(res["success"], res).items()})
+            result["seconds"]["planning_distractor"] = res["seconds"]
+            print("[eval] planning with the distractor: " + "  ".join(
+                f"{s} {m[f'plan/distractor/{s}/success']:.1%} (clean {m[f'plan/{s}/success']:.1%})"
+                for s in ("all", "must_move", "turn_needed")), flush=True)
 
     (out / "metrics.json").write_text(json.dumps(result, indent=2, default=float))
     print(f"[eval] wrote {out / 'metrics.json'}")
