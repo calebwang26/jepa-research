@@ -546,7 +546,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     proposal (I21): a proposal head (proposal.ProposalHead or a path to proposal_head.pt) that gives CEM its
     starting mean at EVERY solve from the current and goal notes (proposal.ProposalInit). proposal_mode:
     'init' = CEM starts at the head's plan; 'only' = execute the head's plan, no search (imitation control);
-    'shuffled' = CEM starts at the plan for another env of the batch (control). Needs start_episodes, all
+    'shuffled' = CEM starts at the plan for another env of the batch (control); 'shuffled_goal' = own
+    current note, the partner env's goal note (control: does the plan use the goal?). Needs start_episodes, all
     held out from the head's training."""
     if proposal is None and proposal_mode != "init":
         raise ValueError("proposal_mode only applies with a proposal head")
@@ -564,8 +565,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         if start_episodes is None:
             raise ValueError("a proposal head must be scored on held-out start rows: pass start_episodes")
         n_plan = len(only) if only is not None else num_eval + extra_eval
-        if proposal_mode == "shuffled" and (batch < 2 or n_plan % batch == 1 or n_plan < 2):
-            raise ValueError("proposal_mode='shuffled' needs every batch to have at least 2 envs "
+        if proposal_mode in ("shuffled", "shuffled_goal") and (batch < 2 or n_plan % batch == 1 or n_plan < 2):
+            raise ValueError(f"proposal_mode={proposal_mode!r} needs every batch to have at least 2 envs "
                              f"({n_plan} episodes in batches of {batch})")
     if start_episodes is not None and extra_eval:
         raise ValueError("extra_eval extends the default draw; with start_episodes ask for more num_eval instead")

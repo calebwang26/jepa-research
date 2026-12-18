@@ -234,6 +234,33 @@ def test_proposal_shuffled_uses_another_episodes_notes():
         ProposalInit(h, m, "warm")
 
 
+def test_proposal_shuffled_goal_keeps_own_current_note_and_takes_the_partners_goal():
+    h, m = head(), NoteModel()
+    pi = ProposalInit(h, m, "shuffled_goal")
+    s = pi.wrap(RecordingSolver())
+    eps = [1, 2, 3, 4]
+    x = info(eps)
+    s.solve(x)
+    cur, goal = planner_notes(m, x)
+    shuf = ProposalInit(h, m, "shuffled")
+    shuf.wrap(RecordingSolver()).solve(x)
+    assert shuf.partner == pi.partner  # same partner rule as 'shuffled'
+    for i, e in enumerate(eps):
+        p = eps.index(pi.partner[(e, e * 10 + 25)][0])
+        assert p != i
+        assert torch.allclose(s.seen[0][i], h(cur[i:i + 1], goal[p:p + 1])[0], atol=1e-6)
+        assert not torch.allclose(s.seen[0][i], h(cur[p:p + 1], goal[p:p + 1])[0])  # not the partner's plan
+    # a later single-env solve: own (fresh) current note, the partner's goal from the cache
+    later = info([3])
+    later["pixels"] = later["pixels"] + 0.5  # the env has moved
+    s.solve(later)
+    c3, _ = planner_notes(m, later)
+    p = eps.index(pi.partner[(3, 55)][0])
+    assert torch.allclose(s.seen[1][0], h(c3, goal[p:p + 1])[0], atol=1e-6)
+    with pytest.raises(ValueError, match="at least 2 envs"):
+        ProposalInit(h, m, "shuffled_goal").wrap(RecordingSolver()).solve(info([1]))
+
+
 def test_proposal_with_episode_seeding_is_independent_of_the_batch():
     h, m = head(), NoteModel()
 
@@ -262,6 +289,7 @@ def test_proposal_with_episode_seeding_is_independent_of_the_batch():
     (dict(proposal="h.pt", distractor=object(), start_episodes=[1]), "distractor/fovea"),
     (dict(proposal="h.pt", proposal_mode="shuffled", start_episodes=[1], batch=1), "at least 2 envs"),
     (dict(proposal="h.pt", proposal_mode="shuffled", start_episodes=[1], num_eval=26, batch=25), "at least 2 envs"),
+    (dict(proposal="h.pt", proposal_mode="shuffled_goal", start_episodes=[1], batch=1), "at least 2 envs"),
     (dict(start_episodes=[1], extra_eval=10), "extra_eval"),
 ])
 def test_run_planning_refuses_nonsense_combinations(kw, msg):
@@ -318,6 +346,6 @@ def test_proposal_eval_script_parses_and_rejects_unknown_modes():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     a = mod.parse(["--run", "r", "--h5", "x.h5", "--out", "o"])
-    assert a.modes.split(",") == ["blind", "init", "only", "shuffled"] and a.num_eval == 200
+    assert a.modes.split(",") == ["blind", "init", "only", "shuffled", "shuffled_goal"] and a.num_eval == 200
     with pytest.raises(SystemExit):
         mod.parse(["--run", "r", "--h5", "x.h5", "--out", "o", "--modes", "blind,oracle"])

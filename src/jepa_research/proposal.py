@@ -32,7 +32,8 @@ import numpy as np
 import torch
 from torch import nn
 
-MODES = ("init", "only", "shuffled")
+MODES = ("init", "only", "shuffled", "shuffled_goal")
+SHUFFLED = ("shuffled", "shuffled_goal")  # modes that borrow a partner env's notes
 
 
 # ----------------------------------------------------------------------------- the head
@@ -389,6 +390,9 @@ class ProposalInit:
     mode 'shuffled': control: CEM starts from the head's plan for ANOTHER env of the batch (fixed partner,
                      another episode when possible; its latest notes). Tests whether the proposal carries
                      episode/goal information or is just an average motion. Needs >= 2 envs per batch.
+    mode 'shuffled_goal': control: each env keeps its OWN current note, only the goal note is the partner's
+                     (same partner rule and fallback as 'shuffled'). Tests whether the proposal uses the goal:
+                     if it does as well as 'init', the head plans from the current frame alone.
     Must wrap OUTSIDE EpisodeSeeding: it hands a full-batch (n, horizon, D) mean, which EpisodeSeeding
     slices per env; the plans are computed one env at a time, so 'init' and 'only' are batch independent."""
 
@@ -404,14 +408,14 @@ class ProposalInit:
     @torch.no_grad()
     def plans(self, info_dict: dict) -> torch.Tensor:
         cur, goal = planner_notes(self.model, info_dict)
-        if self.mode == "shuffled":
+        if self.mode in SHUFFLED:
             missing = [k for k in self.KEYS if k not in info_dict]
             if missing:
                 raise KeyError(f"shuffled proposals need {missing} in the planner's info dict")
             keys = list(zip(*(_ids(info_dict, k).tolist() for k in self.KEYS)))
             if self.partner is None:  # the batch's first solve: every env replans
                 if len(keys) < 2:
-                    raise ValueError("proposal_mode='shuffled' needs at least 2 envs per batch")
+                    raise ValueError(f"proposal_mode={self.mode!r} needs at least 2 envs per batch")
                 self.partner = derangement(keys, np.array([k[0] for k in keys]), self.seed)
             for i, k in enumerate(keys):
                 self.cache[k] = (cur[i], goal[i])
@@ -419,7 +423,9 @@ class ProposalInit:
                 src = [self.cache[self.partner[k]] for k in keys]
             except KeyError as e:
                 raise ValueError(f"env {e} was not in the batch's first solve") from None
-            cur, goal = torch.stack([c for c, _ in src]), torch.stack([g for _, g in src])
+            goal = torch.stack([g for _, g in src])
+            if self.mode == "shuffled":  # shuffled_goal keeps each env's own current note
+                cur = torch.stack([c for c, _ in src])
         dev = next(self.head.parameters()).device
         out = [self.head(cur[i:i + 1].to(dev), goal[i:i + 1].to(dev)) for i in range(len(cur))]
         return torch.cat(out).float().cpu()

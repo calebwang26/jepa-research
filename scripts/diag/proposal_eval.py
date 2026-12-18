@@ -6,7 +6,9 @@
      blind     the default planner (CEM starts at zeros): the baseline
      init      CEM starts at the head's plan
      only      the head's plan executed with no search (imitation control)
-     shuffled  CEM starts at the head's plan for another episode of the batch (does the guess carry goal info?)
+     shuffled  CEM starts at the head's plan for another episode of the batch (episode-specific or average motion?)
+     shuffled_goal  CEM starts at the head's plan from the env's own current note but another episode's goal
+               note (does the guess use the goal?)
 3. Write <out>/proposal_eval.json: success all / must_move / turn_needed per mode, paired won/lost vs blind
    with an exact sign test, and the head's held-out regression error vs a predict-the-mean baseline.
    Resumable: modes already in the json are skipped.
@@ -28,7 +30,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
-MODES = ("blind", "init", "only", "shuffled")
+MODES = ("blind", "init", "only", "shuffled", "shuffled_goal")
 
 
 def parse(argv=None):
