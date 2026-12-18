@@ -229,13 +229,16 @@ class PlanAudit:
       on these episodes, the natural scale for the costs (all costs are squared note distances, LeWM's
       criterion)."""
 
-    def __init__(self, model, dataset, rows, process, edits=(), horizon: int = 5, block: int = 5):
+    def __init__(self, model, dataset, rows, process, edits=(), horizon: int = 5, block: int = 5,
+                 action_stats=None):
         self.model, self.dataset, self.rows = model, dataset, np.asarray(rows)
+        self.stats = action_stats  # action_prior.ActionStats (fit without the planning episodes) or None
         self.process, self.edits = process, list(edits)
         self.h, self.block, self.n = int(horizon), int(block), len(self.rows)
         self.t, self.policy, self.scored = 0, None, False
         nan = lambda *s: np.full((self.n, *s), np.nan)
         self.cost = nan(3)  # cem, expert, zero
+        self.ood = nan(3)  # mean Mahalanobis distance of the blocks of: cem, expert; cem's share beyond q99
         self.gap, self.expert_err, self.real_goal_gap = nan(self.h), nan(self.h), nan()
         self.real_exec = None
         self.cem_dream = self.expert_dream = None
@@ -266,7 +269,12 @@ class PlanAudit:
         import torch as T
         dev, dt = solver.device, solver.dtype
         cem = out["actions"].to(dev, dt)
-        cand = T.stack([cem, T.from_numpy(self.expert_actions()).to(dev, dt), T.zeros_like(cem)], 1)
+        expert = self.expert_actions()
+        cand = T.stack([cem, T.from_numpy(expert).to(dev, dt), T.zeros_like(cem)], 1)
+        if self.stats is not None:
+            dc = self.stats.mahalanobis(out["actions"].float().cpu().numpy())  # (n, H)
+            self.ood[:, 0], self.ood[:, 1] = dc.mean(1), self.stats.mahalanobis(expert).mean(1)
+            self.ood[:, 2] = (dc > self.stats.q99).mean(1)
         cems, dreams = [], []
         for i in range(self.n):  # the solver scores one env at a time (batch_size 1); do the same
             infos = {}
@@ -323,13 +331,14 @@ class PlanAudit:
 
     def result(self) -> dict:
         r = {"cost_cem": self.cost[:, 0], "cost_expert": self.cost[:, 1], "cost_zero": self.cost[:, 2],
-             "real_goal_gap": self.real_goal_gap}
+             "real_goal_gap": self.real_goal_gap,
+             "ood_cem": self.ood[:, 0], "ood_expert": self.ood[:, 1], "ood_cem_q99frac": self.ood[:, 2]}
         r.update({f"gap_k{j + 1}": self.gap[:, j] for j in range(self.h)})
         r.update({f"expert_err_k{j + 1}": self.expert_err[:, j] for j in range(self.h)})
         return r
 
 
-AUDIT_COLS = ("cost_cem", "cost_expert", "cost_zero", "real_goal_gap", *(f"gap_k{j}" for j in range(1, 6)), *(f"expert_err_k{j}" for j in range(1, 6)))
+AUDIT_COLS = ("cost_cem", "cost_expert", "cost_zero", "real_goal_gap", "ood_cem", "ood_expert", "ood_cem_q99frac", *(f"gap_k{j}" for j in range(1, 6)), *(f"expert_err_k{j}" for j in range(1, 6)))
 
 
 def summarize_audit(res: dict) -> dict:
@@ -357,6 +366,12 @@ def summarize_audit(res: dict) -> dict:
             out["plan/audit/expert_err_k5_over_onestep"] = med(np.asarray(res["expert_err_k5"], float) / one, ok)
         if "real_goal_gap" in res:
             out["plan/audit/real_goal_gap_over_onestep"] = med(np.asarray(res["real_goal_gap"], float) / one, ok)
+        if "ood_cem" in res and np.isfinite(np.asarray(res["ood_cem"], float)).any():
+            # how far CEM's actions are from the recorded ones (Mahalanobis per 5-step block, ~5 typical)
+            out["plan/audit/ood_expert_median"] = med(res["ood_expert"], ok)
+            for name, m in (("success", ok & s), ("failure", ok & ~s)):
+                out[f"plan/audit/ood_cem_{name}"] = med(res["ood_cem"], m)
+                out[f"plan/audit/ood_cem_q99frac_{name}"] = float(np.nanmean(np.asarray(res["ood_cem_q99frac"], float)[m])) if m.any() else float("nan")
         for j in range(1, 6):
             if f"gap_k{j}" not in res:
                 continue
@@ -474,6 +489,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         Path(video_dir).mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     succ, end_pos, end_yaw, reach_cm, first_contact, audits = [], [], [], [], [], []
+    action_stats = None
     pos = np.arange(len(idx)) if only is None else np.asarray(only, dtype=int)
     for b in range(0, len(pos), batch):
         sl = pos[b : b + batch]
@@ -483,10 +499,20 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
             painter = PlanningPainter(distractor, start[ep_col][sl], start["step_idx"][sl], cfg.eval.goal_offset_steps)
         tracker = ReachTracker(len(sl)) if track and model is not None else None
         auditor = None
+        if audit and model is not None and action_stats is None:
+            from jepa_research.action_prior import fit_action_stats
+
+            # recorded action blocks, normalised as the planner's; the 200 planning episodes are excluded
+            action_stats = fit_action_stats(process["action"].transform(dataset.get_col_data("action")),
+                                            dataset.get_col_data(ep_col), exclude=np.unique(start[ep_col]),
+                                            block=cfg.plan_config.action_block)
+            log(f"  audit: action statistics from {action_stats.n_blocks} blocks "
+                f"({len(action_stats.fit_episodes)} episodes; q99 distance {action_stats.q99:.1f})")
         if audit and model is not None:
             auditor = PlanAudit(model, dataset, idx[sl], process,
                                 edits=[PlanningFovea(fovea)] if fovea is not None else (),
-                                horizon=cfg.plan_config.horizon, block=cfg.plan_config.action_block)
+                                horizon=cfg.plan_config.horizon, block=cfg.plan_config.action_block,
+                                action_stats=action_stats)
         world.set_policy(make_policy(painter, tracker, auditor))
         metrics = world.evaluate(
             dataset=dataset, start_steps=start["step_idx"][sl].tolist(), goal_offset=cfg.eval.goal_offset_steps,

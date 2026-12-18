@@ -674,3 +674,19 @@ def test_summary_shows_a_consolidated_run_beside_its_source_with_its_readers(tmp
     assert next(l for l in md.splitlines() if l.startswith("| probe/rotation_mean/linear | 0.600 | 0.650"))
     assert "cube-sigreg-idm-s0-cons: encoder averaged too" in md and "CHECK FAILED" not in md
     assert "cube-sigreg-idm-s0-conspred: all 2 reader and health values equal" in md
+
+
+def test_action_stats_fit_excludes_episodes_and_flags_unusual_blocks():
+    from jepa_research.action_prior import action_blocks, fit_action_stats
+
+    rng = np.random.default_rng(0)
+    eps = np.repeat(np.arange(60), 50)
+    acts = rng.normal(size=(len(eps), 5))
+    acts[49::50] = np.nan  # last action of each episode, as in the recording
+    b, be = action_blocks(acts, eps, 5)
+    assert b.shape[1] == 25 and len(b) == 60 * 9  # the 10th block of each episode has the NaN
+    st = fit_action_stats(acts, eps, exclude=[3, 7])
+    assert not np.isin([3, 7], st.fit_episodes).any() and len(st.fit_episodes) == 58
+    typical = st.mahalanobis(b[:100])
+    assert 3.5 < np.median(typical) < 6.5  # about sqrt(25)
+    assert st.mahalanobis(np.full(25, 4.0)) > st.q99  # a block the robot never did
