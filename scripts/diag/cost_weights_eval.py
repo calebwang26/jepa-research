@@ -27,11 +27,11 @@ def main():
     ap.add_argument("--dim", type=int, default=192)
     ap.add_argument("--only-variants", default="base,mask,only,x2,x4")
     ap.add_argument("--batch", type=int, default=10)
-    ap.add_argument("--cache-dir", default="/scratch/_swm_cache")
+    ap.add_argument("--h5", default="/scratch/cube_single_expert.h5", help="the recording (planner cache made from it)")
     a = ap.parse_args()
     from scipy.stats import binomtest
 
-    from jepa_research.cube_planning import (cost_weights, run_planning, subset_masks, summarize, summarize_audit,
+    from jepa_research.cube_planning import (cost_weights, planner_cache_dir, run_planning, subset_masks, summarize, summarize_audit,
                                              write_episodes_csv)
 
     r = f"{a.lo}:{a.hi}"
@@ -44,7 +44,7 @@ def main():
         if name in done:
             continue
         w = None if specs[name] is None else cost_weights(a.dim, specs[name])
-        res = run_planning(a.policy, 200, 42, a.batch, a.cache_dir, audit=True, cost_dim_weights=w,
+        res = run_planning(a.policy, 200, 42, a.batch, planner_cache_dir(a.h5), audit=True, cost_dim_weights=w,
                            log=lambda s: print(s, flush=True))
         write_episodes_csv(res, out / f"planning_episodes_{name}.csv")
         m = {**summarize(res["success"], res), **summarize_audit(res)}
