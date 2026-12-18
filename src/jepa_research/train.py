@@ -45,6 +45,7 @@ from .regularizers import (
     build_evo,
     build_sur,
 )
+from .distractor import run_suffix as distractor_suffix
 from .regularizers.streams import build_streams, resolve_streams, run_suffix
 from .runlog import RunLog
 
@@ -77,7 +78,8 @@ def load_config(args: list[str]) -> DictConfig:
             evo += "veto"
         rs = "-rs" if cfg.get("surprise") and cfg.surprise.get("enabled") else ""
         aux = cfg.aux_loss + ("shuf" if cfg.aux_loss == "idm" and cfg.idm.get("shuffle_actions") else "")
-        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{aux}{run_suffix(cfg)}{sur}{evo}{rs}-s{cfg.seed}"
+        dis = distractor_suffix(cfg)  # I13 phase 2: -dfixed, -ddrift, -dflicker
+        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{aux}{run_suffix(cfg)}{sur}{evo}{rs}{dis}-s{cfg.seed}"
     return cfg
 
 
