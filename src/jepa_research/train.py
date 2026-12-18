@@ -62,6 +62,8 @@ def load_config(args: list[str]) -> DictConfig:
             cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist([a]))
     if not cfg.get("run_name"):
         sur = "-sur" if cfg.get("sur") and cfg.sur.get("enabled") else ""
+        if sur and cfg.sur.get("detach_notes"):
+            sur += "pred"  # SUR pushes only the predictor, not the encoder: -surpred
         evo = "-evo" if cfg.get("evo") and cfg.evo.get("enabled") else ""
         if evo and cfg.evo.get("detach_judge"):
             evo += "dj"  # evo's own judge on stop-gradient notes: -evodj, -evodjveto
@@ -153,8 +155,10 @@ def compute_pred_loss(fwd: Forward, pred_loss: torch.Tensor, batch: dict):
     return w, {"surprise/pred_loss_weighted": w.detach(), "surprise/batch_weight_mean": batch["clip_weight"].float().mean()}
 
 
-def compute_losses(model, terms: list[LossTerm], batch, cfg, ema=None):
-    """Step 3: base prediction loss + every LossTerm. Returns (total, scalars to log)."""
+def compute_losses(model, terms: list[LossTerm], batch, cfg, ema=None, rank: bool = False):
+    """Step 3: base prediction loss + every LossTerm. Returns (total, scalars to log).
+    rank: also log the effective rank of this batch's notes (a train-time estimate of val's
+    z_eff_rank: fewer, correlated frames, so lower in absolute terms; compare runs with it)."""
     fwd, pred_loss = jepa_forward(model, batch, cfg, ema)
     fwd.terms = {t.name: t for t in terms}
     train_pred, extra = compute_pred_loss(fwd, pred_loss, batch)
@@ -164,6 +168,8 @@ def compute_losses(model, terms: list[LossTerm], batch, cfg, ema=None):
         total = total + res["loss"]
         logs.update({f"{term.name}/{k}": v.detach() for k, v in res.items()})
     logs["loss"] = total.detach()
+    if rank:
+        logs["z_eff_rank_batch"] = effective_rank(fwd.emb.detach().flatten(0, 1))
     return total, logs
 
 
@@ -227,7 +233,10 @@ class Trainer:
     def train_step(self, batch: dict) -> dict:
         lr = self.opt.param_groups[0]["lr"]  # the lr this step uses
         with self.autocast():
-            loss, logs = compute_losses(self.model, list(self.terms), batch, self.cfg, self.ema)
+            # rank only on steps that get a train.csv row: it needs a GPU -> CPU copy
+            nxt = self.step + 1
+            rank = nxt % self.cfg.trainer.log_every == 0 or nxt == self.total_steps
+            loss, logs = compute_losses(self.model, list(self.terms), batch, self.cfg, self.ema, rank=rank)
         loss.backward()
         # the first group is everything but isolated params; its norm is the one logged
         grad_norm = [torch.nn.utils.clip_grad_norm_(g, self.cfg.trainer.grad_clip) for g in self.clip_groups][0]

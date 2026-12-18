@@ -135,6 +135,7 @@ class SURTerm(LossTerm):
         floor_lambda: str = "leaky",
         floor_lr: float = 0.01,
         leak: float = 1e-3,
+        detach_notes: bool = False,
         g_max: float | None = None,
         lambda_init: float = 1.0,
         lambda_lr: float = 0.01,
@@ -161,6 +162,9 @@ class SURTerm(LossTerm):
         self.register_buffer("g_max", torch.tensor(float(g_max) if g_max is not None else float("inf")))
         self.register_buffer("lambda_f", torch.tensor(float(lambda_init)))
         self.register_buffer("lambda_c", torch.tensor(float(lambda_init) if self.use_growth else 0.0))
+        # detach_notes: SUR's gradient stops at the notes, so it can push only the predictor
+        # (and action encoder) to use every slot, never the image encoder to reshape the notes
+        self.detach_notes = detach_notes
         self._viol = None  # (floor signal, growth signal) from the last training forward
         self._calls = 0
         self.gen = torch.Generator().manual_seed(seed)  # own RNG: slot picks don't shift other randomness
@@ -205,6 +209,8 @@ class SURTerm(LossTerm):
         B = fwd.ctx_emb.size(0)
         b = min(B, self.batch_subset or B)
         ctx = fwd.ctx_emb[:b].float()
+        if self.detach_notes:
+            ctx = ctx.detach()
         act = fwd.act_emb[:b, :need].float()
         gen = self.gen if train else torch.Generator().manual_seed(0)  # validation: same slots every time
         slots = torch.randperm(self.D, generator=gen)[: self.n_slots]
@@ -326,6 +332,7 @@ def build_sur(cfg: DictConfig) -> list[LossTerm]:
             floor_lambda=s.get("floor_lambda", "leaky"),
             floor_lr=s.get("floor_lr", 0.01),
             leak=s.get("leak", 1e-3),
+            detach_notes=s.get("detach_notes", False),
             g_max=None if g_max is None else float(g_max),
             lambda_init=s.lambda_init,
             lambda_lr=s.lambda_lr,

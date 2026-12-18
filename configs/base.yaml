@@ -98,6 +98,7 @@ sur:                     # brief Section 5; src/jepa_research/regularizers/sur.p
                          # "signed" = the old rule; slots above the floor cancelled weak ones and lambda_f hit 0 by step ~4k on Cube
   floor_lr: 0.01         # settles at floor_lr * shortfall / leak: <= 10, about 0.05-0.8 when replayed on Cube's logged shortfall
   leak: 1.0e-3           # memory of ~1000 steps; lambda_f decays to 0 once no slot is short
+  detach_notes: false    # true: SUR's gradient stops at the notes, so only the predictor is pushed to use slots, not the encoder (run name -surpred)
   eps: 1.0e-3            # in g = r(k_max) / (r(1) + eps)
   check_every: 500       # steps between nudged-dream vs JVP checks, logged as sur/jvp_gap; 0 = off
 evo:                     # grounded fitness + slot reset; src/jepa_research/regularizers/evo.py
