@@ -141,6 +141,13 @@ streams:                 # I13: fixed blocks of the note, each with its own grou
     weight: 0.1          # matches the prediction loss's pull on the encoder: ratio 0.06 fresh, 0.17 trained
                          # (Two-Room, scripts/stream_grad_norms.py); 0.1 is between. Not swept
     eps: 1.0e-4          # in E[dz^2] / (Var + eps); matters only if a dim's variance nearly vanishes
+  prog:                  # S3 progress block: hindsight temporal ranking on these dims only. Run name -prog
+    enabled: false       # reads ONE extra later frame per clip (same episode), encoded in the same pass
+    range: [-48, -24]    # the 24 dims before `slow`'s default block; must not overlap an enabled block
+    max_ahead: 10        # later frame: 1..max_ahead clip frames after the clip's last frame (planner goal: 5)
+    margin: 0.1          # in D units (about 1 = two unrelated frames). Ours, not tuned
+    weight: 0.3          # matches the prediction loss's pull at 0.17 (fresh) .. 0.58 (trained Two-Room); geometric middle. Not swept
+    eps: 1.0e-4
 
 wandb:
   enabled: false

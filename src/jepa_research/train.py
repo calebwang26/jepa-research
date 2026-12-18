@@ -136,13 +136,28 @@ def jepa_forward(model, batch: dict, cfg: DictConfig, ema: EMATarget | None = No
     batch = dict(batch)
     batch["action"] = torch.nan_to_num(batch["action"], 0.0)  # NaN at sequence boundaries
 
-    out = model.encode(batch)
+    pixels, later = batch["pixels"], None
+    if cfg.get("streams") and cfg.streams.get("prog") and cfg.streams.prog.enabled:
+        # streams.prog: the later frame goes through the encoder in the SAME pass as the clip.
+        # The projector has BatchNorm; a separate pass would normalise it with other batch
+        # statistics, and the ranking loss could be met by that offset alone.
+        if "pixels_later" not in batch:
+            raise ValueError("streams.prog needs the later frame (pixels_later, later_dt) in every batch")
+        T = pixels.size(1)
+        batch["pixels"] = torch.cat([pixels, batch["pixels_later"]], dim=1)
+        out = model.encode(batch)
+        out["emb"], later = out["emb"][:, :T], out["emb"][:, T:]
+        batch["pixels"] = pixels
+    else:
+        out = model.encode(batch)
     emb, act_emb = out["emb"], out["act_emb"]
     ctx_emb, ctx_act = emb[:, :H], act_emb[:, :H]
     tgt_emb = (ema.encode(batch["pixels"]) if ema is not None else emb)[:, n:]
     pred_emb = model.predict(ctx_emb, ctx_act)
 
     fwd = Forward(emb, act_emb, batch["action"], ctx_emb, ctx_act, pred_emb, tgt_emb)
+    if later is not None:
+        fwd.extra.update(later_emb=later, later_dt=batch["later_dt"])
     pred_loss = (pred_emb - tgt_emb).pow(2).mean()
     return fwd, pred_loss
 
