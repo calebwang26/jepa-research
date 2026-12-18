@@ -53,12 +53,15 @@ ensure_box() {
   ip=$(running_ip)
   if [ -z "$ip" ] || [ "$ip" = None ]; then
     drop_old_disks
-    log "no running box: launching (g5 then g6 spot, then g5 on-demand)"
+    log "no running box: launching (${LAUNCH_ORDER:-g5 spot, g6 spot, g5 on-demand})"
     local ok=0 m
-    for m in "g5.xlarge spot" "g6.xlarge spot" "g5.xlarge ondemand"; do
+    # LAUNCH_ORDER: "type market" pairs separated by commas; leave on-demand out to stay off that quota
+    local order; order=$(echo "${LAUNCH_ORDER:-g5.xlarge spot,g6.xlarge spot,g5.xlarge ondemand}" | tr ',' '\n')
+    while read -r m; do
+      [ -n "$m" ] || continue
       set -- $m
-      INSTANCE=$1 MARKET=$2 SNAPSHOT=$SNAPSHOT MAX_HOURS=14 scripts/aws/eval.sh setup "$box" >> "$HOME/jepa-eval-logs/setup-$box.log" 2>&1 && { ok=1; break; }
-    done
+      INSTANCE=$1 MARKET=$2 SNAPSHOT=$SNAPSHOT MAX_HOURS=14 scripts/aws/eval.sh setup "$box" >> "$HOME/jepa-eval-logs/setup-$box.log" 2>&1 </dev/null && { ok=1; break; }
+    done <<< "$order"
     [ $ok = 1 ] || { log "launch failed, see ~/jepa-eval-logs/setup-$box.log"; return 1; }
     ip=$(running_ip); [ -n "$ip" ] && [ "$ip" != None ] || return 1
     H=ubuntu@$ip; r "touch /scratch/READY" || return 1
