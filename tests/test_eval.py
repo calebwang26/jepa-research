@@ -690,3 +690,36 @@ def test_action_stats_fit_excludes_episodes_and_flags_unusual_blocks():
     typical = st.mahalanobis(b[:100])
     assert 3.5 < np.median(typical) < 6.5  # about sqrt(25)
     assert st.mahalanobis(np.full(25, 4.0)) > st.q99  # a block the robot never did
+
+
+def test_episode_seeding_makes_each_episodes_samples_independent_of_its_batch():
+    import torch
+    from jepa_research.cube_planning import EpisodeSeeding
+
+    class Solver:  # draws each env's "plan" from one shared generator, envs in order (like CEMSolver)
+        batch_size = 1
+
+        def __init__(self):
+            self.torch_gen = torch.Generator().manual_seed(1234)
+
+        def solve(self, info_dict, init_action=None):
+            n = len(info_dict["step_idx"])
+            a = torch.stack([torch.randn(5, 25, generator=self.torch_gen) for _ in range(n)])
+            return {"costs": [0.0] * n, "actions": a, "mean": [a], "var": [a.abs()]}
+
+    def info(eps):
+        e = torch.tensor(eps)[:, None]
+        return {"goal_ep_idx": e, "goal_step_idx": e * 10 + 25, "step_idx": torch.zeros_like(e)}
+
+    plain_a = Solver().solve(info([2, 3]))["actions"][0]
+    plain_b = Solver().solve(info([7, 2]))["actions"][1]
+    assert not torch.equal(plain_a, plain_b)  # LeWM's: episode 2's samples depend on its batch
+
+    s1, s2 = Solver(), Solver()
+    EpisodeSeeding(42).wrap(s1), EpisodeSeeding(42).wrap(s2)
+    ep2_in_a = s1.solve(info([1, 2, 3]))["actions"][1]
+    ep2_in_b = s2.solve(info([7, 2]))["actions"][1]
+    assert torch.equal(ep2_in_a, ep2_in_b)
+    s3 = Solver()
+    EpisodeSeeding(43).wrap(s3)
+    assert not torch.equal(s3.solve(info([2]))["actions"][0], ep2_in_a)  # another cem_seed = another replay

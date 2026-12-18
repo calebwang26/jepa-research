@@ -214,6 +214,57 @@ class ReachTracker:
         self.t += 1
 
 
+def episode_seed(base: int, episode: int, start_step: int, step: int) -> int:
+    """A 63-bit seed from (base seed, which episode and start, which env step): the same for an
+    episode whatever batch it lands in or which other episodes replan with it."""
+    import hashlib
+
+    h = hashlib.sha256(f"{int(base)}:{int(episode)}:{int(start_step)}:{int(step)}".encode()).digest()
+    return int.from_bytes(h[:8], "little") & ((1 << 63) - 1)
+
+
+class EpisodeSeeding:
+    """Makes CEM's random numbers depend only on the episode and the step, not on the batch.
+
+    stable-worldmodel's CEMSolver draws every env's samples from one generator seeded once, envs one
+    after another (batch_size 1), so an episode's samples depend on which episodes share its batch and
+    which of them replan at the same step. Wrapping solve() to solve each env alone, after reseeding the
+    generator from (cem_seed, goal_ep_idx, goal_step_idx, step_idx), removes that: with batch_size 1 the
+    algorithm is unchanged, only where its random numbers come from."""
+
+    KEYS = ("goal_ep_idx", "goal_step_idx", "step_idx")
+
+    def __init__(self, cem_seed: int):
+        self.cem_seed = int(cem_seed)
+
+    def wrap(self, solver):
+        import torch as T
+
+        if getattr(solver, "batch_size", 1) != 1:
+            raise ValueError("episode seeding assumes the solver scores one env at a time (batch_size 1)")
+        orig = solver.solve
+
+        def solve(info_dict, init_action=None):
+            missing = [k for k in self.KEYS if k not in info_dict]
+            if missing:
+                raise KeyError(f"episode seeding needs {missing} in the planner's info dict")
+            ids = [np.asarray(info_dict[k].cpu() if T.is_tensor(info_dict[k]) else info_dict[k]).reshape(
+                len(info_dict[k]), -1)[:, -1] for k in self.KEYS]
+            n = len(ids[0])
+            outs = []
+            for i in range(n):
+                solver.torch_gen.manual_seed(episode_seed(self.cem_seed, ids[0][i], ids[1][i], ids[2][i]))
+                sub = {k: (v[i:i + 1] if (T.is_tensor(v) or isinstance(v, np.ndarray) or isinstance(v, list)) else v)
+                       for k, v in info_dict.items()}
+                outs.append(orig(sub, None if init_action is None else init_action[i:i + 1]))
+            out = {"costs": sum((o["costs"] for o in outs), []),
+                   "actions": T.cat([o["actions"] for o in outs]),
+                   "mean": [T.cat([o["mean"][0] for o in outs])], "var": [T.cat([o["var"][0] for o in outs])]}
+            return out
+        solver.solve = solve
+        return solver
+
+
 class PlanAudit:
     """Is the planner exploiting model error? Diagnostic only: it never changes what the planner does.
     At each batch's first solve (t=0, every env replans) it scores three plans with the planner's own
@@ -384,7 +435,8 @@ def summarize_audit(res: dict) -> dict:
 def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 25,
                  cache_dir: str | None = None, dataset_name: str = "cube_single_expert",
                  video_dir: Path | None = None, log=print, only=None, distractor=None, fovea=None,
-                 budget: int | None = None, track: bool = False, audit: bool = False) -> dict:
+                 budget: int | None = None, track: bool = False, audit: bool = False,
+                 seeding: str = "batch", cem_seed: int | None = None) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
     only: positions in the sampled list to run (default all). With `only`, every
@@ -396,8 +448,15 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     the goal row's RECORDED hand position (PlanningFovea).
     budget: env steps allowed per episode (default LeWM's 50). track: record per episode the
     closest gripper-cube distance and the first contact step (ReachTracker; diagnostic).
+    seeding: 'batch' = LeWM's (CEM's random numbers depend on batch composition; replays at another
+    batch size differ), 'episode' = reseed per episode and step (EpisodeSeeding; cem_seed overrides the
+    base seed, for replay-noise estimates with the same episodes).
     audit: score CEM's vs the expert's plan and measure the dream-vs-reality gap of the executed plan
     (PlanAudit; diagnostic, adds per-episode cost_*/gap_k*/expert_err_k* columns)."""
+    if seeding not in ("batch", "episode"):
+        raise ValueError(f"seeding must be 'batch' (LeWM's: one generator per batch) or 'episode', got {seeding!r}")
+    if cem_seed is not None and seeding != "episode":
+        raise ValueError("cem_seed only applies with seeding='episode'")
     if audit and distractor is not None:
         raise ValueError("audit=True is for clean planning; the distractor run would encode painted frames")
     os.environ.setdefault("MUJOCO_GL", "egl")
@@ -463,6 +522,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         if model is None:
             return swm.policy.RandomPolicy()
         solver = hydra.utils.instantiate(cfg.solver, model=model)
+        if seeding == "episode":  # inside the audit wrapper, so the audit scores the seeded plan
+            EpisodeSeeding(seed if cem_seed is None else cem_seed).wrap(solver)
         if audit is not None:
             audit.wrap_solver(solver)
         kw = dict(solver=solver, config=swm.PlanConfig(**cfg.plan_config), process=process, transform=transform)

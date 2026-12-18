@@ -46,6 +46,9 @@ def parse():
     ap.add_argument("--skip-probes", action="store_true")
     ap.add_argument("--skip-drift", action="store_true")
     ap.add_argument("--skip-planning", action="store_true")
+    ap.add_argument("--plan-seeding", choices=["batch", "episode"], default="batch",
+                    help="batch = LeWM's CEM seeding (depends on batch composition); episode = per episode and step")
+    ap.add_argument("--cem-seed", type=int, default=None, help="with --plan-seeding episode: another replay of the same episodes")
     ap.add_argument("--no-audit", action="store_true", help="skip PlanAudit (expert vs CEM cost, executed-plan dream gap)")
     ap.add_argument("--probe-episodes", type=int, default=250)
     ap.add_argument("--probe-stride", type=int, default=5, help="every Nth frame (5 = one model step)")
@@ -245,7 +248,8 @@ def main():
         torch.cuda.empty_cache()
         res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                            args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
-                           log=lambda s: print(s, flush=True), fovea=fovea, audit=not args.no_audit)
+                           log=lambda s: print(s, flush=True), fovea=fovea, audit=not args.no_audit,
+                           seeding=args.plan_seeding, cem_seed=args.cem_seed)
         write_episodes_csv(res, out / "planning_episodes.csv")
         m.update(summarize(res["success"], res))
         m.update(summarize_audit(res))
