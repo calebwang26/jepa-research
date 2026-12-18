@@ -173,6 +173,54 @@ def test_fit_precision_on_a_finished_run(mode, basis, head_input, source, tmp_pa
 # ----------------------------------------------------------------------------- the solver calls our cost
 
 
+def test_eval_run_refuses_a_leaky_precision_file(smoke_cfg, tmp_path):
+    """A precision file deliberately fitted on a planning episode: eval_run stops before planning."""
+    import subprocess
+
+    from omegaconf import OmegaConf
+    from test_eval import make_cube_like_h5
+
+    from jepa_research.cube_planning import planning_episodes
+
+    h5 = make_cube_like_h5(tmp_path / "cube_like.h5")
+    cfg = smoke_cfg(f"data.dataset.name={h5}", "data.dataset.frameskip=3", "img_size=32",
+                    "data.dataset.keys_to_load=[pixels,action,observation]",
+                    "data.dataset.keys_to_cache=[action,observation]", "data.train_split=0.5",
+                    "run_name=cube-sigreg-none-s3")
+    run = tmp_path / "cube-sigreg-none-s3"
+    tr = Trainer(cfg, run_dir=run)
+    tr.epoch = 1
+    tr.save()
+    OmegaConf.save(cfg, run / "config.yaml")
+    plan = sorted(planning_episodes(h5, 3, 42).tolist())
+    leaky = run / "precision" / "leaky.pt"
+    P.Precision(torch.ones(5, 192), settings={"context": 1}).save(leaky, {"train_episodes": [plan[0]]})
+    unknown = run / "precision" / "unknown.pt"
+    P.Precision(torch.ones(5, 192), settings={"context": 1}).save(unknown)  # no fit episodes listed
+    for name, msg in (("leaky", "precision leak"), ("unknown", "lists no fit episodes")):
+        r = subprocess.run([sys.executable, str(REPO_ROOT / "scripts/eval_run.py"), "--run", str(run), "--skip-probes",
+                            "--skip-drift", "--device", "cpu", "--out", str(tmp_path / "eval"), "--plan-episodes", "3",
+                            "--precision", name], capture_output=True, text=True, cwd=REPO_ROOT)
+        assert r.returncode != 0 and msg in r.stderr, r.stderr[-800:]
+        assert "planning:" not in r.stdout  # stopped before any planning
+
+
+def test_start_rows_is_lewms_sampling():
+    """cube_planning.start_rows (copied from I14, PR #59) = the loop it replaced in run_planning."""
+    rng = np.random.default_rng(0)
+    lens = rng.integers(30, 80, size=40)
+    rows_ep = np.repeat(np.arange(40), lens)
+    step = np.concatenate([np.arange(n) for n in lens])
+    from jepa_research.cube_planning import start_rows
+
+    ep_ids = np.unique(rows_ep)
+    ep_len = np.array([step[rows_ep == e].max() + 1 for e in ep_ids])
+    max_start = dict(zip(ep_ids, ep_len - 25 - 1))
+    valid = np.nonzero(step <= np.array([max_start[e] for e in rows_ep]))[0]
+    want = np.sort(valid[np.random.default_rng(42).choice(len(valid) - 1, size=30, replace=False)])
+    np.testing.assert_array_equal(start_rows(rows_ep, step, 30, 42, 25), want)
+
+
 def test_context_mismatch_is_refused():
     prec = P.Precision(torch.ones(5, 192), settings={"context": 3})
     with pytest.raises(ValueError, match="--context 1"):
@@ -259,7 +307,8 @@ def test_precision_fit_cli_on_a_recording(smoke_cfg, tmp_path):
     tr.save()
     OmegaConf.save(cfg, run / "config.yaml")
     res = subprocess.run([sys.executable, str(REPO_ROOT / "scripts/precision_fit.py"), "--run", str(run),
-                          "--max-clips", "32", "--val-clips", "16", "--device", "cpu"],
+                          "--max-clips", "32", "--val-clips", "16", "--device", "cpu", "--plan-episodes", "3",
+                          "--plan-seed", "7"],
                          capture_output=True, text=True, cwd=REPO_ROOT)
     assert res.returncode == 0, res.stderr[-3000:]
     js = json.loads((run / "precision" / "static.json").read_text())
@@ -273,6 +322,22 @@ def test_precision_fit_cli_on_a_recording(smoke_cfg, tmp_path):
     held = set(val_episodes(load_dataset(cfg), cfg).tolist())
     assert set(js["heldout_episodes"]) == held and js["train_episodes"]
     assert not set(js["train_episodes"]) & held
+    # ... and the episodes of the planner's start states (same sampling as run_planning) are kept out whole
+    from jepa_research.cube_planning import planning_episodes
+
+    plan = set(planning_episodes(h5, 3, 7).tolist())
+    ex = js["excluded_planning"]
+    assert (ex["plan_episodes"], ex["plan_seed"], set(ex["episodes"])) == (3, 7, plan)
+    assert ex["sha256"] == P.episode_hash(plan) and not set(js["train_episodes"]) & plan
+    assert set(js["train_episodes"]) == set(range(12)) - held - plan
+    # eval_run accepts this file for the same planning episodes, refuses it for others it was fitted on
+    import eval_run
+
+    pt = run / "precision" / "static.pt"
+    eval_run.check_precision_leak(pt, h5, 3, 7)  # no exit
+    other = next(s for s in range(100) if set(planning_episodes(h5, 3, s).tolist()) & set(js["train_episodes"]))
+    with pytest.raises(SystemExit, match="precision leak"):
+        eval_run.check_precision_leak(pt, h5, 3, other)
     # nonsense combinations stop with a clear message
     for extra, msg in ((["--mode", "static", "--head-input", "pred"], "needs mode=head"),):
         r = subprocess.run([sys.executable, str(REPO_ROOT / "scripts/precision_fit.py"), "--run", str(run), *extra,

@@ -21,7 +21,11 @@ All on a finished run; nothing in the world model changes.
 - `--mode head`: a small network predicts the per-dimension log-variance from the **current real note** and k, trained with the Gaussian negative log-likelihood against the real future notes. It can say "from this kind of scene, these dimensions are hard".
 - `--basis pca`: the same in the main directions of the errors. Errors in different dimensions are correlated, and a per-dimension weighting ignores that; in the error's own eigenbasis it doesn't.
 
-**No leakage.** The weights and the head are fitted on the run's **training episodes only**. The held-out episodes are exactly the ones `scripts/eval_run.py` holds out for probes and drift (`evaluation.val_episodes`, same `data_seed`); they are used only to report calibration. The fit checks that the two sets do not overlap (and stops if they do) and lists both in its json; a test checks the held-out list equals the eval's. Planning itself draws its 200 start states from the whole recording, as LeWM's protocol does and as every clean planning number in this repo does; the world model was already trained on those training episodes, so the precision fit sees nothing the checkpoint had not seen.
+**No leakage: nothing the weights are fitted on is ever scored.** The weights and the head are fitted on the run's **training episodes only**, minus two sets kept out whole:
+- the **held-out episodes**, exactly the ones `scripts/eval_run.py` holds out for probes and drift (`evaluation.val_episodes`, same `data_seed`). They are used only to report calibration;
+- the **planning episodes**, i.e. every episode that contains one of the planner's 200 start states (seed 42). They are recomputed with the same sampling as `run_planning` (`cube_planning.start_rows` / `planning_episodes`, copied from I14's PR #59 so both use one function).
+
+The fit stops if any of these overlap. Its json lists the fit episodes, the held-out ones and the excluded planning episodes, with their plan seed, count and a hash. `eval_run.py --precision` recomputes the planning episodes for its own `--plan-episodes`/`--plan-seed` and **refuses to run** if the file was fitted on any of them, or if the file does not list its fit episodes. Tests cover a deliberately leaky file and a file with no list.
 
 Output: `<run>/precision/<name>.pt` and a `.json` with the settings, the variance per dimension at every k, and **calibration per horizon** on training and held-out clips: the predicted vs the actual squared error (ratio 1 = calibrated), the mean of error² / predicted variance, the NLL, and whether the predicted ranking of dimensions matches the actual one.
 
@@ -68,7 +72,7 @@ python scripts/eval_run.py --run /scratch/outputs/cube-sigreg-idm-s0 --skip-prob
     --precision static --precision-only                                                     # ~8 min (one planning pass)
 ```
 
-`--precision-only` keeps the clean `plan/*` already in `metrics.json` and writes `plan/precision/*` plus `planning_episodes_precision.csv`. One precision file per eval folder at a time (the keys are `plan/precision/*` whichever file was used; `metrics.json` records which in `precision`).
+Fit with the same `--plan-episodes`/`--plan-seed` as the eval (defaults 200/42 on both); otherwise the eval refuses the file. `--precision-only` keeps the clean `plan/*` already in `metrics.json` and writes `plan/precision/*` plus `planning_episodes_precision.csv`. One precision file per eval folder at a time (the keys are `plan/precision/*` whichever file was used; `metrics.json` records which in `precision`).
 
 ## Prior work (from the coordinator's check, 2026-12-18; no novelty claim)
 

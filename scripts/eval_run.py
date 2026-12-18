@@ -102,6 +102,22 @@ def resolve_precision(args):
     return p.resolve()
 
 
+def check_precision_leak(precision: Path, h5: Path, plan_episodes: int, plan_seed: int) -> None:
+    """Exit if the precision file was fitted on an episode this eval's planning scores."""
+    from jepa_research.cube_planning import planning_episodes
+    from jepa_research.precision import check_no_leak
+
+    js = precision.with_suffix(".json")
+    if not js.exists():
+        sys.exit(f"{js} missing: cannot check what {precision.name} was fitted on")
+    scored = planning_episodes(h5, plan_episodes, plan_seed)
+    try:
+        check_no_leak(json.loads(js.read_text()), scored, f"planning ({plan_episodes} starts, seed {plan_seed})")
+    except RuntimeError as e:
+        sys.exit(str(e))
+    print(f"[eval] precision {precision.name}: fitted on none of the {len(scored)} planning episodes", flush=True)
+
+
 def precision_keys(plan: dict) -> dict:
     """plan/<x> -> plan/precision/<x> (the same summary, stored next to the clean one)."""
     return {"plan/precision/" + k[len("plan/"):]: v for k, v in plan.items()}
@@ -150,6 +166,9 @@ def main():
     from jepa_research.data import load_dataset
 
     h5 = Path(str(cfg.data.dataset.name)).expanduser()
+    precision = resolve_precision(args)
+    if precision:  # before anything slow: refuse a precision fitted on scored episodes
+        check_precision_leak(precision, h5, args.plan_episodes, args.plan_seed)
     need_data = not (args.skip_probes and args.skip_drift)
     if need_data:
         t0 = time.time()
@@ -274,7 +293,6 @@ def main():
             policy = str(Path(source).resolve())
         del model
         torch.cuda.empty_cache()
-        precision = resolve_precision(args)
         if not (precision and args.precision_only):
             res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                                args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,

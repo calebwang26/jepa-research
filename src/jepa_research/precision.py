@@ -389,36 +389,68 @@ def loader_episodes(loader) -> np.ndarray:
     return np.unique(ci[:, 0])
 
 
-def fit_data(cfg, context: int, horizon: int):
+def episode_hash(episodes) -> str:
+    import hashlib
+
+    return hashlib.sha256(",".join(str(int(e)) for e in sorted(episodes)).encode()).hexdigest()[:16]
+
+
+def fit_data(cfg, context: int, horizon: int, plan_episodes: int = 200, plan_seed: int = 42):
     """Training and held-out clips of history_size + num_preds >= context + horizon frames.
 
-    No leakage: the held-out episodes are exactly the ones scripts/eval_run.py holds out
-    (evaluation.val_episodes on the run's ordinary clips, same data_seed), the precision is
-    fitted on the OTHER (training) episodes only, and calibration is reported on the held-out
-    ones. Returns (data, train_episodes, held_out_episodes); raises if they overlap."""
+    No leakage: nothing the precision is fitted on is ever scored.
+      - held-out: exactly the episodes scripts/eval_run.py holds out (evaluation.val_episodes on
+        the run's ordinary clips, same data_seed); used only to report calibration.
+      - planning: the episodes of the planner's start states (cube_planning.planning_episodes,
+        the same sampling as run_planning, for plan_episodes / plan_seed) are dropped whole.
+      - fit: the remaining (training) episodes.
+    Returns (data, fit_episodes, held_out_episodes, planning_episodes); raises on any overlap."""
     from omegaconf import OmegaConf
 
-    from .data import build_data, load_dataset
+    from .cube_planning import planning_episodes
+    from .data import Data, build_data, load_dataset
     from .evaluation import val_episodes
 
     held_out = val_episodes(load_dataset(cfg), cfg)
+    plan_eps = planning_episodes(Path(str(cfg.data.dataset.name)).expanduser(), plan_episodes, plan_seed)
     dcfg = cfg.copy()
     dcfg.num_preds = max(1, context + horizon - int(cfg.history_size))
     for block in ("streams.prog", "surprise"):  # plain clips: no later frame, no clip weights
         if OmegaConf.select(dcfg, f"{block}.enabled"):
             OmegaConf.update(dcfg, f"{block}.enabled", False)
-    data = build_data(dcfg, load_dataset(dcfg), val_episodes=held_out)
-    train_eps, val_eps = loader_episodes(data.train), loader_episodes(data.val)
-    if np.intersect1d(train_eps, held_out).size:
-        raise RuntimeError("precision fit clips include held-out (eval) episodes")
+    data = build_data(dcfg, load_dataset(dcfg), val_episodes=np.union1d(held_out, plan_eps))
+    # calibration on the held-out episodes only (build_data's val side also holds the planning ones)
+    vsub = data.val.dataset
+    ci = np.asarray(vsub.dataset.clip_indices)
+    keep = [i for i in vsub.indices if int(ci[i, 0]) in set(held_out.tolist())]
+    val = torch.utils.data.DataLoader(torch.utils.data.Subset(vsub.dataset, keep), batch_size=data.val.batch_size,
+                                      shuffle=False, num_workers=data.val.num_workers)
+    data = Data(data.train, val, data.action_dim, data.n_train_episodes, len(held_out))
+    fit_eps, val_eps = loader_episodes(data.train), loader_episodes(data.val)
+    if np.intersect1d(fit_eps, np.union1d(held_out, plan_eps)).size:
+        raise RuntimeError("precision fit clips include held-out or planning (scored) episodes")
     if not set(val_eps.tolist()) <= set(held_out.tolist()):
         raise RuntimeError("calibration clips outside the held-out episodes")
-    return data, train_eps, held_out
+    return data, fit_eps, held_out, plan_eps
+
+
+def check_no_leak(info: dict, scored_episodes, what: str = "this eval") -> None:
+    """Raise if a fitted precision (its .json, `info`) was fitted on any episode in
+    scored_episodes, or does not list its fit episodes (then it cannot be checked)."""
+    fit = info.get("train_episodes")
+    if fit is None:
+        raise RuntimeError("the precision file lists no fit episodes, so leakage cannot be ruled out: refit it with "
+                           "scripts/precision_fit.py")
+    leak = set(int(e) for e in fit) & set(int(e) for e in scored_episodes)
+    if leak:
+        raise RuntimeError(f"precision leak: it was fitted on {len(leak)} episodes that {what} scores (e.g. "
+                           f"{sorted(leak)[:5]}); refit with the same --plan-episodes/--plan-seed as the eval")
 
 
 def fit_precision(run, mode: str = "static", horizon: int = 5, basis: str = "raw", head_input: str = "real",
                   context: int = PLANNER_CONTEXT, window: int = PLANNER_WINDOW, max_clips: int = 20000,
-                  val_clips: int = 4096, steps: int = 2000, device=None, data=None, out=None, log=print) -> Path:
+                  val_clips: int = 4096, steps: int = 2000, device=None, data=None, out=None, log=print,
+                  plan_episodes: int = 200, plan_seed: int = 42) -> Path:
     """Fit on a finished run and save <run>/precision/<name>.pt + .json. data: a Data with
     .train/.val loaders (tests); default: the run's own recording."""
     from omegaconf import OmegaConf
@@ -444,8 +476,12 @@ def fit_precision(run, mode: str = "static", horizon: int = 5, basis: str = "raw
     if data is None:
         if cfg.get("surprise"):
             cfg.surprise.enabled = False  # as scripts/eval_run.py: clip weights only matter for training
-        data, train_eps, held_out = fit_data(cfg, context, horizon)
-        split = {"train_episodes": [int(e) for e in train_eps], "heldout_episodes": [int(e) for e in held_out]}
+        data, train_eps, held_out, plan_eps = fit_data(cfg, context, horizon, plan_episodes, plan_seed)
+        split = {"train_episodes": [int(e) for e in train_eps], "heldout_episodes": [int(e) for e in held_out],
+                 "excluded_planning": {"plan_episodes": plan_episodes, "plan_seed": plan_seed,
+                                       "episodes": [int(e) for e in plan_eps], "sha256": episode_hash(plan_eps)}}
+        log(f"[precision] fitting on {len(train_eps)} training episodes ({len(held_out)} held out for calibration, "
+            f"{len(plan_eps)} planning-start episodes (seed {plan_seed}, {plan_episodes} starts) kept out)")
     bs = data.train.batch_size or 1
     log(f"[precision] imagining k=1..{horizon} from {context} real note(s), window {window}: up to {max_clips} "
         f"training clips, {val_clips} held-out")
