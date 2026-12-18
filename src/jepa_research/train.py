@@ -74,7 +74,8 @@ def load_config(args: list[str]) -> DictConfig:
         if evo and cfg.evo.get("dream_veto"):
             evo += "veto"
         rs = "-rs" if cfg.get("surprise") and cfg.surprise.get("enabled") else ""
-        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{cfg.aux_loss}{sur}{evo}{rs}-s{cfg.seed}"
+        aux = cfg.aux_loss + ("shuf" if cfg.aux_loss == "idm" and cfg.idm.get("shuffle_actions") else "")
+        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{aux}{sur}{evo}{rs}-s{cfg.seed}"
     return cfg
 
 

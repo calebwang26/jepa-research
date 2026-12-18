@@ -108,6 +108,37 @@ def test_idm_encoder_term_uses_all_consecutive_pairs():
     assert all(emb.grad[:, t].abs().sum() > 0 for t in range(4))  # pairs (0,1), (1,2), (2,3)
 
 
+def test_idm_shuffled_actions_are_another_clips_and_otherwise_identical():
+    """Each clip's target is the previous clip's actions; with the targets swapped back by hand,
+    the shuffled term equals the plain one exactly (same head, both terms, same weights)."""
+    fwd, emb, pred = _fwd(B=6, T=4)
+    plain = IDMTerm(embed_dim=8, action_dim=10, hidden=32, alpha_inv=1.0, alpha_pid=1.0)
+    shuf = IDMTerm(embed_dim=8, action_dim=10, hidden=32, alpha_inv=1.0, alpha_pid=1.0, shuffle_actions=True)
+    shuf.load_state_dict(plain.state_dict())
+    moved = Forward(fwd.emb, fwd.act_emb, fwd.action.roll(1, dims=0), fwd.ctx_emb, fwd.ctx_act, fwd.pred_emb, fwd.tgt_emb)
+    a, b = shuf(None, fwd), plain(None, moved)
+    for k in ("loss", "enc_loss", "pred_loss"):
+        torch.testing.assert_close(a[k], b[k], rtol=0, atol=0)
+    assert not torch.equal(a["loss"], plain(None, fwd)["loss"])
+    perm = torch.arange(6).roll(1)
+    assert (perm != torch.arange(6)).all()                    # a derangement: no clip keeps its own actions
+    a["loss"].backward()
+    assert emb.grad.abs().sum() > 0 and pred.grad[:, -1].abs().sum() > 0  # gradient into encoder and predictor as usual
+    with pytest.raises(ValueError, match="2 clips"):
+        f1, _, _ = _fwd(B=1)
+        shuf(None, f1)
+
+
+def test_idm_shuffle_run_name_default_and_no_evo(smoke_cfg, fake, tmp_path):
+    from jepa_research.train import Trainer
+
+    assert smoke_cfg().idm.shuffle_actions is False and smoke_cfg("aux_loss=idm").run_name == "smoke-sigreg-idm-s0"
+    assert smoke_cfg("aux_loss=idm", "idm.shuffle_actions=true").run_name == "smoke-sigreg-idmshuf-s0"
+    assert smoke_cfg("idm.shuffle_actions=true").run_name == "smoke-sigreg-none-s0"  # no idm head, nothing to shuffle
+    with pytest.raises(ValueError, match="shuffle_actions"):
+        Trainer(smoke_cfg("aux_loss=idm", "idm.shuffle_actions=true", "evo.enabled=true"), data=fake(), run_dir=tmp_path)
+
+
 # --- BC (control for IDM: action from one note) -------------------------------------------
 
 

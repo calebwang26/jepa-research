@@ -23,6 +23,16 @@ Alignment: a_t = action[:, t] is the action chunk taken between frame t and
 frame t+1, the same pairing LeWM's predictor uses (it sees emb[:, t] with
 act_emb[:, t] and predicts emb[:, t+1]).
 
+  idm with idm.shuffle_actions=true (ours; a control, run name -idmshuf):
+        the same head and both terms, but every clip's target is the action of
+        ANOTHER clip in the batch (the next clip: a cyclic shift by one, a
+        derangement for any batch of 2+ clips; the batch order is already
+        random, so the pairing is too). The targets keep the real action
+        distribution but carry no information about these frames. Any gain left
+        is the "extra head" effect (more gradient, a second job for the notes),
+        not action information. Strohm et al. ran this control (0.002 vs 0.348).
+        No RNG is drawn, so everything else in the run is unchanged.
+
   bc    behaviour cloning (ours; a control for idm, design docs/ideas/I13-streams.md).
         A head guesses a_t from z_t ALONE, one frame's note, no next frame.
         Why: on expert data the action is nearly a function of the current state
@@ -69,14 +79,20 @@ class IDMHead(nn.Module):
 class IDMTerm(LossTerm):
     name = "idm"
 
-    def __init__(self, embed_dim: int, action_dim: int, hidden: int, alpha_inv: float, alpha_pid: float):
+    def __init__(self, embed_dim: int, action_dim: int, hidden: int, alpha_inv: float, alpha_pid: float,
+                 shuffle_actions: bool = False):
         super().__init__()
         self.head = IDMHead(embed_dim, action_dim, hidden)
         self.alpha_inv, self.alpha_pid = alpha_inv, alpha_pid
+        self.shuffle_actions = shuffle_actions
 
     def forward(self, model, fwd: Forward):
         emb, act = fwd.emb, fwd.action.float()
         T, H = emb.size(1), fwd.ctx_emb.size(1)
+        if self.shuffle_actions:
+            if act.size(0) < 2:
+                raise ValueError("idm.shuffle_actions needs at least 2 clips per batch")
+            act = act.roll(1, dims=0)  # clip b's target = clip b-1's actions: no clip keeps its own
 
         # encoder term: all consecutive pairs of real notes
         guess = self.head(emb[:, :-1], emb[:, 1:])          # (B, T-1, A)
@@ -131,7 +147,8 @@ def build_aux(cfg: DictConfig, action_dim_packed: int) -> list[LossTerm]:
         if cfg.num_preds != 1:
             raise ValueError("idm assumes num_preds == 1 (one action chunk between z_t and zhat_{t+1})")
         i = cfg.idm
-        return [IDMTerm(cfg.embed_dim, action_dim_packed, i.hidden, i.alpha_inv, i.alpha_pid)]
+        return [IDMTerm(cfg.embed_dim, action_dim_packed, i.hidden, i.alpha_inv, i.alpha_pid,
+                        bool(i.get("shuffle_actions", False)))]
     if choice == "bc":
         b = cfg.bc
         return [BCTerm(cfg.embed_dim, action_dim_packed, b.hidden, b.alpha)]
