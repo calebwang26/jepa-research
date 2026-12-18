@@ -627,3 +627,109 @@ def test_running_moments_are_unbiased_from_the_first_batch():
     Sxx, Sxy, Syy = moments(x.double(), a.double())
     torch.testing.assert_close(evo.unique_from_moments(), unique_fitness(Sxx, Sxy, Syy, 6, 1e-3).float(),
                                rtol=1e-3, atol=1e-4)
+
+
+# --- span rebirth + oldest-first selection ---------------------------------------------------
+
+from jepa_research.metrics import n_components, out_of_span_share  # noqa: E402
+from jepa_research.regularizers.evo import span_direction  # noqa: E402
+
+SPAN = ("evo.select=oldest", "evo.rebirth=span", "evo.min_skill=-1e9", "evo.patience=1", "evo.period=1",
+        "evo.stop_frac=1.0", "evo.rank_k=2", "evo.cooldown=100", "evo.followup=2")
+
+
+def test_span_direction_is_a_new_axis_still_aimed_at_the_residual():
+    g = torch.Generator().manual_seed(0)
+    N, hidden = 4000, 30
+    H = torch.randn(N, hidden, generator=g)
+    dH = torch.randn(N, hidden, generator=g)
+    W = torch.linalg.qr(torch.randn(hidden, 5, generator=g))[0].T      # 5 existing slots
+    inside, outside = W[0], torch.randn(hidden, generator=g)
+    outside -= W.T @ (W @ outside)
+    outside /= outside.norm()
+    r = (dH @ (0.8 * inside + 0.6 * outside))[:, None] + 0.05 * torch.randn(N, 1, generator=g)
+    Z = H @ W.T
+    u_res = residual_direction(dH, r)[:, 0]
+    u_span, k = span_direction(H, dH, r, Z, 0.99)
+    u_span = u_span[:, 0]
+    assert k == 5
+    share = lambda u: out_of_span_share(torch.cat([Z, (H @ u)[:, None]], 1), 5)  # noqa: E731
+    assert share(u_res) < 0.5                                  # the plain residual direction re-blends
+    assert share(u_span) > 0.99                                # span: a new axis
+    assert abs(u_span @ outside) > 0.95                        # ... carrying the residual's out-of-span part
+    H2 = torch.randn(N, hidden, generator=g)                   # ... and still new on frames it never saw
+    assert out_of_span_share(torch.cat([H2 @ W.T, (H2 @ u_span)[:, None]], 1), 5) > 0.95
+
+
+def test_span_direction_says_when_there_is_no_room():
+    g = torch.Generator().manual_seed(0)
+    H, dH, r = torch.randn(20, 64, generator=g), torch.randn(20, 64, generator=g), torch.randn(20, 2, generator=g)
+    _, k = span_direction(H, dH, r, torch.randn(20, 40, generator=g), 0.99)   # 40 slots, 20 frames
+    assert k == -1
+
+
+def test_pcs_and_out_of_span_share_on_known_cases():
+    g = torch.Generator().manual_seed(0)
+    base = torch.randn(1000, 3, generator=g)
+    z = torch.cat([base, base @ torch.randn(3, 5, generator=g), torch.randn(1000, 1, generator=g)], 1)
+    assert n_components(z, 0.99) == 4
+    assert out_of_span_share(z, 3) < 1e-6                     # a blend of the first three
+    assert out_of_span_share(z, 8) > 0.99                     # the independent one
+
+
+def test_oldest_selection_is_round_robin_after_grace():
+    evo = EvoTerm(6, 1000, select="oldest", rank_k=2, period=10, patience=2)
+    assert (evo.interval, evo.max_resets) == (10, 2)
+    evo._update(torch.arange(6), torch.ones(6), torch.tensor(0.5))
+    assert evo.condemned() == []                               # grace
+    evo._update(torch.arange(6), torch.ones(6), torch.tensor(0.5))
+    first = evo.condemned()
+    assert sorted(first) == list(range(6))                     # everybody, in a fixed random order
+    evo.born_step[first[:2]] = 10                              # the first two were just reborn
+    assert evo.condemned()[-2:] == first[:2]                   # ... so they go to the back
+    evo.cooldown_left[first[2]] = 3
+    assert first[2] not in evo.condemned()
+
+
+@pytest.mark.parametrize("judge", ["idm", "dj"])
+def test_span_rebirth_runs_logs_and_follows_up(judge, smoke_cfg, fake, tmp_path):
+    base = IDM_EVO if judge == "idm" else DJ
+    # more frames per batch than slots, and a wider projector input, so there is room for a new axis
+    cfg = smoke_cfg(*base, *SPAN, "model.projector.hidden_dim=512", "trainer.max_steps=6", "trainer.log_every=1")
+    assert cfg.run_name == ("smoke-sigreg-idm-evospan-s0" if judge == "idm" else "smoke-sigreg-none-evodjspan-s0")
+    tr = Trainer(cfg, data=fake(n_train=480, batch_size=80), run_dir=tmp_path)
+    tr.fit()
+    events = list(csv.DictReader(open(tmp_path / "evo_events.csv")))
+    resets = [e for e in events if e["action"] == "reset"]
+    follow = [e for e in events if e["action"] == "followup"]
+    assert len(resets) == 2 * 6 and int(evo_of(tr).resets.sum()) == len(resets)
+    for e in resets:
+        assert int(float(e["span_k"])) > 0                    # there was room: the span path ran
+        assert 0 <= float(e["out_share"]) <= 1                # held-out frames: not 1 by construction
+        for c in ("rank_before", "rank_after", "pcs99_before", "pcs99_after"):
+            assert float(e[c]) > 0
+    # every slot reborn at step s <= 4 is followed up at s + 2
+    assert {(e["slot"], int(e["step"])) for e in follow} == {(e["slot"], int(e["step"]) + 2) for e in resets
+                                                             if int(e["step"]) + 2 <= 6}
+    assert all(0 <= float(e["out_share"]) <= 1 for e in follow)
+    rows = list(csv.DictReader(open(tmp_path / "train.csv")))
+    assert all(1 <= float(r["z_pcs99_batch"]) <= cfg.embed_dim for r in rows)
+    import sys
+    from jepa_research.lewm import REPO_ROOT
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    from evo_report import report
+    text = report(tmp_path)
+    assert "out-of-span share at birth" in text and "span follow-up" in text
+
+
+def test_span_state_only_when_on():
+    assert "followup_due" not in EvoTerm(6, 100).state_dict()
+    assert {"followup_due", "born_step", "gate_open"} <= set(EvoTerm(6, 100, select="oldest", rebirth="span").state_dict())
+
+
+def test_oldest_never_repeats_a_slot_before_the_round_robin_comes_around(smoke_cfg, fake, tmp_path):
+    cfg = smoke_cfg(*IDM_EVO, *SPAN, "evo.cooldown=0", "trainer.max_steps=4")   # no cooldown to hide behind
+    tr = Trainer(cfg, data=fake(), run_dir=tmp_path)
+    tr.fit()
+    slots = [e["slot"] for e in csv.DictReader(open(tmp_path / "evo_events.csv")) if e["action"] == "reset"]
+    assert len(slots) == 8 and len(set(slots)) == 8

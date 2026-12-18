@@ -31,6 +31,10 @@ ARMS = {
     "sigreg+evodjcomp": ["evo.enabled=true", "evo.detach_judge=true", "evo.fitness=unique", "evo.select=rank",
                          "evo.rebirth=residual", "evo.min_skill=-1e9", "evo.patience=1", "evo.period=1",
                          "evo.rank_k=1", "evo.cooldown=3", "evo.stop_frac=1.0"],
+    # span rebirth + oldest-first: born steps, gate and pending follow-ups must resume
+    "sigreg+evodjspan": ["evo.enabled=true", "evo.detach_judge=true", "evo.select=oldest", "evo.rebirth=span",
+                         "evo.min_skill=-1e9", "evo.patience=1", "evo.period=1", "evo.rank_k=1",
+                         "evo.cooldown=3", "evo.stop_frac=1.0", "evo.followup=2"],
     "sigreg+evodj": ["evo.enabled=true", "evo.detach_judge=true", "evo.min_skill=-1e9", "evo.noise_frac=1e6",
                      "evo.patience=2", "evo.interval=1", "evo.cooldown=3", "evo.stop_frac=1.0"],
 }

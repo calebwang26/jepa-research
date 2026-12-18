@@ -223,3 +223,20 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - Test: the encoder and projector get exactly zero gradient from SUR with the flag, and nonzero without it. Thresholds stay gradient-free buffers. A deliberate break (no detach) is caught.
   - If rank recovers in this arm, SUR's encoder path caused the drop.
   - Also: `train.csv` gets `z_eff_rank_batch` on every logged row: the effective rank of the current batch's notes, so rank can be watched during training. It reads lower than val's `z_eff_rank` (fewer, correlated frames), so compare runs with each other, not with val.
+- **2026-12-17** **Span rebirth + oldest-first selection** (option A, master's go). `evo.select=oldest evo.rebirth=span` → run name `-evospan` / `-evodjspan`. Off by default.
+  - **Why:** on real notes every slot is about 99.9% rebuilt from the others, so per-slot fitness has no stable ranking. On the Two-Room checkpoint, the split-half rank correlation of unique fitness was 0.14. Selection is therefore plain round robin, oldest rebirth first, and the effort goes into what the new slot adds.
+  - **Span rebirth:** like residual rebirth (aimed at what the judge gets wrong), but the new note must be uncorrelated with the top principal directions (99% of variance) of the other slots: a new axis instead of a re-blend.
+  - **Measured honestly:** the direction is fit on half the batch's clips, and every per-round number is measured on the other half: effective rank, PCs for 99% before and after, and the new slot's out-of-span share. `followup` steps (1000) after each rebirth, a follow-up event re-measures the share on a new batch. `train.csv` logs `z_pcs99_batch`.
+  - **Finding before launch** (Two-Room idm-evo-s0 checkpoint; batches of 128 clips; fit on 64, measured on the other 64 and on two other batches):
+    - A span-reborn slot's variance is 24–42% outside the others' span on unseen frames. It is 100% only on the frames it was fit on. Plain residual rebirth gives 1–2%.
+    - Tracking of the residual is about the same (corr 0.19–0.20 vs 0.21).
+    - Restricting the search to well-measured directions of the projector's input didn't help, because that input itself has only about 40 directions at 99% of its variance (notes: 24).
+    - So the notes' low rank largely reflects the encoder: rewiring the last layer can add only a partial new axis. A full new axis needs the encoder to learn new features, which the reborn slot can at best invite through its gradient.
+  - **Tests:**
+    - on synthetic data, the new axis is still new on unseen data (> 0.95), and the plain residual direction is not (< 0.5)
+    - "no room" is reported when the other slots fill the sample space (tiny batches), falling back to plain residual rebirth with `span_k = -1`
+    - PC count and out-of-span share on known cases
+    - round-robin order, grace, cooldown, and no repeat before the round comes around
+    - full runs with both judges: every reborn slot gets its follow-up
+    - report lines; resume
+    - 4 deliberate breaks, all caught

@@ -125,6 +125,10 @@ evo:                     # grounded fitness + slot reset; src/jepa_research/regu
   rank_k: 2              # rank: slots replaced per round
   unique_ema: 0.99       # unique: running average of the second moments (~100 steps x 96 pairs)
   unique_ridge: 1.0e-3   # unique: ridge, as a fraction of the mean slot variance
+  # select: oldest = round robin, replace the rank_k slots longest since their last rebirth every period steps
+  # rebirth: span = residual-aimed AND outside the top-PC span of the other slots (a new axis; run name -evospan)
+  followup: 1000         # span: re-measure each reborn slot's out-of-span share this many steps after its birth
+  span_frac: 0.99        # span: "the span" = top principal directions holding this share of the variance
 
 wandb:
   enabled: false
