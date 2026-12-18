@@ -160,7 +160,10 @@ def imagine_batches(model, loader, history: int, k_max: int, img_size: int, devi
         px = batch["pixels"].to(device)
         px = prepare_pixels(px, img_size) if px.dtype == torch.uint8 else px
         act = torch.nan_to_num(batch["action"].to(device).float(), 0.0)  # NaN at episode ends, as in training
-        info = model.encode({"pixels": px, "action": act})
+        info = {"pixels": px, "action": act}
+        if "fovea_xy" in batch:  # I07: the clip frames' fovea centres, from the same reader
+            info["fovea_xy"] = batch["fovea_xy"].to(device)
+        info = model.encode(info)
         emb, act_emb = info["emb"], info["act_emb"]
         yield emb, open_loop(model, emb, act_emb, history, k_max)
 
@@ -392,10 +395,12 @@ def block_probes(z: np.ndarray, targets: dict, episodes: np.ndarray, blocks: dic
 @torch.no_grad()
 def encode_frames_h5(model, h5_path, episodes, stride: int, img_size: int, device, batch: int = 256,
                      columns=("observation", "privileged_block_0_pos", "privileged_block_0_yaw"),
-                     distractor=None) -> dict:
+                     distractor=None, fovea=None) -> dict:
     """Notes for every `stride`-th frame of the given episodes, plus true state columns.
     distractor (distractor.Distractor, from the run's config): paint the same square the run
-    trained with, and also return its truth per frame (distractor_xy, distractor_rgb)."""
+    trained with, and also return its truth per frame (distractor_xy, distractor_rgb).
+    fovea (fovea.Fovea, from the run's config): give the model each frame's fovea centre, from
+    the recorded hand position as in training; also returned (fovea_xy)."""
     import h5py
     import hdf5plugin  # noqa: F401
 
@@ -407,6 +412,7 @@ def encode_frames_h5(model, h5_path, episodes, stride: int, img_size: int, devic
         for c in columns:
             cols[c] = f[c][:][rows]  # small columns: read whole, then index
         px = f["pixels"]
+        fxy = fovea.xy(f[fovea.column][:][rows]) if fovea is not None else None
         if distractor is not None:
             # the truth is filled row by row (by mask), so it can only line up with its own frame
             if not (np.diff(rows) > 0).all():
@@ -424,11 +430,24 @@ def encode_frames_h5(model, h5_path, episodes, stride: int, img_size: int, devic
                     dxy[i : i + batch][m], drgb[i : i + batch][m] = xy, rgb
             x = torch.from_numpy(frames).to(device).permute(0, 3, 1, 2)
             x = prepare_pixels(x, img_size)
-            out = model.encode({"pixels": x[:, None]})
+            info = {"pixels": x[:, None]}
+            if fxy is not None:
+                info["fovea_xy"] = torch.from_numpy(fxy[i : i + batch]).to(device)[:, None]
+            out = model.encode(info)
             zs.append(out["emb"][:, 0].float().cpu())
     if distractor is not None:
         cols.update(distractor_xy=dxy, distractor_rgb=drgb)
+    if fxy is not None:
+        cols.update(fovea_xy=fxy)
     return {"z": torch.cat(zs).numpy(), "episode": eps, **cols}
+
+
+def fovea_coverage(fovea, d: dict) -> dict:
+    """I07 diagnostic: how often the cube's centre lies inside the fovea crop, over the probe
+    frames (when the hand is raised, the crop shows the hand but not the cube below it)."""
+    xy = np.asarray(d["fovea_xy"])
+    inside = fovea.inside(np.asarray(d["privileged_block_0_pos"]).reshape(len(xy), -1)[:, :3], xy)
+    return {"fovea/cube_in_crop_frac": float(inside.mean())}
 
 
 def note_health(z: np.ndarray) -> dict:

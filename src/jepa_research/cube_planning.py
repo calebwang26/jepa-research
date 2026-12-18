@@ -24,6 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from .evaluation import fold
+from .fovea import PlanningFovea
 from .lewm import LEWM_DIR
 
 MOVE_CM = 4.0
@@ -214,7 +215,7 @@ class ReachTracker:
 
 def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 25,
                  cache_dir: str | None = None, dataset_name: str = "cube_single_expert",
-                 video_dir: Path | None = None, log=print, only=None, distractor=None,
+                 video_dir: Path | None = None, log=print, only=None, distractor=None, fovea=None,
                  budget: int | None = None, track: bool = False) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
@@ -222,6 +223,9 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     batch is filmed into video_dir/batch<b>/env_<i>.mp4; otherwise just the first.
     distractor: a distractor.Distractor (the run's own) to paint on the planner's observation and
     goal images (PlanningPainter); None = clean frames.
+    fovea: a fovea.Fovea (the run's own, I07). Required for a model trained with a fovea: the planner
+    then gets each frame's crop centre from the simulator's live hand position, and the goal's from
+    the goal row's RECORDED hand position (PlanningFovea).
     budget: env steps allowed per episode (default LeWM's 50). track: record per episode the
     closest gripper-cube distance and the first contact step (ReachTracker; diagnostic)."""
     os.environ.setdefault("MUJOCO_GL", "egl")
@@ -264,16 +268,19 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         model.interpolate_pos_encoding = True
 
     class PaintedPolicy(swm.policy.WorldModelPolicy):
-        """WorldModelPolicy that sees the distractor (PlanningPainter) on every frame."""
+        """WorldModelPolicy whose info dict goes through `edits` first, in order: the distractor
+        (PlanningPainter) on every frame, then the fovea centres (PlanningFovea)."""
 
-        def __init__(self, painter, tracker=None, **kw):
+        def __init__(self, edits, tracker=None, **kw):
             super().__init__(**kw)
-            self.painter, self.tracker = painter, tracker
+            self.edits, self.tracker = edits, tracker
 
         def get_action(self, info_dict, **kw):
             if self.tracker is not None:
-                self.tracker(info_dict)
-            return super().get_action(self.painter(info_dict) if self.painter is not None else info_dict, **kw)
+                self.tracker(info_dict)  # raw simulator state, before any edit
+            for edit in self.edits:
+                info_dict = edit(info_dict)
+            return super().get_action(info_dict, **kw)
 
     def make_policy(painter=None, tracker=None):
         # A fresh planner per batch: the policy keeps internal state (planned-action
@@ -283,9 +290,10 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
             return swm.policy.RandomPolicy()
         solver = hydra.utils.instantiate(cfg.solver, model=model)
         kw = dict(solver=solver, config=swm.PlanConfig(**cfg.plan_config), process=process, transform=transform)
-        if painter is None and tracker is None:
+        edits = [e for e in (painter, PlanningFovea(fovea) if fovea is not None else None) if e is not None]
+        if not edits and tracker is None:
             return swm.policy.WorldModelPolicy(**kw)
-        return PaintedPolicy(painter, tracker, **kw)
+        return PaintedPolicy(edits, tracker, **kw)
 
     # Same start-state sampling as eval.py.
     ep_col = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
