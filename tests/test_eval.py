@@ -879,3 +879,35 @@ def test_expert_action_plan_handles_start_rows_closer_than_a_plan():
     plan = expert_action_plan(DS(), [100, 110], {"action": Ident()}, horizon=5, block=5)  # windows overlap
     assert plan.shape == (2, 5, 10)
     assert plan[1].reshape(-1, 2)[0].tolist() == [110, 110] and plan[0].reshape(-1, 2)[-1].tolist() == [124, 124]
+
+
+def test_weighted_criterion_matches_lewm_and_masks_dims():
+    import torch
+    import torch.nn.functional as F
+
+    from jepa_research.cube_planning import cost_weights, weighted_criterion
+
+    class M:
+        def criterion(self, info_dict):  # LeWM's JEPA.criterion
+            pred, goal = info_dict["predicted_emb"], info_dict["goal_emb"]
+            goal = goal[..., -1:, :].expand_as(pred)
+            return F.mse_loss(pred[..., -1:, :], goal[..., -1:, :], reduction="none").sum(dim=tuple(range(2, pred.ndim)))
+
+    torch.manual_seed(0)
+    info = {"predicted_emb": torch.randn(2, 3, 4, 8), "goal_emb": torch.randn(2, 3, 1, 8)}
+    plain, m = M().criterion(info), M()
+    weighted_criterion(m, np.ones(8))
+    assert torch.allclose(m.criterion(info), plain)
+    d2 = (info["predicted_emb"][..., -1, :] - info["goal_emb"][..., -1, :]) ** 2
+    weighted_criterion(m, cost_weights(8, "mask:2:5"))
+    assert torch.allclose(m.criterion(info), d2.sum(-1) - d2[..., 2:5].sum(-1))
+    weighted_criterion(m, cost_weights(8, "only:2:5"))
+    assert torch.allclose(m.criterion(info), d2[..., 2:5].sum(-1))
+    weighted_criterion(m, cost_weights(8, "scale:2:5:4"))
+    assert torch.allclose(m.criterion(info), d2.sum(-1) + 3 * d2[..., 2:5].sum(-1))
+    with pytest.raises(ValueError):
+        cost_weights(8, "mask:5:2")
+    with pytest.raises(ValueError):
+        cost_weights(8, "scale:2:5:-1")
+    with pytest.raises(ValueError):
+        weighted_criterion(m, np.ones(7)) or m.criterion(info)

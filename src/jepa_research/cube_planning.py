@@ -214,6 +214,53 @@ class ReachTracker:
         self.t += 1
 
 
+def cost_weights(dim: int, spec: str) -> np.ndarray:
+    """Per-dim goal-cost weights from a spec: 'mask:LO:HI' (dims [LO, HI) weigh 0), 'only:LO:HI' (only those
+    dims count), 'scale:LO:HI:K' (those dims weigh K, the rest 1)."""
+    parts = spec.split(":")
+    kind = parts[0]
+    if kind not in ("mask", "only", "scale") or len(parts) != (4 if kind == "scale" else 3):
+        raise ValueError(f"cost weights {spec!r}: expected mask:LO:HI, only:LO:HI or scale:LO:HI:K")
+    lo, hi = int(parts[1]), int(parts[2])
+    if not 0 <= lo < hi <= dim:
+        raise ValueError(f"cost weights {spec!r}: range outside a {dim}-number note")
+    w = np.ones(dim, np.float32)
+    if kind == "mask":
+        w[lo:hi] = 0
+    elif kind == "only":
+        w[:] = 0
+        w[lo:hi] = 1
+    else:
+        k = float(parts[3])
+        if k < 0:
+            raise ValueError(f"cost weights {spec!r}: negative weight")
+        w[lo:hi] = k
+    return w
+
+
+def weighted_criterion(model, weights) -> None:
+    """Replace THIS model instance's goal cost (LeWM's JEPA.criterion: summed squared difference between the
+    last predicted note and the goal note) with a per-dim weighted sum. Planner-side only."""
+    import types
+
+    import torch.nn.functional as F
+
+    w = torch.as_tensor(np.asarray(weights, np.float32))
+    if w.ndim != 1 or (w < 0).any():
+        raise ValueError("cost_dim_weights must be a 1-d array of non-negative weights")
+
+    def criterion(self, info_dict: dict):
+        pred_emb, goal_emb = info_dict["predicted_emb"], info_dict["goal_emb"]
+        if pred_emb.shape[-1] != len(w):
+            raise ValueError(f"cost_dim_weights has {len(w)} dims, the notes {pred_emb.shape[-1]}")
+        goal_emb = goal_emb[..., -1:, :].expand_as(pred_emb)
+        d2 = F.mse_loss(pred_emb[..., -1:, :], goal_emb[..., -1:, :].detach(), reduction="none")
+        return (d2 * w.to(d2.device, d2.dtype)).sum(dim=tuple(range(2, pred_emb.ndim)))
+
+    model.criterion = types.MethodType(criterion, model)
+    model.cost_dim_weights = w
+
+
 def read_rows(dataset, idx) -> dict:
     """dataset.get_row_data for any rows, in any order, repeats allowed: reads each distinct row once in
     increasing order (h5 fancy indexing needs strictly increasing indices) and returns them in idx's order."""
@@ -424,7 +471,9 @@ class PlanAudit:
         if self.goal_note is None or self.policy is None:
             return
         real = self._encode({k: v for k, v in final_info.items() if k in ("pixels", "fovea_xy")})
-        self.real_end_cost = ((real - self.goal_note) ** 2).sum(-1).numpy()
+        w = getattr(self.model, "cost_dim_weights", None)  # the planner's own (weighted) criterion
+        d2 = (real - self.goal_note) ** 2
+        self.real_end_cost = (d2 * (w.cpu() if w is not None else 1.0)).sum(-1).numpy()
 
     @torch.no_grad()
     def _encode(self, info: dict) -> "torch.Tensor":
@@ -571,7 +620,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                  video_dir: Path | None = None, log=print, only=None, distractor=None, fovea=None,
                  budget: int | None = None, track: bool = False, audit: bool = False,
                  seeding: str = "episode", cem_seed: int | None = None, solver_overrides: dict | None = None,
-                 oracle_init: bool = False, extra_eval: int = 0) -> dict:
+                 oracle_init: bool = False, extra_eval: int = 0, cost_dim_weights=None) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
     only: positions in the sampled list to run (default all). With `only`, every
@@ -588,6 +637,9 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     separate generator, never repeat those rows, and take positions num_eval.. (sorted among themselves).
     With seeding='episode' every episode's outcome is independent of the others, so the first num_eval
     results equal a plain num_eval run's.
+    cost_dim_weights: (D,) non-negative weights on the goal cost's squared note difference (weighted_criterion;
+        None = LeWM's plain sum). The predictor still runs on the whole note; only the terminal distance
+        changes. The audit (expert vs CEM, end of episode) then uses the same weighted cost.
     oracle_init: NOT A SCORE. CEM starts each episode from the expert's recorded plan (OracleInit): an
     upper bound for better search on the same model.
     solver_overrides: e.g. {"num_samples": 600, "topk": 60} or {"n_steps": 60}: CEM budget checks.
@@ -646,6 +698,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         model = swm.wm.utils.load_pretrained(policy).to("cuda").eval()
         model.requires_grad_(False)
         model.interpolate_pos_encoding = True
+        if cost_dim_weights is not None:
+            weighted_criterion(model, cost_dim_weights)
 
     class PaintedPolicy(swm.policy.WorldModelPolicy):
         """WorldModelPolicy whose info dict goes through `edits` first, in order: the distractor
