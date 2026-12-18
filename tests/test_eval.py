@@ -454,3 +454,26 @@ def test_block_probes_find_the_block_that_holds_rotation():
     assert out["probe_block/slow_rest/cube_pos_mean/linear"] > 0.95 and out["probe_block/slow/cube_pos_mean/linear"] < 0.1
     assert out["probe_block/whole/cube_yaw_mean/linear"] > 0.95
     assert ev.block_probes(z, t, eps, {}) == {}
+
+
+def test_summary_shows_derived_runs_next_to_their_source_and_checks_frozen_readers(tmp_path):
+    from eval_summary import summarize
+
+    def put(name, arm, seed, metrics):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "metrics.json").write_text(json.dumps({"name": name, "arm": arm, "seed": seed, "metrics": metrics}))
+
+    base = {"probe/rotation_mean/linear": 0.6, "health/effective_rank": 76.0, "plan/all/success": 0.795,
+            **{f"pdrift/k{k}/pos_self_cm/model": 0.3 * k for k in range(1, 11)}}
+    put("cube-sigreg-idm-s2", "cube-sigreg-idm", 2, base)
+    put("cube-sigreg-idm-s2-sleep", "cube-sigreg-idm-s2-sleep", None,
+        {**base, "plan/all/success": 0.81, "pdrift/k10/pos_self_cm/model": 2.0})
+    put("cube-sigreg-idm-s2-nap", "cube-sigreg-idm-s2-nap", None, {**base, "probe/rotation_mean/linear": 0.5})
+    md = summarize(tmp_path)
+    assert "## Runs derived from cube-sigreg-idm-s2" in md
+    assert "idm + sleep (seed 2)" in md and "idm + nap (seed 2)" in md
+    row = next(line for line in md.splitlines() if line.startswith("| pdrift/k10/pos_self_cm/model | 3.000"))
+    assert "2.000" in row
+    assert "cube-sigreg-idm-s2-sleep: all 2 reader and health values equal" in md
+    assert "**CHECK FAILED** cube-sigreg-idm-s2-nap: 1 of 2" in md

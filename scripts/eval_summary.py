@@ -159,6 +159,68 @@ def verdicts(stats: dict) -> list[str]:
     return lines
 
 
+DERIVED_LABELS = {"sleep": "idm + sleep", "nap": "idm + nap"}
+DERIVED_PLAN = [
+    "plan/all/success", "plan/must_move/success", "plan/turn_needed/success",
+    "plan/all/success_pose15", "plan/must_move/success_pose15", "plan/turn_needed/success_pose10",
+    "plan/turn_needed/success_pose15", "plan/turn_needed/success_pose30",
+    "plan/turn_needed/yaw_err_end_median", "plan/turn_needed/yaw_err_end_mean", "plan/turn_needed/yaw_err_halved",
+]
+# what only the encoder decides: with the encoder frozen these must equal the source run's
+FROZEN_PREFIXES = ("probe/", "probe_block/", "health/")
+
+
+def derived_runs(arms: dict) -> list[str]:
+    """Runs made from one finished run (name <source>-<kind>, e.g. cube-sigreg-idm-s2-sleep: the source's
+    encoder frozen, only the predictor retrained). Each is shown next to its source run, not pooled as a seed:
+    drift at every horizon and the pose-aware planning rows. Readers on the notes should be identical to the
+    source's (same frozen encoder, same episodes); that is checked here, not reported as a result."""
+    import re
+    runs = {r["name"]: r for a in arms for r in arms[a]}
+    groups = defaultdict(list)
+    for name in sorted(runs):
+        m = re.match(r"^(.*-s(\d+))-([a-z]+\d*)$", name)
+        if m and m.group(1) in runs:
+            groups[m.group(1)].append((name, m.group(3), m.group(2)))
+    out = []
+    for src, kids in groups.items():
+        seed = kids[0][2]
+        cols = [(src, f"{src} (source)")] + [(n, f"{DERIVED_LABELS.get(kind, kind)} (seed {seed})") for n, kind, _ in kids]
+        out += ["", f"## Runs derived from {src} (same encoder, predictor retrained)", "",
+                "| metric | " + " | ".join(label for _, label in cols) + " |", "|---|" + "---|" * len(cols)]
+        rows = [k for k in DERIVED_PLAN] + [f"pdrift/k{k}/{q}/model" for q in ("pos_self_cm", "yaw_self_deg") for k in range(1, 11)] \
+            + ["pdrift/k10/pos_cm/model", "drift/k10/model"]
+        for k in rows:
+            vals = [runs[n]["metrics"].get(k) for n, _ in cols]
+            if all(v is None for v in vals):
+                continue
+            out.append(f"| {k} | " + " | ".join((f"{100 * float(v):.1f}" if is_pct(k) else f"{float(v):.3f}") if v is not None else "–" for v in vals) + " |")
+        ref = runs[src]["metrics"]
+        for n, _, _ in kids:
+            keys = [k for k in ref if k.startswith(FROZEN_PREFIXES) and k in runs[n]["metrics"]]
+            bad = [k for k in keys if not _same(ref[k], runs[n]["metrics"][k])]
+            out.append("")
+            if not keys:
+                out.append(f"- {n}: no reader values to compare with {src}")
+            elif bad:
+                out.append(f"- **CHECK FAILED** {n}: {len(bad)} of {len(keys)} reader/health values differ from {src} "
+                           f"although the encoder should be frozen, e.g. " + ", ".join(
+                               f"{k} {ref[k]:.4f} vs {runs[n]['metrics'][k]:.4f}" for k in bad[:3]))
+            else:
+                out.append(f"- {n}: all {len(keys)} reader and health values equal {src}'s (encoder frozen, as intended)")
+    return out
+
+
+def _same(a, b, tol: float = 1e-6) -> bool:
+    try:
+        a, b = float(a), float(b)
+    except (TypeError, ValueError):
+        return a == b
+    if math.isnan(a) and math.isnan(b):
+        return True
+    return abs(a - b) <= tol * max(1.0, abs(a))
+
+
 def summarize(folder: Path) -> str:
     arms = load(folder)
     if not arms:
@@ -198,6 +260,7 @@ def summarize(folder: Path) -> str:
     if any(a in notes for a in names):
         out += ["", "## Arm notes", "", *[f"- **{a}**: {notes[a]}" for a in names if a in notes]]
     out += planning_per_run(arms)
+    out += derived_runs(arms)
     out += ["", "## Drift rule (CLAUDE.md)", "", *verdicts(stats)]
     if partial:
         out += ["", f"**Mid-epoch checkpoints included:** {', '.join(partial)}"]
