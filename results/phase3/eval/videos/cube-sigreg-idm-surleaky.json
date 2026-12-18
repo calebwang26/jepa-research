@@ -1,0 +1,28 @@
+{
+  "positions": [
+    0,
+    1,
+    2,
+    4,
+    7,
+    8
+  ],
+  "success": {
+    "before": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "after": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      true
+    ]
+  }
+}

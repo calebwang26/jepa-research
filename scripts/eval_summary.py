@@ -28,6 +28,9 @@ HEADLINE = [
     "plan/distractor/all/success", "plan/distractor/must_move/success", "plan/distractor/turn_needed/success",
     "plan/distractor/all/success_pose15", "plan/distractor/must_move/success_pose15",
     "plan/distractor/turn_needed/success_pose15", "plan/distractor/turn_needed/yaw_err_end_median",
+    "plan/audit/expert_rank", "plan/audit/cost_expert_over_onestep",
+    "plan/audit/gap_k1_over_onestep_success", "plan/audit/gap_k1_over_onestep_failure",
+    "plan/audit/gap_k5_over_onestep_failure",
     "probe/rotation_mean/linear", "probe/rotation_mean/knn", "probe/rotation_mean/trees",
     "probe/cube_pos_mean/linear", "probe/cube_pos_mean/trees", "probe/cube_yaw_mean/linear", "probe/cube_yaw_mean/trees",
     "probe/distractor_xy_mean/linear", "probe/distractor_xy_mean/knn", "probe/distractor_xy_mean/trees",
@@ -242,7 +245,9 @@ def derived_runs(arms: dict) -> list[str]:
                 out += ["", f"- {n}: encoder averaged too, so readers are expected to differ (not checked)"]
                 continue
             keys = [k for k in ref if k.startswith(FROZEN_PREFIXES) and k in runs[n]["metrics"]]
-            bad = [k for k in keys if not _same(ref[k], runs[n]["metrics"][k])]
+            # tree readers (multithreaded histogram boosting) move ~1e-4 between machines even on identical
+            # notes; linear and kNN readers and health must match exactly
+            bad = [k for k in keys if not _same(ref[k], runs[n]["metrics"][k], TREES_TOL if k.endswith("/trees") else 1e-6)]
             out.append("")
             if not keys:
                 out.append(f"- {n}: no reader values to compare with {src}")
@@ -251,8 +256,12 @@ def derived_runs(arms: dict) -> list[str]:
                            f"although the encoder should be frozen, e.g. " + ", ".join(
                                f"{k} {ref[k]:.4f} vs {runs[n]['metrics'][k]:.4f}" for k in bad[:3]))
             else:
-                out.append(f"- {n}: all {len(keys)} reader and health values equal {src}'s (encoder frozen, as intended)")
+                out.append(f"- {n}: all {len(keys)} reader and health values equal {src}'s (encoder frozen, as intended; "
+                           f"tree readers within {TREES_TOL:g}, the others exactly)")
     return out
+
+
+TREES_TOL = 1e-3
 
 
 def _same(a, b, tol: float = 1e-6) -> bool:
