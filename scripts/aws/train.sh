@@ -116,13 +116,27 @@ launch)
     fi
     [ "$(aws ec2 describe-volumes --volume-ids "$vol" --query 'Volumes[0].State' --output text)" = in-use ] || \
       aws ec2 attach-volume --volume-id "$vol" --instance-id "$id" --device /dev/sdg >/dev/null
+    # Copy in 16 parallel byte ranges. A volume fresh from a snapshot fetches each block from S3 on first
+    # read, so one sequential cp is latency-bound: 10-15 MB/s on 2026-12-18 (74 GB = 100 min). 16 readers
+    # ran at 260-390 MB/s on the same volumes. Safe to re-run: the mount is reused and the copy restarts.
     "${SSH[@]}" ubuntu@"$ip" 'set -e
-      for i in $(seq 1 30); do
-        d=$(lsblk -dno NAME,MODEL | awk "/Elastic Block Store/{print \"/dev/\"\$1}" | while read x; do [ -z "$(lsblk -no MOUNTPOINT $x | tr -d "[:space:]")" ] && echo $x; done | head -1)
-        [ -n "$d" ] && break; sleep 2
+      if ! mountpoint -q /mnt/cubesnap; then
+        for i in $(seq 1 30); do
+          d=$(lsblk -dno NAME,MODEL | awk "/Elastic Block Store/{print \"/dev/\"\$1}" | while read x; do [ -z "$(lsblk -no MOUNTPOINT $x | tr -d "[:space:]")" ] && echo $x; done | head -1)
+          [ -n "$d" ] && break; sleep 2
+        done
+        sudo mkdir -p /mnt/cubesnap && sudo mount -o ro $d /mnt/cubesnap
+      fi
+      src=/mnt/cubesnap/cube_single_expert.h5; dst=/scratch/cube_single_expert.h5
+      pkill -x dd || true; pkill -x cp || true
+      size=$(stat -c %s $src); n=16; bs=$((4*1024*1024)); chunk=$(( ((size / n) / bs + 1) * bs ))
+      rm -f $dst $dst.part; truncate -s $size $dst.part; pids=""
+      for i in $(seq 0 $((n-1))); do
+        dd if=$src of=$dst.part bs=4M iflag=skip_bytes,count_bytes skip=$((i*chunk)) count=$chunk oflag=seek_bytes seek=$((i*chunk)) conv=notrunc status=none & pids="$pids $!"
       done
-      sudo mkdir -p /mnt/cubesnap && sudo mount -o ro $d /mnt/cubesnap
-      cp /mnt/cubesnap/cube_single_expert.h5 /scratch/cube_single_expert.h5 && sudo umount /mnt/cubesnap && touch /scratch/DATA_OK && echo "data ok"' </dev/null
+      for p in $pids; do wait $p; done
+      [ "$(stat -c %s $dst.part)" = "$size" ] && mv $dst.part $dst
+      sudo umount /mnt/cubesnap && touch /scratch/DATA_OK && echo "data ok"' </dev/null
     aws ec2 detach-volume --volume-id "$vol" >/dev/null && aws ec2 wait volume-available --volume-ids "$vol" && aws ec2 delete-volume --volume-id "$vol"
   fi
   if "${SSH[@]}" ubuntu@"$ip" 'kill -0 $(cat /scratch/train.pid 2>/dev/null) 2>/dev/null' </dev/null; then
