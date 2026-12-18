@@ -106,11 +106,27 @@ Distances are in units of the model's own one-step error, so arms with different
 | candidate search failures | 16 / 11 / 18 (35% ± 15% of failures) | 44 / 45 / 47 (67% ± 8%) |
 | model failures | 29 / 28 / 27 | 25 / 20 / 21 |
 
-**What it suggests, and what it doesn't yet show.**
-- Model failures are about as common in both arms.
-- Plain SIGReg's extra failures are almost all candidate search failures. So part of "IDM plans better than plain" may be IDM making the planner's search easier, rather than plain's model being wrong.
-- But "the expert scores better" does not yet show that a bigger search would find a plan that *succeeds*. A CEM budget check on none-s0 and idm-s0 (2x and 4x samples, 2x iterations) is the test.
-- Until it's in, these are *candidate* search failures.
+**Budget check on plain SIGReg (none-s0): mostly not a search-budget problem.** Same 200 episodes and planner seed, compared episode by episode (`results/phase3/eval/diag/budget_none_s0/`):
+
+| planner budget | success all / must-move / turn | vs default (won/lost) | median plan cost | expert's plan scores better |
+|---|---|---|---|---|
+| default (300 samples × 30 rounds) | 64.0 / 42.4 / 22.9 | – | 1.74 | 52% |
+| 2× samples | 68.0 / 48.8 / 27.1 | +14 / −6 (p = 0.12) | 2.08 | 59% |
+| 4× samples | 68.0 / 48.8 / 27.1 | +13 / −5 (p = 0.10) | 2.63 | 60% |
+| 2× rounds | 64.5 / 43.2 / 20.8 | +5 / −4 (p = 1.0) | 0.80 | 26% |
+| *oracle: search starts at the expert's plan (not a score)* | *97.5 / 96.0 / 97.9* | *+67 / −0* | *0.74* | *7.5%* |
+
+- **More samples help a little** (about 4 points, not significant alone) and stop helping after 2×.
+- **More rounds find much cheaper plans, but success doesn't move.**
+  - The planner now beats the expert's plan on the model's own cost in most episodes, and still fails.
+  - 37 of the 71 failures are plans the model scores *better* than the expert's.
+  - So most "candidate search failures" were plans the planner hadn't yet pushed into a wrong low-cost spot. Search harder and they become model failures.
+  - For plain SIGReg the label is misleading: its cost landscape has wrong plans that score as well as the right one.
+- **Started at the expert's plan, the same planner and model succeed 97.5% of the time.**
+  - The plan it ends with isn't the expert's: its cost falls to 40% of the expert's, and its actions move far from the expert's.
+  - So the right answer sits in a good valley of the model's cost landscape, and the planner stays there once inside. From a blind start it usually settles in a different, equally deep valley that fails.
+  - (Not a score: it uses the recorded answer. The planner returns the average of its best samples, so its final plan isn't guaranteed to cost less than the expert's.)
+- **Implication:** plain SIGReg's planning gap to IDM is mostly *which valley the planner lands in*, not too little search. The same check on idm-s0 is running.
 
 **Replay noise.** Re-planning the same checkpoint on the same 200 episodes moved success by +2, 0 and −2 points (IDM) and −0.5, +0.5 and +5 points (plain). The cause: the planner (CEM) draws random numbers, and which numbers an episode got depended on which other episodes shared its batch.
 
