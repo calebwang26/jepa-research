@@ -20,5 +20,7 @@
   "cube-sigreg-none-prog": "progress block (I13 S3), streams.prog = dims 144-167, 1 seed",
   "cube-sigreg-idm-slow-prog": "persistence + progress blocks (I13 S2+S3) + IDM, streams.slow = dims 168-191, streams.prog = dims 144-167, 1 seed",
   "cube-sigreg-idm-s2-sleep": "idm + sleep (seed 2): cube-sigreg-idm-s2 with encoder and projector frozen, predictor retrained 1 epoch on 5-step open-loop dreams. Not a seed of idm",
-  "cube-sigreg-idm-s2-nap": "idm + nap (seed 2): the sleep control, same frozen encoder and budget of ordinary one-step predictor training. Not a seed of idm"
+  "cube-sigreg-idm-s2-nap": "idm + nap (seed 2): the sleep control, same frozen encoder and budget of ordinary one-step predictor training. Not a seed of idm",
+  "cube-sigreg-none-ddrift": "distractor: drifting square (I13 phase 2), band [0, 0.85, 1, 1]; planned clean and painted, 1 seed",
+  "cube-sigreg-idm-ddrift": "distractor: drifting square (I13 phase 2) + IDM, band [0, 0.85, 1, 1]; planned clean and painted, 1 seed"
 }

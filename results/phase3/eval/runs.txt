@@ -10,6 +10,8 @@ cube-sigreg-none-prog-s0
 cube-sigreg-idm-slow-prog-s0
 cube-sigreg-idm-s2-sleep
 cube-sigreg-idm-s2-nap
+cube-sigreg-none-ddrift-s0
+cube-sigreg-idm-ddrift-s0
 cube-sigreg-none-surleaky-s0
 cube-sigreg-none-surleaky-s1
 cube-sigreg-none-surleaky-s2
