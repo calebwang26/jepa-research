@@ -158,6 +158,22 @@ streams:                 # I13: fixed blocks of the note, each with its own grou
     margin: 0.1          # in D units (about 1 = two unrelated frames). Ours, not tuned
     weight: 0.3          # matches the prediction loss's pull at 0.17 (fresh) .. 0.58 (trained Two-Room); geometric middle. Not swept
     eps: 1.0e-4
+  body:                  # I17 (A) body block: predicts the robot's OWN proprioception from these dims only. Run name -body
+    enabled: false       # needs proprio_effector_pos/_yaw, proprio_gripper_opening/_contact in the h5 (Cube has them)
+    range: [-72, -48]    # dims 120..143 of 192, the 24 before prog's default block; must not overlap an enabled block
+    weight: 0.1          # = slow's weight (targets standardised, so the loss starts at ~1 like slowness). Not measured on
+                         # Cube yet: scripts/stream_grad_norms.py <run> streams.body.enabled=true streams.body.weight=1.0
+    readout_frac: 0.25   # same-time readout (block_t -> body_t) counts this much relative to the forward model
+    hidden: 128          # forward-model head: [block_t, action_t] -> hidden -> body_{t+1}
+
+predictor:               # I17 (B); contact_gate.py
+  contact_gate:          # world dims predicted to stay put unless the gripper touches: z_t + g * (pred - z_t). Run name -cgate
+    enabled: false       # needs a body block: streams.body.enabled=true, or body_range below
+    body_range: null     # null = streams.body.range. The dims the gate never touches (the body)
+    bce_weight: 0.1      # contact head's BCE vs recorded gripper contact (max of the step's two ends). Ours, not swept
+    hidden: 64           # contact head: [z_t, act_emb_t] -> hidden -> 1
+    init_bias: 4.0       # starts open: g = sigmoid(4) = 0.98, so training starts as the plain predictor
+    detach_gate: true    # true: only the BCE trains the gate (the prediction loss can't hold it open); false: both
 
 wandb:
   enabled: false

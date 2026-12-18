@@ -53,6 +53,9 @@ def model_config(cfg: DictConfig, action_dim: int) -> DictConfig:
     scope.model.action_encoder.input_dim = cfg.data.dataset.frameskip * action_dim
     scope.model = OmegaConf.merge(scope.model, cfg.get("model") or {})
     resolved = OmegaConf.to_container(scope, resolve=True)["model"]
+    from .contact_gate import gate_model_args  # I17 (B): the gated JEPA subclass; {} when off
+
+    resolved.update(gate_model_args(cfg))
     return OmegaConf.create(resolved)
 
 
