@@ -14,6 +14,11 @@ from jepa_research.train import Trainer
 ARMS = {
     "sigreg": [],
     "sigreg+idm": ["aux_loss=idm"],
+    "sigreg+idmshuf": ["aux_loss=idm", "idm.shuffle_actions=true"],
+    "sigreg+bc": ["aux_loss=bc"],
+    "sigreg+idm+slow": ["aux_loss=idm", "streams.slow.enabled=true"],
+    # the later frame per clip must come back the same after a resume (fake data: fixed per clip)
+    "sigreg+idm+slow+prog": ["aux_loss=idm", "streams.slow.enabled=true", "streams.prog.enabled=true"],
     "ema_target": ["anti_collapse=ema_target"],
     "sigreg+idm+sur": ["aux_loss=idm", "sur.enabled=true", "sur.m=0.5", "sur.check_every=0"],
     # every slot counts as unfit, so resets really fire before and after the crash
@@ -63,6 +68,8 @@ def assert_same_run(a: Trainer, b: Trainer):
 @pytest.mark.parametrize("arm", list(ARMS))
 def test_mid_epoch_crash_resumes_exactly(arm, smoke_cfg, fake, tmp_path):
     cfg = cfg_for(smoke_cfg, arm)
+    if "prog" in arm:
+        fake = lambda f=fake: f(later=True)  # noqa: E731
     full = Trainer(cfg, data=fake(), run_dir=tmp_path / "full")
     full.fit()
 

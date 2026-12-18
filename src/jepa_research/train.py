@@ -45,6 +45,7 @@ from .regularizers import (
     build_evo,
     build_sur,
 )
+from .regularizers.streams import build_streams, resolve_streams, run_suffix
 from .runlog import RunLog
 
 BASE_CONFIG = REPO_ROOT / "configs" / "base.yaml"
@@ -60,6 +61,7 @@ def load_config(args: list[str]) -> DictConfig:
             cfg = OmegaConf.merge(cfg, OmegaConf.load(a))
         else:
             cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist([a]))
+    resolve_streams(cfg)  # block ranges -> explicit [lo, hi], so the saved config.yaml names exact dims
     if not cfg.get("run_name"):
         sur = "-sur" if cfg.get("sur") and cfg.sur.get("enabled") else ""
         if sur and cfg.sur.get("detach_notes"):
@@ -74,7 +76,8 @@ def load_config(args: list[str]) -> DictConfig:
         if evo and cfg.evo.get("dream_veto"):
             evo += "veto"
         rs = "-rs" if cfg.get("surprise") and cfg.surprise.get("enabled") else ""
-        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{cfg.aux_loss}{sur}{evo}{rs}-s{cfg.seed}"
+        aux = cfg.aux_loss + ("shuf" if cfg.aux_loss == "idm" and cfg.idm.get("shuffle_actions") else "")
+        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{aux}{run_suffix(cfg)}{sur}{evo}{rs}-s{cfg.seed}"
     return cfg
 
 
@@ -133,13 +136,28 @@ def jepa_forward(model, batch: dict, cfg: DictConfig, ema: EMATarget | None = No
     batch = dict(batch)
     batch["action"] = torch.nan_to_num(batch["action"], 0.0)  # NaN at sequence boundaries
 
-    out = model.encode(batch)
+    pixels, later = batch["pixels"], None
+    if cfg.get("streams") and cfg.streams.get("prog") and cfg.streams.prog.enabled:
+        # streams.prog: the later frame goes through the encoder in the SAME pass as the clip.
+        # The projector has BatchNorm; a separate pass would normalise it with other batch
+        # statistics, and the ranking loss could be met by that offset alone.
+        if "pixels_later" not in batch:
+            raise ValueError("streams.prog needs the later frame (pixels_later, later_dt) in every batch")
+        T = pixels.size(1)
+        batch["pixels"] = torch.cat([pixels, batch["pixels_later"]], dim=1)
+        out = model.encode(batch)
+        out["emb"], later = out["emb"][:, :T], out["emb"][:, T:]
+        batch["pixels"] = pixels
+    else:
+        out = model.encode(batch)
     emb, act_emb = out["emb"], out["act_emb"]
     ctx_emb, ctx_act = emb[:, :H], act_emb[:, :H]
     tgt_emb = (ema.encode(batch["pixels"]) if ema is not None else emb)[:, n:]
     pred_emb = model.predict(ctx_emb, ctx_act)
 
     fwd = Forward(emb, act_emb, batch["action"], ctx_emb, ctx_act, pred_emb, tgt_emb)
+    if later is not None:
+        fwd.extra.update(later_emb=later, later_dt=batch["later_dt"])
     pred_loss = (pred_emb - tgt_emb).pow(2).mean()
     return fwd, pred_loss
 
@@ -173,6 +191,9 @@ def compute_losses(model, terms: list[LossTerm], batch, cfg, ema=None, rank: boo
         z = fwd.emb.detach().flatten(0, 1)
         logs["z_eff_rank_batch"] = effective_rank(z)
         logs["z_pcs99_batch"] = n_components(z, 0.99)  # directions holding 99% of the variance
+        for term in terms:  # stream blocks: effective rank of the block and of the rest of the note
+            if hasattr(term, "rank_logs"):
+                logs.update({f"{term.name}/{k}": v for k, v in term.rank_logs(z).items()})
     return total, logs
 
 
@@ -197,7 +218,7 @@ class Trainer:
         self.model = build_model(self.model_cfg).to(self.device)
         packed_action = cfg.data.dataset.frameskip * self.data.action_dim
         anti_terms, self.ema = build_anti_collapse(cfg, self.model, self.total_steps)
-        terms = anti_terms + build_aux(cfg, packed_action) + build_sur(cfg)
+        terms = anti_terms + build_aux(cfg, packed_action) + build_streams(cfg) + build_sur(cfg)
         terms += build_evo(cfg, self.total_steps, packed_action)
         self.terms = torch.nn.ModuleList(terms).to(self.device)
         if self.ema is not None:

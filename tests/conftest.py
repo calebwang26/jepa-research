@@ -18,22 +18,29 @@ T, IMG, ACT = 4, 56, 2  # clip length, image size, raw action dim (packed: 5 * 2
 class FakeClips(Dataset):
     """Deterministic random clips shaped like LeWM's batches."""
 
-    def __init__(self, n: int, seed: int = 0):
+    def __init__(self, n: int, seed: int = 0, later: bool = False):
         g = torch.Generator().manual_seed(seed)
         self.pixels = torch.randn(n, T, 3, IMG, IMG, generator=g)
         self.action = torch.randn(n, T, 5 * ACT, generator=g)
         self.clip_indices = [(i // 4, i % 4) for i in range(n)]  # 4 clips per "episode"
+        self.later = later  # streams.prog: one later frame per clip; every 4th clip ends at its episode's end
+        if later:
+            self.pixels_later = torch.randn(n, 1, 3, IMG, IMG, generator=g)
+            self.later_dt = torch.tensor([float(T - 1 + (0 if i % 4 == 3 else 1 + i % 7)) for i in range(n)])
 
     def __len__(self):
         return len(self.pixels)
 
     def __getitem__(self, i):
-        return {"pixels": self.pixels[i], "action": self.action[i]}
+        item = {"pixels": self.pixels[i], "action": self.action[i]}
+        if self.later:
+            item.update(pixels_later=self.pixels_later[i], later_dt=self.later_dt[i])
+        return item
 
 
-def fake_data(n_train=24, n_val=8, batch_size=4, seed=0, shuffle=True) -> Data:
-    train = train_loader(FakeClips(n_train, seed), seed, shuffle=shuffle, batch_size=batch_size)
-    val = DataLoader(FakeClips(n_val, seed + 100), batch_size=batch_size)
+def fake_data(n_train=24, n_val=8, batch_size=4, seed=0, shuffle=True, later=False) -> Data:
+    train = train_loader(FakeClips(n_train, seed, later), seed, shuffle=shuffle, batch_size=batch_size)
+    val = DataLoader(FakeClips(n_val, seed + 100, later), batch_size=batch_size)
     return Data(train, val, ACT, n_train // 4, n_val // 4)
 
 

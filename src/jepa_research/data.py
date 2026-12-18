@@ -69,8 +69,12 @@ def load_dataset(cfg: DictConfig):
         if not col.startswith("pixels")
     ]
     reader = cfg.data.get("reader", "frames")
+    prog = cfg.get("streams") and cfg.streams.get("prog") and cfg.streams.prog.enabled
+    if prog and reader != "frames":
+        raise ValueError("streams.prog needs data.reader=frames (it reads one extra later frame per clip)")
     if reader == "frames":
-        dataset = FrameClips(dataset, spt.data.transforms.Compose(*normalizers) if normalizers else None)
+        dataset = FrameClips(dataset, spt.data.transforms.Compose(*normalizers) if normalizers else None,
+                             later_max=int(cfg.streams.prog.max_ahead) if prog else 0, later_seed=cfg.data_seed)
     elif reader == "swm":
         img = get_img_preprocessor(source="pixels", target="pixels", img_size=cfg.img_size)
         dataset.transform = spt.data.transforms.Compose(img, *normalizers)
@@ -98,8 +102,11 @@ class FrameClips(torch.utils.data.Dataset):
     prepare_pixels() does LeWM's float/normalize/resize on the GPU.
     """
 
-    def __init__(self, base, transform=None):
+    def __init__(self, base, transform=None, later_max: int = 0, later_seed: int = 0):
         self.base = base
+        # streams.prog (I13 S3): one extra later frame of the same episode per clip, 1..later_max
+        # clip frames after the clip's last frame, clipped at the episode end. 0 = off.
+        self.later_max, self.later_seed = later_max, later_seed
         self.transform = transform  # z-score of non-pixel columns (LeWM's)
         self.clip_indices = base.clip_indices
         self.frameskip, self.num_steps = base.frameskip, base.num_steps
@@ -116,6 +123,15 @@ class FrameClips(torch.utils.data.Dataset):
         ep, start = self.clip_indices[idx]
         g = int(self.base.offsets[ep]) + int(start)
         return [g + k * self.frameskip for k in range(self.num_steps)]
+
+    def later_step(self, idx: int) -> int:
+        """How many clip frames after the clip's LAST frame the later frame is: u drawn uniformly
+        from 1..later_max by (later_seed, idx) alone, so every epoch, worker and resumed run sees
+        the same frame; then clipped so it stays inside the episode (0 = the clip ends there)."""
+        ep, start = self.clip_indices[idx]
+        u = int(np.random.default_rng([self.later_seed, int(idx)]).integers(1, self.later_max + 1))
+        room = (int(self.base.lengths[ep]) - 1 - int(start)) // self.frameskip - (self.num_steps - 1)
+        return max(0, min(u, room))
 
     def __getitem__(self, idx: int) -> dict:
         ep, start = self.clip_indices[idx]
@@ -137,6 +153,12 @@ class FrameClips(torch.utils.data.Dataset):
             steps = self.transform(steps)
         if "action" in steps:
             steps["action"] = steps["action"].reshape(self.num_steps, -1)
+        if self.later_max:
+            u = self.later_step(idx)
+            row = rows[-1] + u * self.frameskip
+            for col in self.pixel_keys:
+                steps[f"{col}_later"] = torch.from_numpy(b.h5_file[col][row][None]).permute(0, 3, 1, 2)  # (1, C, H, W)
+            steps["later_dt"] = torch.tensor(float(self.num_steps - 1 + u))  # clip frames after frame 0
         return steps
 
 

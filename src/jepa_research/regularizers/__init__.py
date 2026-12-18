@@ -2,7 +2,8 @@
 
 base.py           the plug-in interface (LossTerm, Forward) every extra loss uses
 anti_collapse.py  none / ema_target / vicreg / sigreg
-aux.py            none / idm (inverse dynamics, Strohm et al.)
+aux.py            none / idm (inverse dynamics, Strohm et al.) / bc (action from one note)
+streams.py        I13 blocks with their own job: slow (streams.slow.enabled)
 sur.py            SUR: slot-usefulness floor + growth ceiling (sur.enabled)
 evo.py            evo: per-slot fitness judged by the IDM head + reset of unfit slots (evo.enabled)
 """

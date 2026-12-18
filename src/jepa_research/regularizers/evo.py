@@ -637,6 +637,8 @@ def build_evo(cfg: DictConfig, total_steps: int, action_dim: int | None = None) 
             raise ValueError("evo's judge assumes num_preds == 1 (one action chunk between z_t and z_{t+1})")
     elif cfg.aux_loss != "idm":
         raise ValueError(f"evo.enabled=true needs aux_loss=idm (the IDM head is the judge), got {cfg.aux_loss!r}")
+    elif cfg.idm.get("shuffle_actions"):
+        raise ValueError("evo's judge is the IDM head, which idm.shuffle_actions trains on other clips' actions")
     s = cfg.get("sur")
     if e.get("dream_veto") and s is not None and s.get("enabled") and s.m != 0:
         warnings.warn("evo.dream_veto with SUR's floor on: the floor makes the dream use every slot, so the "
