@@ -75,6 +75,8 @@ A bigger CEM, by itself, would likely make things worse, since it would find eve
 Scripts: `scripts/diag/contact_budget.py`, `scripts/diag/expert_vs_cem_cost.py`. Raw numbers: `results/phase3/eval/diag/`. Caveat: one checkpoint (idm-s0) and 43 episodes; the expert's actions are scored after the planner's action normalisation and grouped 5 env steps per model step, as the planner does.
 
 **Direct measurement of the exploitation (added the same day).**
+
+> **Correction (same evening):** the table below comes from the first 60 episodes only. On all 200 episodes the effect is much smaller: after the first block, failures diverge about 2x more than successes. idm-s0: 7.9x vs 4.3x; idm-s1: 9.8x vs 4.5x. The 3-seed version, with confidence intervals, will replace this section. Treat the 60-episode numbers as a first look that overstated the effect.
 - *Why the cost comparison alone wasn't enough.* The planner searches for the plan the model scores best, so on any imperfect model its plan will out-score almost any fixed plan, including the expert's. That is why item 3 above looked the same on successes and failures.
 - *What we measured instead.* The planner's first plan runs whole for 25 steps before it re-plans. After each 5-step block of that plan, the planner audit compares two notes:
   - the note the model *dreamed* for that moment;
