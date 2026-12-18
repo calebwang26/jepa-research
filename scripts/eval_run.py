@@ -28,6 +28,7 @@ from omegaconf import OmegaConf  # noqa: E402
 
 from jepa_research import evaluation as ev  # noqa: E402
 from jepa_research.distractor import Distractor  # noqa: E402
+from jepa_research.fovea import Fovea  # noqa: E402
 
 
 def parse():
@@ -122,11 +123,16 @@ def main():
             eps = np.sort(np.random.default_rng(1).choice(n_eps, size=min(args.probe_episodes, n_eps), replace=False))
     d = None  # notes of the probe episodes: for the probes, and to fit the drift reader
     distractor = Distractor.from_cfg(cfg)  # the run's own distractor (data.distractor), painted on its frames
+    fovea = Fovea.from_cfg(cfg)  # I07: the run's fovea (data.fovea); its model needs every frame's crop centre
 
     if not args.skip_probes:
         t0 = time.time()
-        d = ev.encode_frames_h5(model, h5, eps, args.probe_stride, cfg.img_size, device, distractor=distractor)
+        d = ev.encode_frames_h5(model, h5, eps, args.probe_stride, cfg.img_size, device, distractor=distractor,
+                                fovea=fovea)
         m.update(ev.note_health(d["z"]))
+        if fovea is not None:
+            m.update(ev.fovea_coverage(fovea, d))
+            print(f"[eval] fovea: cube centre inside the crop in {m['fovea/cube_in_crop_frac']:.1%} of probe frames", flush=True)
         targets = ev.probe_targets(d["observation"], d["privileged_block_0_pos"], d["privileged_block_0_yaw"])
         if "distractor_xy" in d:  # I13 phase 2: how readable the distractor is (lower = dropped)
             targets.update({f"distractor_{c}": d["distractor_xy"][:, i] for i, c in enumerate("xy")})
@@ -188,7 +194,8 @@ def main():
         # episodes, scored on clips from the OTHER held-out episodes
         t0 = time.time()
         if d is None:
-            d = ev.encode_frames_h5(model, h5, eps, args.probe_stride, cfg.img_size, device, distractor=distractor)
+            d = ev.encode_frames_h5(model, h5, eps, args.probe_stride, cfg.img_size, device, distractor=distractor,
+                                    fovea=fovea)
         read = ev.StateReader(d["z"], d["privileged_block_0_pos"], d["privileged_block_0_yaw"])
         state_eps = np.setdiff1d(val_eps, eps)
         if len(state_eps) == 0:
@@ -230,7 +237,7 @@ def main():
         torch.cuda.empty_cache()
         res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                            args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
-                           log=lambda s: print(s, flush=True))
+                           log=lambda s: print(s, flush=True), fovea=fovea)
         write_episodes_csv(res, out / "planning_episodes.csv")
         m.update(summarize(res["success"], res))
         result["seconds"]["planning"] = res["seconds"]
@@ -241,7 +248,7 @@ def main():
             # observation (following the episode as in training) and an independent one on the goal
             res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                                args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
-                               log=lambda s: print(s, flush=True), distractor=distractor)
+                               log=lambda s: print(s, flush=True), distractor=distractor, fovea=fovea)
             write_episodes_csv(res, out / "planning_episodes_distractor.csv")
             m.update({"plan/distractor/" + k[len("plan/"):]: v for k, v in summarize(res["success"], res).items()})
             result["seconds"]["planning_distractor"] = res["seconds"]

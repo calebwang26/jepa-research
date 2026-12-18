@@ -24,6 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from .evaluation import fold
+from .fovea import PlanningFovea
 from .lewm import LEWM_DIR
 
 MOVE_CM = 4.0
@@ -179,13 +180,16 @@ class PlanningPainter:
 
 def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 25,
                  cache_dir: str | None = None, dataset_name: str = "cube_single_expert",
-                 video_dir: Path | None = None, log=print, only=None, distractor=None) -> dict:
+                 video_dir: Path | None = None, log=print, only=None, distractor=None, fovea=None) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
     only: positions in the sampled list to run (default all). With `only`, every
     batch is filmed into video_dir/batch<b>/env_<i>.mp4; otherwise just the first.
     distractor: a distractor.Distractor (the run's own) to paint on the planner's observation and
-    goal images (PlanningPainter); None = clean frames."""
+    goal images (PlanningPainter); None = clean frames.
+    fovea: a fovea.Fovea (the run's own, I07). Required for a model trained with a fovea: the planner
+    then gets each frame's crop centre from the simulator's live hand position, and the goal's from
+    the goal row's RECORDED hand position (PlanningFovea)."""
     os.environ.setdefault("MUJOCO_GL", "egl")
     import hdf5plugin  # noqa: F401
     import hydra
@@ -224,14 +228,17 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         model.interpolate_pos_encoding = True
 
     class PaintedPolicy(swm.policy.WorldModelPolicy):
-        """WorldModelPolicy that sees the distractor (PlanningPainter) on every frame."""
+        """WorldModelPolicy whose info dict goes through `edits` first, in order: the distractor
+        (PlanningPainter) on every frame, then the fovea centres (PlanningFovea)."""
 
-        def __init__(self, painter, **kw):
+        def __init__(self, edits, **kw):
             super().__init__(**kw)
-            self.painter = painter
+            self.edits = edits
 
         def get_action(self, info_dict, **kw):
-            return super().get_action(self.painter(info_dict), **kw)
+            for edit in self.edits:
+                info_dict = edit(info_dict)
+            return super().get_action(info_dict, **kw)
 
     def make_policy(painter=None):
         # A fresh planner per batch: the policy keeps internal state (planned-action
@@ -241,7 +248,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
             return swm.policy.RandomPolicy()
         solver = hydra.utils.instantiate(cfg.solver, model=model)
         kw = dict(solver=solver, config=swm.PlanConfig(**cfg.plan_config), process=process, transform=transform)
-        return PaintedPolicy(painter, **kw) if painter is not None else swm.policy.WorldModelPolicy(**kw)
+        edits = [e for e in (painter, PlanningFovea(fovea) if fovea is not None else None) if e is not None]
+        return PaintedPolicy(edits, **kw) if edits else swm.policy.WorldModelPolicy(**kw)
 
     # Same start-state sampling as eval.py.
     ep_col = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"

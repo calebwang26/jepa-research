@@ -40,6 +40,14 @@ data:
     size: 0.0714         # side as a fraction of the frame: 16 px on 224
     region: [0.0, 0.85, 1.0, 1.0]  # x0 y0 x1 y1 (fractions): the bottom band. Measured on all 2M Cube frames: no cube or gripper pixel below y = 0.82
     speed: 0.01          # drift: 0.5-1x this per recorded step (frameskip 5: up to 0.05 = 11 px per model step)
+  fovea:                 # I07 "look where you act" (fovea.py): a sharp crop around the robot's hand, same encoder. Run name -fovea
+    enabled: false
+    P: null              # 3x4 camera matrix, world metres -> pixels of the frame_px frame. Set per env (configs/cube.yaml)
+    frame_px: 224        # frame size P maps into
+    crop_px: 64          # crop side in frame pixels (64 of 224: the cube, ~10-15 px, becomes ~35-50 px after enlarging)
+    out_px: 224          # crop resampled to this before the encoder: 224 = 2x encoder compute; 112 = 1.25x
+    offset: [0.0, 0.0, 0.0]  # added to the hand position (metres) before projecting; 0 = look at the hand itself
+    column: proprio_effector_pos  # recording column with the hand position (the robot's own proprioception)
 
 loader:
   batch_size: 128
