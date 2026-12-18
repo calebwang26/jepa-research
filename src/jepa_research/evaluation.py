@@ -391,8 +391,11 @@ def block_probes(z: np.ndarray, targets: dict, episodes: np.ndarray, blocks: dic
 
 @torch.no_grad()
 def encode_frames_h5(model, h5_path, episodes, stride: int, img_size: int, device, batch: int = 256,
-                     columns=("observation", "privileged_block_0_pos", "privileged_block_0_yaw")) -> dict:
-    """Notes for every `stride`-th frame of the given episodes, plus true state columns."""
+                     columns=("observation", "privileged_block_0_pos", "privileged_block_0_yaw"),
+                     distractor=None) -> dict:
+    """Notes for every `stride`-th frame of the given episodes, plus true state columns.
+    distractor (distractor.Distractor, from the run's config): paint the same square the run
+    trained with, and also return its truth per frame (distractor_xy, distractor_rgb)."""
     import h5py
     import hdf5plugin  # noqa: F401
 
@@ -404,11 +407,22 @@ def encode_frames_h5(model, h5_path, episodes, stride: int, img_size: int, devic
         for c in columns:
             cols[c] = f[c][:][rows]  # small columns: read whole, then index
         px = f["pixels"]
+        dxy, drgb = [], []
         for i in range(0, len(rows), batch):
-            x = torch.from_numpy(px[rows[i : i + batch]]).to(device).permute(0, 3, 1, 2)
+            frames = px[rows[i : i + batch]]
+            if distractor is not None:
+                frames = frames.copy()
+                for e in np.unique(eps[i : i + batch]):
+                    m = eps[i : i + batch] == e
+                    frames[m], xy, rgb = distractor.apply(frames[m], int(e), rows[i : i + batch][m] - offs[e])
+                    dxy.append(xy)
+                    drgb.append(rgb)
+            x = torch.from_numpy(frames).to(device).permute(0, 3, 1, 2)
             x = prepare_pixels(x, img_size)
             out = model.encode({"pixels": x[:, None]})
             zs.append(out["emb"][:, 0].float().cpu())
+    if distractor is not None:
+        cols.update(distractor_xy=np.concatenate(dxy), distractor_rgb=np.concatenate(drgb))
     return {"z": torch.cat(zs).numpy(), "episode": eps, **cols}
 
 

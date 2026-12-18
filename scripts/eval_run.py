@@ -27,6 +27,7 @@ import torch  # noqa: E402
 from omegaconf import OmegaConf  # noqa: E402
 
 from jepa_research import evaluation as ev  # noqa: E402
+from jepa_research.distractor import Distractor  # noqa: E402
 
 
 def parse():
@@ -120,12 +121,16 @@ def main():
                 n_eps = len(f["ep_len"])
             eps = np.sort(np.random.default_rng(1).choice(n_eps, size=min(args.probe_episodes, n_eps), replace=False))
     d = None  # notes of the probe episodes: for the probes, and to fit the drift reader
+    distractor = Distractor.from_cfg(cfg)  # the run's own distractor (data.distractor), painted on its frames
 
     if not args.skip_probes:
         t0 = time.time()
-        d = ev.encode_frames_h5(model, h5, eps, args.probe_stride, cfg.img_size, device)
+        d = ev.encode_frames_h5(model, h5, eps, args.probe_stride, cfg.img_size, device, distractor=distractor)
         m.update(ev.note_health(d["z"]))
         targets = ev.probe_targets(d["observation"], d["privileged_block_0_pos"], d["privileged_block_0_yaw"])
+        if "distractor_xy" in d:  # I13 phase 2: how readable the distractor is (lower = dropped)
+            targets.update({f"distractor_{c}": d["distractor_xy"][:, i] for i, c in enumerate("xy")})
+            targets.update({f"distractor_{c}": d["distractor_rgb"][:, i] for i, c in enumerate("rgb")})
         readers = () if args.probe_readers == "none" else tuple(args.probe_readers.split(","))
         m.update(ev.run_probes(d["z"], targets, d["episode"], readers))
         m.update(ev.note_redundancy(d["z"], d["episode"], d["privileged_block_0_pos"], d["privileged_block_0_yaw"]))
@@ -183,7 +188,7 @@ def main():
         # episodes, scored on clips from the OTHER held-out episodes
         t0 = time.time()
         if d is None:
-            d = ev.encode_frames_h5(model, h5, eps, args.probe_stride, cfg.img_size, device)
+            d = ev.encode_frames_h5(model, h5, eps, args.probe_stride, cfg.img_size, device, distractor=distractor)
         read = ev.StateReader(d["z"], d["privileged_block_0_pos"], d["privileged_block_0_yaw"])
         state_eps = np.setdiff1d(val_eps, eps)
         if len(state_eps) == 0:
