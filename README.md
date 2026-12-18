@@ -455,3 +455,47 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - **Hypothesis under test (eval-only):** the gain comes through the planner's cost, not through more information: a part of the note that moves steadily along real trajectories leaves fewer wrong plans that look close to the goal. Test: the same model scored with the block masked out of the cost, alone, and up-weighted 2× and 4×, with `idm-s0` on the same dims as the control. Same idea as temporal-distance representations (VIP, HILP); no novelty claim.
   - **Seeds:** decided together with the full stack (`idm-slow-prog-s0`, trained, being scored). Whichever is ahead gets seeds 1 and 2.
 - **2026-12-18** **`idm-s0` budget check:** 77.0 at the default, 78.5 with twice the samples, 75.0 with twice the iterations (expert out-scores CEM in 16.5% → 6.5% of episodes). The budget question is closed for both arms; the planner stays at LeWM's default.
+- **2026-12-18** **I21 on `idm-s0`: IDM's notes carry the turn; plain's do not.** Same 200 held-out rows as `none-s0` above.
+
+  | | `idm-s0` | `none-s0` |
+  |---|---|---|
+  | head R², held-out | 0.75 | 0.61 |
+  | blind CEM, all / must / turn | 75.0 / 61.8 / 60.0 | 66.5 / 48.9 / 36.7 |
+  | head only, all / must / turn | 100 / 100 / 100 | 100 / 100 / 100 |
+  | head only, turn pose15 | **90.0** | **46.7** |
+  | CEM started at the head's plan, all (turn pose15) | 94.0 (96.7) | 96.0 (43.3) |
+  | episodes CEM loses against the head alone | 12 of 200, wins 0 | 8 of 200, wins 0 |
+
+  - **Reading:** the position task is solved by imitation from either note. The turn is where the notes differ: 90% against 47% within 15°. This is the direct evidence that what the encoder keeps limits turning, and that IDM is what puts yaw there. Blind CEM on these held-out rows agrees with the main set (IDM over plain +22 / −5, p = 0.0015).
+  - **CEM corrupts correct plans on both arms** (never wins, loses 8–12). The difference between arms is not significant, so arms are not ranked by it yet.
+  - **Caveats:** one seed per arm, 30 turn-needed rows. Controls still to run: a head on a randomly initialised encoder's notes, and a do-nothing policy.
+  - **Decision:** the head-only numbers (success, turn pose15) and the CEM-loss count are measured for every arm on these 200 rows, from a decode-once frame cache.
+- **2026-12-18** **Three-seed verdict on the corrected SUR (`surleaky`): it does not beat the bar.** Mean ± 95% CI; paired counts are episodes won / lost against the same seed's baseline, pooled over seeds.
+
+  | arm | all / must-move / turn | `pos_self_cm` k10 | yaw k10 |
+  |---|---|---|---|
+  | `idm` | 78.5 ± 6.6 / 65.6 ± 10.5 / 61.1 ± 15.8 | 2.4 ± 0.5 | 8.8 ± 4.2° |
+  | `idm-surleaky` | 73.0 ± 8.7 / 56.8 ± 13.9 / 47.9 ± 28.8 | 3.1 ± 0.3 | 11.5 ± 18.1° |
+  | `none` | 64.2 ± 8.1 / 42.7 ± 12.9 / 21.5 ± 3.0 | 1.5 ± 0.3 | 6.4 ± 0.7° |
+  | `none-surleaky` | 68.0 ± 6.9 / 48.8 ± 11.1 / 27.1 ± 10.4 | 1.7 ± 0.3 | 11.7 ± 1.7° |
+
+  - **On IDM: clearly worse.** +17 / −50 episodes (p = 1e-4), worse on every seed, with worse drift.
+  - **On plain: a real but small planning gain, with clearly worse drift.** +53 / −30 episodes (p = 0.015); seed intervals overlap; yaw drift 11.7° against 6.4°. By the project rule (better planning with worse drift is not a win) it has not won, and it is 10 points under IDM.
+  - **SUR on the predictor (`idm-surleakypred-s0`): 66.0**, clearly worse than IDM.
+  - **Evolution variants on IDM** (`evo`, `evoveto`, `evo75`, `rs`, `evospan`): 75.0–77.5, nothing measurable at seed 0.
+- **2026-12-18** **The nap's drift gain is specific to IDM (three seeds); "IDM pays in drift" is retired as a caveat.**
+
+  | | `pos_self_cm` k10 | yaw k10 | one-step latent error |
+  |---|---|---|---|
+  | IDM | 2.43 ± 0.52 (2.53 / 2.19 / 2.57) | 8.8 ± 4.2° | 0.0121 |
+  | IDM + nap | 1.09 ± 0.06 (1.11 / 1.08 / 1.06) | 3.2 ± 0.6° | 0.0056 |
+  | plain | 1.47 ± 0.33 | 6.4 ± 0.7° | 0.0040 |
+  | plain + nap (s0, s1; s2 pending) | 1.41 / 1.36 | 5.5° / 5.9° | 0.0037 / 0.0035 |
+
+  - In physical units a napped IDM dreams steadier than plain, with non-overlapping intervals on position and yaw. The latent one-step error stays higher for IDM + nap, but that is a distance in differently shaped note spaces, so the physical readers are the comparable numbers.
+  - Planning is unchanged by the nap on all three IDM seeds. **Decision:** a predictor-only epoch on a frozen encoder is the standard last step before any drift comparison between arms; drift alone is never reported as a gain.
+- **2026-12-18** **Controls and stacks scored.**
+  - **`idmshuf-s0` (IDM trained on another clip's actions): plain's level.** 63.5 against `none-s0`'s 64.0 (+7 / −8) and against `idm-s0` +2 / −29 (p = 4e-7); the rotation reader falls to 0.12 (IDM 0.62). IDM's gain needs the true action pairing.
+  - **Full stack `idm-slow-prog-s0`: 76.5 / 62.4 / 60.4**, level with `idm-s0` (+5 / −6) and behind `idm-prog-s0` (+2 / −9, p = 0.07). It keeps the persistence block's position-drift gain (`pos_self_cm` k10 2.01) but its yaw drift is worse (11.3° against 8.8°). The blocks do not add up.
+  - **`idm-body-cgate-s0`: 78.0 / 64.8 / 60.4**, nothing on planning at seed 0; yaw drift 5.9° against 9.0°.
+  - **Decision: seeds 1 and 2 for `idm-prog` only** (`cube-sigreg-idm-prog-s1`, `-s2`, launched 15:30 UTC), to be cancelled if the cost-weight test shows the block does nothing in the planner's cost. No seeds for the stack.
