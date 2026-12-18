@@ -177,15 +177,44 @@ class PlanningPainter:
         return out
 
 
+class ReachTracker:
+    """Records, per env and per env step, how close the gripper gets to the cube and whether it
+    touches it, from the World's info dict (proprio_effector_pos, privileged_block_0_pos,
+    proprio_gripper_contact: the same columns the dataset was recorded with). Diagnostic only:
+    the policy never sees it. Answers "did the planner reach the cube at all?"."""
+
+    def __init__(self, n: int):
+        self.min_cm = np.full(n, np.inf)
+        self.first_contact = np.full(n, -1)
+        self.t = 0
+
+    @staticmethod
+    def _last(info, key):
+        v = np.asarray(info[key], dtype=float)
+        return v[:, -1] if v.ndim == 3 else v  # (n, hist, d) -> (n, d)
+
+    def __call__(self, info: dict) -> None:
+        if "proprio_effector_pos" in info and "privileged_block_0_pos" in info:
+            d = 100 * np.linalg.norm(self._last(info, "proprio_effector_pos") - self._last(info, "privileged_block_0_pos"), axis=1)
+            self.min_cm = np.minimum(self.min_cm, d)
+        if "proprio_gripper_contact" in info:
+            c = self._last(info, "proprio_gripper_contact").reshape(len(self.min_cm), -1)[:, 0] > 0.5
+            self.first_contact[(self.first_contact < 0) & c] = self.t
+        self.t += 1
+
+
 def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 25,
                  cache_dir: str | None = None, dataset_name: str = "cube_single_expert",
-                 video_dir: Path | None = None, log=print, only=None, distractor=None) -> dict:
+                 video_dir: Path | None = None, log=print, only=None, distractor=None,
+                 budget: int | None = None, track: bool = False) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
     only: positions in the sampled list to run (default all). With `only`, every
     batch is filmed into video_dir/batch<b>/env_<i>.mp4; otherwise just the first.
     distractor: a distractor.Distractor (the run's own) to paint on the planner's observation and
-    goal images (PlanningPainter); None = clean frames."""
+    goal images (PlanningPainter); None = clean frames.
+    budget: env steps allowed per episode (default LeWM's 50). track: record per episode the
+    closest gripper-cube distance and the first contact step (ReachTracker; diagnostic)."""
     os.environ.setdefault("MUJOCO_GL", "egl")
     import hdf5plugin  # noqa: F401
     import hydra
@@ -204,6 +233,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
             f"eval.num_eval={num_eval}", f"seed={seed}", f"policy={policy}",
             f"eval.dataset_name={dataset_name}", f"+cache_dir={cache_dir}",
         ])
+    if budget is not None:
+        cfg.eval.eval_budget = int(budget)
     cfg.world.max_episode_steps = 2 * cfg.eval.eval_budget
     cfg.world.num_envs = batch
     transform = {"pixels": lewm_eval.img_transform(cfg), "goal": lewm_eval.img_transform(cfg)}
@@ -226,14 +257,16 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     class PaintedPolicy(swm.policy.WorldModelPolicy):
         """WorldModelPolicy that sees the distractor (PlanningPainter) on every frame."""
 
-        def __init__(self, painter, **kw):
+        def __init__(self, painter, tracker=None, **kw):
             super().__init__(**kw)
-            self.painter = painter
+            self.painter, self.tracker = painter, tracker
 
         def get_action(self, info_dict, **kw):
-            return super().get_action(self.painter(info_dict), **kw)
+            if self.tracker is not None:
+                self.tracker(info_dict)
+            return super().get_action(self.painter(info_dict) if self.painter is not None else info_dict, **kw)
 
-    def make_policy(painter=None):
+    def make_policy(painter=None, tracker=None):
         # A fresh planner per batch: the policy keeps internal state (planned-action
         # queue, frame history), and reusing it across batches lowered success
         # (68% -> 54% on the same 50 episodes).
@@ -241,7 +274,9 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
             return swm.policy.RandomPolicy()
         solver = hydra.utils.instantiate(cfg.solver, model=model)
         kw = dict(solver=solver, config=swm.PlanConfig(**cfg.plan_config), process=process, transform=transform)
-        return PaintedPolicy(painter, **kw) if painter is not None else swm.policy.WorldModelPolicy(**kw)
+        if painter is None and tracker is None:
+            return swm.policy.WorldModelPolicy(**kw)
+        return PaintedPolicy(painter, tracker, **kw)
 
     # Same start-state sampling as eval.py.
     ep_col = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
@@ -260,7 +295,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     if video_dir is not None:
         Path(video_dir).mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    succ, end_pos, end_yaw = [], [], []
+    succ, end_pos, end_yaw, reach_cm, first_contact = [], [], [], [], []
     pos = np.arange(len(idx)) if only is None else np.asarray(only, dtype=int)
     for b in range(0, len(pos), batch):
         sl = pos[b : b + batch]
@@ -268,7 +303,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         painter = None
         if distractor is not None and model is not None:
             painter = PlanningPainter(distractor, start[ep_col][sl], start["step_idx"][sl], cfg.eval.goal_offset_steps)
-        world.set_policy(make_policy(painter))
+        tracker = ReachTracker(len(sl)) if track and model is not None else None
+        world.set_policy(make_policy(painter, tracker))
         metrics = world.evaluate(
             dataset=dataset, start_steps=start["step_idx"][sl].tolist(), goal_offset=cfg.eval.goal_offset_steps,
             eval_budget=cfg.eval.eval_budget, episodes_idx=start[ep_col][sl].tolist(),
@@ -276,6 +312,9 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
             video=(Path(video_dir) / f"batch{b // batch}") if video_dir is not None and (b == 0 or only is not None) else None,
         )
         succ += list(np.asarray(metrics["episode_successes"]).astype(bool))
+        if tracker is not None:
+            reach_cm.append(tracker.min_cm.copy())
+            first_contact.append(tracker.first_contact.copy())
         p_end, y_end = final_cube_pose(world, len(sl), log)
         end_pos.append(p_end)
         end_yaw.append(y_end)
@@ -293,6 +332,9 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     end_pos, end_yaw = np.concatenate(end_pos), np.concatenate(end_yaw)
     out["final_dist_cm"] = 100 * np.linalg.norm(end_pos - g_pos, axis=1)
     out["final_yaw_err_deg"] = np.degrees(fold(end_yaw - g_yaw, np.pi / 2))
+    if reach_cm:
+        out["min_reach_cm"] = np.concatenate(reach_cm)
+        out["first_contact_step"] = np.concatenate(first_contact)
     return out
 
 

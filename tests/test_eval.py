@@ -549,3 +549,17 @@ def test_summary_lists_distractor_planning_next_to_clean(tmp_path):
     assert "| cube-sigreg-none-ddrift-s0 | 70 [" in md
     assert "| cube-sigreg-none-ddrift-s0 + distractor | 50 [" in md
     assert "| plan/distractor/all/success | 50.0 (n=1) |" in md
+
+
+def test_reach_tracker_records_closest_approach_and_first_contact():
+    from jepa_research.cube_planning import ReachTracker
+
+    tr = ReachTracker(2)
+    cube = np.array([[0.5, 0.0, 0.02], [0.4, 0.1, 0.02]])
+    for t, (ee, contact) in enumerate([([[0.5, 0.1, 0.02], [0.4, 0.3, 0.02]], [0, 0]),
+                                       ([[0.5, 0.02, 0.02], [0.4, 0.2, 0.02]], [1, 0]),
+                                       ([[0.5, 0.05, 0.02], [0.4, 0.2, 0.02]], [1, 0])]):
+        tr({"proprio_effector_pos": np.array(ee)[:, None], "privileged_block_0_pos": cube[:, None],
+            "proprio_gripper_contact": np.array(contact, float)[:, None, None]})
+    assert np.allclose(tr.min_cm, [2.0, 10.0])
+    assert tr.first_contact.tolist() == [1, -1]
