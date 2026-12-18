@@ -42,6 +42,12 @@ HEADLINE = [
     "pdrift/k1/pos_self_cm/model", "pdrift/k5/pos_self_cm/model", "pdrift/k10/pos_self_cm/model",
     "pdrift/k10/pos_self_cm/copy_last",
     "pdrift/k10/yaw_self_deg/model", "pdrift/k10/yaw_self_deg/copy_last",
+    # the dream along the EXECUTED plan (drift above follows the expert's actions): the model's predicted
+    # final cost of the plan an episode ends on vs the real final frame's cost (PlanAudit end of episode)
+    "plan/audit/end_q50/pred_median_failure", "plan/audit/end_q50/real_median_failure",
+    "plan/audit/end_q50/real_median_success",
+    "plan/audit/end_q75/failures", "plan/audit/end_q75/dream_wrong", "plan/audit/end_q75/aliasing",
+    "plan/audit/end_q75_turn_needed/dream_wrong", "plan/audit/end_q75_turn_needed/aliasing",
     "health/effective_rank", "health/dead_slots",
     "health/redundancy/slots_r2_gt_0.9", "health/redundancy/slots_r2_gt_0.99", "health/redundancy/pairs_corr_gt_0.9",
     "health/redundancy/pcs_90", "health/redundancy/pcs_99",
