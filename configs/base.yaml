@@ -93,11 +93,17 @@ sur:                     # brief Section 5; src/jepa_research/regularizers/sur.p
   m_ema: 0.99            # running-average factor for m in noise mode (ours)
   g_max: null            # growth ceiling; null = off until measured from the real simulator (5.5)
   lambda_init: 1.0       # starting weight of floor and growth (ours, GECO-style)
-  lambda_lr: 0.001       # eta in lambda <- max(0, lambda + eta * signal). Signal is in [-1, 1] per slot (relative floor), so lambda moves at most 1 per 1000 steps
+  lambda_lr: 0.001       # eta in lambda <- max(0, lambda + eta * signal): growth always, floor only with floor_lambda=signed. Signal is in [-1, 1] per slot, so lambda moves at most 1 per 1000 steps
+  floor_lambda: leaky    # lambda_f <- max(0, (1 - leak) * lambda_f + floor_lr * mean_i max(0, 1 - r_i/m)) (ours, 2026-12-17).
+                         # "signed" = the old rule; slots above the floor cancelled weak ones and lambda_f hit 0 by step ~4k on Cube
+  floor_lr: 0.01         # settles at floor_lr * shortfall / leak: <= 10, about 0.05-0.8 when replayed on Cube's logged shortfall
+  leak: 1.0e-3           # memory of ~1000 steps; lambda_f decays to 0 once no slot is short
   eps: 1.0e-3            # in g = r(k_max) / (r(1) + eps)
   check_every: 500       # steps between nudged-dream vs JVP checks, logged as sur/jvp_gap; 0 = off
 evo:                     # grounded fitness + slot reset; src/jepa_research/regularizers/evo.py
-  enabled: false         # needs aux_loss=idm (its head is the judge). All values below are ours
+  enabled: false         # needs aux_loss=idm (its head is the judge) unless detach_judge. All values below are ours
+  detach_judge: false    # true = evo trains its OWN judge on stop-gradient notes (no gradient into the encoder),
+                         # so it works with aux_loss=none. Run name -evodj. Tests selection instead of IDM's gradient
   n_slots: 16            # slots measured per step (null = all)
   batch_subset: 32       # clips per step used for the measurement
   fitness_ema: 0.9       # running average per slot, over the steps where it was sampled
@@ -105,7 +111,7 @@ evo:                     # grounded fitness + slot reset; src/jepa_research/regu
   min_skill: 0.2         # no selection until the judge explains this much action variance (R^2)
   patience: 2000         # steps in a row below the threshold before a slot may be reset
   interval: 500          # steps between reset rounds
-  max_resets: 2          # slots reset per round, at most
+  max_resets: 2          # slots reset per round, at most. 0 = measure only, never reset
   cooldown: 5000         # steps a reborn slot is safe
   stop_frac: 0.7         # no resets after this fraction of training (lr is falling to 0)
   dream_veto: false      # true = don't reset a slot the dream still uses. Use without SUR's floor

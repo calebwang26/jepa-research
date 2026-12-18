@@ -62,6 +62,15 @@ own measurement, r_i at horizon 1, taken on the current batch just before a rese
   SUR's floor pushes EVERY slot to be used by the dream, so together with the veto
   it tends to block all resets. Use the veto without the floor (sur off, or sur.m=0).
 
+Detached judge (detach_judge=true, run name "-evodj"): evo brings its OWN judge, an
+IDM head of the same shape trained on stop-gradient notes. Its loss trains the head
+only; the encoder never sees a gradient from it. So it works with aux_loss=none
+(plain SIGReg), and it asks the cleaner question: does selection (reset the slots the
+judge finds useless) do what IDM's gradient does? With aux_loss=idm the encoder is
+already pushed toward the action, and on Cube and Two-Room no slot stayed unfit
+(README, 2026-12-17). In this mode the term's loss is the judge's own training loss,
+not 0; fitness itself is still a measurement with no gradient.
+
 Known limits:
   - Without the veto, real but action-unrelated slots can be erased (see above).
     With it, junk the dream happens to use is kept: the veto is the model's own opinion.
@@ -138,6 +147,9 @@ class EvoTerm(LossTerm):
         stop_frac: float = 0.7,
         dream_veto: bool = False,
         veto_frac: float = 0.5,
+        detach_judge: bool = False,
+        action_dim: int | None = None,
+        judge_hidden: int = 256,
         seed: int = 0,
     ):
         super().__init__()
@@ -149,6 +161,16 @@ class EvoTerm(LossTerm):
         self.max_resets, self.cooldown = max_resets, cooldown
         self.last_reset_step = int(stop_frac * total_steps)
         self.dream_veto, self.veto_frac = dream_veto, veto_frac
+        self.detach_judge = detach_judge
+        if detach_judge:
+            if action_dim is None:
+                raise ValueError("detach_judge needs action_dim (the packed action size)")
+            from .aux import IDMHead  # evo's own judge: same shape as the IDM term's head
+            # own RNG for its init: drawing from the global stream would shift SIGReg's random
+            # projections, so the arm would differ from plain SIGReg before evo did anything
+            with torch.random.fork_rng(devices=[]):
+                torch.manual_seed(seed + 7919)
+                self.judge = IDMHead(embed_dim, action_dim, judge_hidden)
 
         # all selection state is buffers: saved with checkpoints, never trained
         D = embed_dim
@@ -162,9 +184,10 @@ class EvoTerm(LossTerm):
         self.gen = torch.Generator().manual_seed(seed)  # own RNG: doesn't shift other randomness
 
     # ---------------------------------------------------------------- 1. fitness
-    @staticmethod
-    def _judge(fwd: Forward) -> nn.Module:
-        idm = fwd.terms.get("idm")
+    def _judge(self, fwd: Forward | None = None, terms: dict | None = None) -> nn.Module:
+        if self.detach_judge:
+            return self.judge
+        idm = (fwd.terms if fwd is not None else terms).get("idm")
         if idm is None:
             raise ValueError("evo needs the IDM head as its judge: set aux_loss=idm")
         return idm.head
@@ -189,8 +212,20 @@ class EvoTerm(LossTerm):
         err = (guess[:N] - action).pow(2).sum(dim=-1).mean().sqrt() / scale
         return f, err
 
+    def isolated_params(self) -> list[nn.Parameter]:
+        # the detached judge must not even rescale the model's step through the shared clip
+        return list(self.judge.parameters()) if self.detach_judge else []
+
+    def judge_loss(self, fwd: Forward) -> torch.Tensor:
+        """The detached judge's own training loss: the IDM encoder term on stop-gradient notes,
+        mean squared error on the z-scored action (same scale as idm/enc_loss, ~1 - R^2)."""
+        emb, act = fwd.emb.detach(), fwd.action.float()
+        guess = self.judge(emb[:, :-1], emb[:, 1:])
+        return torch.nn.functional.mse_loss(guess.float(), act[:, : emb.size(1) - 1])
+
     def forward(self, model, fwd: Forward):
         head = self._judge(fwd)
+        loss = self.judge_loss(fwd) if self.detach_judge else fwd.emb.new_zeros(())
         if self.training:  # validation only reports; it must not steer selection
             b = min(fwd.emb.size(0), self.batch_subset or fwd.emb.size(0))
             emb = fwd.emb[:b].detach().float()
@@ -201,7 +236,10 @@ class EvoTerm(LossTerm):
                     head, emb[:, :-1].flatten(0, 1), emb[:, 1:].flatten(0, 1), act.flatten(0, 1), slots
                 )
             self._update(slots.to(f.device), f, err)
-        return {"loss": fwd.emb.new_zeros(()), **self._logs()}
+        logs = {"loss": loss, **self._logs()}
+        if self.detach_judge:
+            logs["judge_loss"] = loss.detach()
+        return logs
 
     # ---------------------------------------------------------------- 2. selection
     def skill(self) -> torch.Tensor:
@@ -244,12 +282,12 @@ class EvoTerm(LossTerm):
     # ---------------------------------------------------------------- 3. variation
     @torch.no_grad()
     def edit_weights(self, ctx: StepContext) -> list[dict]:
-        if ctx.step % self.interval or ctx.step > self.last_reset_step:
-            return []
+        if not self.max_resets or ctx.step % self.interval or ctx.step > self.last_reset_step:
+            return []  # max_resets=0: measure only (scripts/slot_census.py reads the result)
         condemned = self.condemned()
         if not condemned:
             return []
-        head = ctx.terms["idm"].head
+        head = self._judge(terms=ctx.terms)
         hidden = self._projector_hidden(ctx)
         z = _last_linear(ctx.model.projector, self.D, "model.projector")(hidden)
         typical_std = z.std(dim=0).median()
@@ -333,18 +371,24 @@ class EvoTerm(LossTerm):
             tgt.weight[row], tgt.bias[row] = W[row], bias[row]
 
 
-def build_evo(cfg: DictConfig, total_steps: int) -> list[LossTerm]:
-    """evo.enabled=false -> no term. Otherwise one EvoTerm from cfg.evo."""
+def build_evo(cfg: DictConfig, total_steps: int, action_dim: int | None = None) -> list[LossTerm]:
+    """evo.enabled=false -> no term. Otherwise one EvoTerm from cfg.evo.
+    action_dim: the packed action size, needed for the detached judge."""
     e = cfg.get("evo")
     if e is None or not e.get("enabled", False):
         return []
-    if cfg.aux_loss != "idm":
+    if e.get("detach_judge"):
+        if cfg.num_preds != 1:
+            raise ValueError("evo's judge assumes num_preds == 1 (one action chunk between z_t and z_{t+1})")
+    elif cfg.aux_loss != "idm":
         raise ValueError(f"evo.enabled=true needs aux_loss=idm (the IDM head is the judge), got {cfg.aux_loss!r}")
     s = cfg.get("sur")
     if e.get("dream_veto") and s is not None and s.get("enabled") and s.m != 0:
         warnings.warn("evo.dream_veto with SUR's floor on: the floor makes the dream use every slot, so the "
                       "veto may block all resets. Set sur.m=0 (keeps the growth ceiling) or sur.enabled=false.")
     kw = {k: v for k, v in e.items() if k != "enabled"}
+    if kw.get("detach_judge"):
+        kw.update(action_dim=action_dim, judge_hidden=cfg.idm.hidden)
     return [EvoTerm(cfg.embed_dim, total_steps, seed=cfg.seed, **kw)]
 
 

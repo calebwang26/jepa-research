@@ -74,3 +74,8 @@ class LossTerm(nn.Module):
 
     def edit_weights(self, ctx: StepContext) -> list[dict]:
         return []
+
+    def isolated_params(self) -> list[nn.Parameter]:
+        """Parameters that must not influence the model at all, not even through the shared
+        gradient-norm clip (e.g. evo's detached judge). The trainer clips them as their own group."""
+        return []

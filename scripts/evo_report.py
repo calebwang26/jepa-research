@@ -33,11 +33,18 @@ def drop_replayed(df: pd.DataFrame) -> pd.DataFrame:
     return df[df["step"] < run.map(cut)].reset_index(drop=True)
 
 
+def judge_column(df: pd.DataFrame, run: Path) -> str:
+    """The judge's error column: the IDM term's, or evo's own detached judge (evo.detach_judge)."""
+    for c in (LOSS, "evo/judge_loss"):
+        if c in df:
+            return c
+    raise SystemExit(f"{run}: no {LOSS} column, so this run has no IDM judge (aux_loss=idm)")
+
+
 def judge_table(run: Path, bins: int) -> pd.DataFrame:
     df = drop_replayed(pd.read_csv(run / "train.csv"))
-    if LOSS not in df:
-        raise SystemExit(f"{run}: no {LOSS} column, so this run has no IDM judge (aux_loss=idm)")
-    df["R2"] = 1 - df[LOSS]
+    col = judge_column(df, run)
+    df["R2"] = 1 - df[col]
     if len(df) > bins:
         df["bin"] = pd.cut(df["step"], bins, labels=False)
     else:
@@ -48,6 +55,11 @@ def judge_table(run: Path, bins: int) -> pd.DataFrame:
 
 
 def report(run: Path, bins: int = 12) -> str:
+    if not run.is_dir():
+        raise SystemExit(f"{run}: no such run folder")
+    log = run / "train.csv"
+    if not log.exists() or log.stat().st_size == 0:  # just started, or not copied over yet
+        return f"== {run.name}\n\nNo data yet (no train.csv, or it is empty)."
     cfg = OmegaConf.load(run / "config.yaml") if (run / "config.yaml").exists() else OmegaConf.create()
     gate = OmegaConf.select(cfg, "evo.min_skill", default=0.2)
     t = judge_table(run, bins)
@@ -57,7 +69,7 @@ def report(run: Path, bins: int = 12) -> str:
     if (run / "val.csv").exists():
         val = drop_replayed(pd.read_csv(run / "val.csv"))
         out += ["Validation (unseen episodes):"]
-        out += [f"  step {int(s)}: R2 {1 - v:.3f}" for s, v in zip(val["step"], val[LOSS])]
+        out += [f"  step {int(s)}: R2 {1 - v:.3f}" for s, v in zip(val["step"], val[judge_column(val, run)])]
     else:
         out += ["Validation: none yet (written at the end of each epoch)."]
     out += ["", f"Latest bin: R2 {last:.3f}, {'ABOVE' if last >= gate else 'BELOW'} evo's gate of {gate}."]
