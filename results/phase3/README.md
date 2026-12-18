@@ -121,6 +121,30 @@ Distances are in units of the model's own one-step error, so arms with different
 - 34 of the 200 episodes are knife-edge: they succeed with some seeds and fail with others.
 - So a single planning score still carries about ±2–3 points of luck. Planning differences smaller than that, between two single-seed runs, are noise.
 
+**Knife-edge vs always-fail (idm-s0, three planner seeds).**
+
+| | episodes | dream-vs-reality gap after one block (median) | expert's plan scores better than CEM's |
+|---|---|---|---|
+| always succeed | 133 | 4.4 | 8% |
+| knife-edge (flip between seeds) | 34 | 4.9 | 29% |
+| always fail | 33 | 10.7 | 39% |
+
+- Knife-edge episodes look like successes to the model: its dream stays about as accurate. Whether they succeed is down to the planner's luck.
+- The 33 always-fail episodes are the ones that say something about the model: there the planner's plan leaves the dream about 2.4x faster.
+- The gap column comes from the audit run, a single planner draw, in the model's raw note units.
+
+**Three sources of planning noise, and what each fix does.**
+
+1. **Planner luck:** about 1 point (SD) on idm-s0. Removed between reruns by episode seeding; averaging several planner seeds would shrink it further.
+2. **Which episodes we test on:** about 2.9 points (standard error at 78% success over 200 episodes).
+   - When two models are compared on the same 200 episodes, only the episodes where they disagree count: about 2 points at 200 episodes, about 1.2 at 600.
+   - So the rescoring pass plans **600 episodes** (one planner seed) for the baselines and key arms.
+   - The first 200 are exactly today's episodes, so every earlier table stays a subset and comparable (`plan/first200/*`).
+   - Turn-needed episodes triple, from 48 to about 144.
+3. **Which training seed we got:** IDM 75.5 / 80.5 / 79.5, SD 2.6 points.
+   - This one dominates the headline ± over three training seeds (the 95% multiplier is 4.3 when n = 3).
+   - **More planning episodes will not shrink the headline interval much; only more training seeds do.**
+
 These numbers are now computed for every scored run (`plan/audit/*` in metrics.json, five of them in summary.md):
 - `plan/audit/expert_rank`: the share of episodes where the expert's plan beats CEM's on the model's own cost. Higher means the model ranks the true plan better.
 - `plan/audit/gap_k1_over_onestep_failure`: how far reality leaves the dream after the first block on failed episodes.

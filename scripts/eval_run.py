@@ -46,7 +46,7 @@ def parse():
     ap.add_argument("--skip-probes", action="store_true")
     ap.add_argument("--skip-drift", action="store_true")
     ap.add_argument("--skip-planning", action="store_true")
-    ap.add_argument("--plan-seeding", choices=["batch", "episode"], default="batch",
+    ap.add_argument("--plan-seeding", choices=["batch", "episode"], default="episode",
                     help="batch = LeWM's CEM seeding (depends on batch composition); episode = per episode and step")
     ap.add_argument("--cem-seed", type=int, default=None, help="with --plan-seeding episode: another replay of the same episodes")
     ap.add_argument("--no-audit", action="store_true", help="skip PlanAudit (expert vs CEM cost, executed-plan dream gap)")
@@ -64,6 +64,9 @@ def parse():
     ap.add_argument("--drift-batch", type=int, default=32)
     ap.add_argument("--plan-episodes", type=int, default=200)
     ap.add_argument("--plan-seed", type=int, default=42)
+    ap.add_argument("--plan-extra", type=int, default=0,
+                    help="plan this many more episodes after the usual --plan-episodes (first ones unchanged); "
+                         "plan/* then covers all, plan/first<N>/* the usual N")
     ap.add_argument("--plan-batch", type=int, default=25)
     ap.add_argument("--plan-fovea-goal-current", action="store_true",
                     help="fovea runs (I07): also plan with the goal crop centred on the CURRENT hand instead of "
@@ -244,7 +247,7 @@ def main():
               + f" ({result['seconds']['state_drift']:.0f}s)", flush=True)
 
     if not args.skip_planning:
-        from jepa_research.cube_planning import (planner_cache_dir, run_planning, summarize, summarize_audit,
+        from jepa_research.cube_planning import (planner_cache_dir, run_planning, subset_result, summarize, summarize_audit,
                                                  write_episodes_csv)
 
         if args.hf:
@@ -259,10 +262,16 @@ def main():
         res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                            args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
                            log=lambda s: print(s, flush=True), fovea=fovea, audit=not args.no_audit,
-                           seeding=args.plan_seeding, cem_seed=args.cem_seed)
+                           seeding=args.plan_seeding, cem_seed=args.cem_seed, extra_eval=args.plan_extra)
         write_episodes_csv(res, out / "planning_episodes.csv")
         m.update(summarize(res["success"], res))
         m.update(summarize_audit(res))
+        result["plan_seeding"] = {"seeding": args.plan_seeding, "cem_seed": args.cem_seed, "extra": args.plan_extra}
+        if args.plan_extra:
+            first = subset_result(res, res["position"] < args.plan_episodes)
+            pre = f"plan/first{args.plan_episodes}/"
+            m.update({pre + k[len("plan/"):]: v for k, v in summarize(first["success"], first).items()})
+            m.update({pre + k[len("plan/"):]: v for k, v in summarize_audit(first).items()})
         if "plan/audit/expert_rank" in m:
             print(f"[eval] audit: expert plan beats CEM's in {m['plan/audit/expert_rank']:.0%} of episodes; "
                   f"expert cost = {m['plan/audit/cost_expert_over_onestep']:.1f}x one-step error; CEM plan's "

@@ -214,6 +214,26 @@ class ReachTracker:
         self.t += 1
 
 
+def read_rows(dataset, idx) -> dict:
+    """dataset.get_row_data for any order of rows: reads in increasing order (h5 fancy indexing needs it),
+    returns the rows in the order of idx."""
+    idx = np.asarray(idx)
+    order = np.argsort(idx, kind="stable")
+    if (order == np.arange(len(idx))).all():
+        return dataset.get_row_data(idx)
+    data = dataset.get_row_data(idx[order])
+    inv = np.empty_like(order)
+    inv[order] = np.arange(len(order))
+    return {k: (np.asarray(v)[inv] if np.ndim(v) and len(v) == len(idx) else v) for k, v in data.items()}
+
+
+def subset_result(res: dict, keep) -> dict:
+    """The rows `keep` (bool mask over episodes) of a run_planning result, for summarize/summarize_audit."""
+    keep = np.asarray(keep, bool)
+    n = len(keep)
+    return {k: (np.asarray(v)[keep] if np.ndim(v) and len(v) == n else v) for k, v in res.items()}
+
+
 def episode_seed(base: int, episode: int, start_step: int, step: int) -> int:
     """A 63-bit seed from (base seed, which episode and start, which env step): the same for an
     episode whatever batch it lands in or which other episodes replan with it."""
@@ -466,7 +486,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                  video_dir: Path | None = None, log=print, only=None, distractor=None, fovea=None,
                  budget: int | None = None, track: bool = False, audit: bool = False,
                  seeding: str = "batch", cem_seed: int | None = None, solver_overrides: dict | None = None,
-                 oracle_init: bool = False) -> dict:
+                 oracle_init: bool = False, extra_eval: int = 0) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
     only: positions in the sampled list to run (default all). With `only`, every
@@ -478,6 +498,11 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     the goal row's RECORDED hand position (PlanningFovea).
     budget: env steps allowed per episode (default LeWM's 50). track: record per episode the
     closest gripper-cube distance and the first contact step (ReachTracker; diagnostic).
+    extra_eval: plan `extra_eval` more episodes AFTER the usual `num_eval`. The first `num_eval` are drawn
+    exactly as without it (positions 0..num_eval-1 are the same start/goal pairs); the extra ones come from a
+    separate generator, never repeat those rows, and take positions num_eval.. (sorted among themselves).
+    With seeding='episode' every episode's outcome is independent of the others, so the first num_eval
+    results equal a plain num_eval run's.
     oracle_init: NOT A SCORE. CEM starts each episode from the expert's recorded plan (OracleInit): an
     upper bound for better search on the same model.
     solver_overrides: e.g. {"num_samples": 600, "topk": 60} or {"n_steps": 60}: CEM budget checks.
@@ -582,8 +607,14 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     valid = np.nonzero(dataset.get_col_data("step_idx") <= np.array([max_start[e] for e in rows_ep]))[0]
     g = np.random.default_rng(cfg.seed)
     idx = np.sort(valid[g.choice(len(valid) - 1, size=cfg.eval.num_eval, replace=False)])
-    start = dataset.get_row_data(idx)
-    goal = dataset.get_row_data(idx + cfg.eval.goal_offset_steps)
+    if extra_eval:
+        if seeding != "episode":
+            raise ValueError("extra_eval needs seeding='episode' (otherwise the first num_eval results change)")
+        pool = np.setdiff1d(valid[: len(valid) - 1], idx)  # the same range the first draw used, minus its rows
+        g2 = np.random.default_rng([int(cfg.seed), 1])
+        idx = np.concatenate([idx, np.sort(g2.choice(pool, size=int(extra_eval), replace=False))])
+    start = read_rows(dataset, idx)
+    goal = read_rows(dataset, idx + cfg.eval.goal_offset_steps)
 
     # Batches: each episode is a separate simulator process, and 200 at once exhausted
     # a 16 GB machine. Each batch gets a fresh World and policy.

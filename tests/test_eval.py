@@ -746,3 +746,31 @@ def test_oracle_init_feeds_expert_plan_once():
     assert seen[0] is None
     assert torch.equal(seen[1], torch.from_numpy(plan))
     assert torch.equal(seen[2], torch.ones(2, 5, 25))
+
+
+def test_read_rows_restores_order():
+    import numpy as np
+
+    from jepa_research.cube_planning import read_rows
+
+    class DS:
+        def get_row_data(self, idx):
+            idx = np.asarray(idx)
+            assert (np.diff(idx) > 0).all(), "h5-style: increasing rows only"
+            return {"x": idx * 10, "y": np.stack([idx, -idx], 1), "name": "cube"}
+
+    got = read_rows(DS(), [5, 1, 9, 3])
+    assert got["x"].tolist() == [50, 10, 90, 30]
+    assert got["y"][:, 1].tolist() == [-5, -1, -9, -3]
+    assert got["name"] == "cube"
+
+
+def test_subset_result_slices_per_episode_arrays_only():
+    import numpy as np
+
+    from jepa_research.cube_planning import subset_result
+
+    res = {"success": np.array([1, 0, 1, 1]), "position": np.arange(4), "seconds": 12.0,
+           "gap_k1": np.array([1.0, 2.0, 3.0, 4.0])}
+    s = subset_result(res, res["position"] < 2)
+    assert s["success"].tolist() == [1, 0] and s["gap_k1"].tolist() == [1.0, 2.0] and s["seconds"] == 12.0
