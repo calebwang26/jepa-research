@@ -12,6 +12,10 @@ cube-sigreg-idm-s2-sleep
 cube-sigreg-idm-s2-nap
 cube-sigreg-none-ddrift-s0
 cube-sigreg-idm-ddrift-s0
+cube-sigreg-idm-fovea-s0
+cube-sigreg-idm-body-cgate-s0
+cube-sigreg-none-ring-s0
+cube-sigreg-idm-ring-s0
 cube-sigreg-none-surleaky-s0
 cube-sigreg-none-surleaky-s1
 cube-sigreg-none-surleaky-s2
