@@ -133,6 +133,14 @@ evo:                     # grounded fitness + slot reset; src/jepa_research/regu
   # rebirth: span = residual-aimed AND outside the top-PC span of the other slots (a new axis; run name -evospan)
   followup: 1000         # span: re-measure each reborn slot's out-of-span share this many steps after its birth
   span_frac: 0.99        # span: "the span" = top principal directions holding this share of the variance
+streams:                 # I13: fixed blocks of the note, each with its own grounded job (ours); streams.py
+  slow:                  # S2 persistence block: variance-normalised slowness on these dims only. Run name -slow
+    enabled: false
+    range: [-24, 0]      # half-open [lo, hi); negatives count from the end ([-24, 0] = last 24 of 192 = 1/8,
+                         # as in Slow SVReg 2611.35007). Saved as explicit [lo, hi] in config.yaml. Never trained
+    weight: 0.1          # matches the prediction loss's pull on the encoder: ratio 0.06 fresh, 0.17 trained
+                         # (Two-Room, scripts/stream_grad_norms.py); 0.1 is between. Not swept
+    eps: 1.0e-4          # in E[dz^2] / (Var + eps); matters only if a dim's variance nearly vanishes
 
 wandb:
   enabled: false
