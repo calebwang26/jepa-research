@@ -46,6 +46,9 @@ from .regularizers import (
     build_sur,
 )
 from .distractor import run_suffix as distractor_suffix
+from .fovea import cls_features
+from .fovea import enabled as fovea_enabled
+from .fovea import run_suffix as fovea_suffix
 from .regularizers.streams import build_streams, resolve_streams, run_suffix
 from .runlog import RunLog
 
@@ -80,7 +83,8 @@ def load_config(args: list[str]) -> DictConfig:
         aux = cfg.aux_loss + ("shuf" if cfg.aux_loss == "idm" and cfg.idm.get("shuffle_actions") else "")
         dis = distractor_suffix(cfg)  # I13 phase 2: -dfixed, -ddrift, -dflicker
         roll = f"-roll{rollout_k(cfg)}" if rollout_k(cfg) > 1 else ""  # dreaming while awake: -roll3
-        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{aux}{run_suffix(cfg)}{roll}{sur}{evo}{rs}{dis}-s{cfg.seed}"
+        fov = fovea_suffix(cfg)  # I07 look where you act: -fovea
+        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{aux}{run_suffix(cfg)}{roll}{sur}{evo}{rs}{dis}{fov}-s{cfg.seed}"
     return cfg
 
 
@@ -152,6 +156,26 @@ def check_rollout(cfg: DictConfig) -> None:
             raise ValueError(f"rollout.k > 1 with {what} is not supported yet (refused rather than guessed)")
 
 
+def check_fovea(cfg: DictConfig) -> None:
+    """I07 fovea: refuse the combinations whose code paths encode frames without a fovea centre,
+    rather than silently training a different model. Works with: idm/bc, SUR, streams (slow and
+    prog), rollout.k > 1 (every frame of the longer clip carries its centre), surprise weights,
+    the distractor (painted on the raw frame in the reader, before the model cuts the crop, so the
+    fovea sees the square whenever it is near the hand, exactly as the full frame does)."""
+    if not fovea_enabled(cfg):
+        return
+    if cfg.data.get("reader", "frames") != "frames":
+        raise ValueError("data.fovea needs data.reader=frames (it adds each frame's hand position, fovea_xy)")
+    if cfg.data.fovea.get("P") is None:
+        raise ValueError("data.fovea.enabled needs data.fovea.P, the camera matrix (set in configs/cube.yaml)")
+    if cfg.anti_collapse == "ema_target":
+        raise ValueError("data.fovea with anti_collapse=ema_target is not supported: the EMA copy encodes "
+                         "pixels without the fovea (refused rather than guessed)")
+    if OmegaConf.select(cfg, "evo.enabled"):
+        raise ValueError("data.fovea with evo is not supported: evo re-encodes frames through the bare encoder "
+                         "(refused rather than guessed)")
+
+
 class _PlannerNorm:
     """BatchNorm in the predictor head on its running statistics (what the planner uses),
     without updating them; dropout untouched. For the dream steps of the rollout loss."""
@@ -185,9 +209,14 @@ def jepa_forward(model, batch: dict, cfg: DictConfig, ema: EMATarget | None = No
             raise ValueError("streams.prog needs the later frame (pixels_later, later_dt) in every batch")
         T = pixels.size(1)
         batch["pixels"] = torch.cat([pixels, batch["pixels_later"]], dim=1)
+        fov = batch.get("fovea_xy")
+        if fov is not None:  # I07: the later frame's own fovea centre
+            batch["fovea_xy"] = torch.cat([fov, batch["fovea_xy_later"]], dim=1)
         out = model.encode(batch)
         out["emb"], later = out["emb"][:, :T], out["emb"][:, T:]
         batch["pixels"] = pixels
+        if fov is not None:
+            batch["fovea_xy"] = fov
     else:
         out = model.encode(batch)
     emb, act_emb = out["emb"], out["act_emb"]
@@ -279,6 +308,7 @@ class Trainer:
     def __init__(self, cfg: DictConfig, data=None, run_dir: Path | None = None):
         self.cfg = cfg
         check_rollout(cfg)
+        check_fovea(cfg)
         seed_everything(cfg.seed, cfg.deterministic)
         self.device = pick_device(cfg.trainer.device)
         self.amp = cfg.trainer.precision == "bf16"
@@ -367,7 +397,9 @@ class Trainer:
             batch = self.to_device(batch)
             with self.autocast():
                 _, logs = compute_losses(self.model, list(self.terms), batch, self.cfg, self.ema)
-                cls = self.model.encoder(batch["pixels"][:, 0].float(), interpolate_pos_encoding=True).last_hidden_state[:, 0]
+                # cls = what the projector reads: the CLS token, or [CLS_full, CLS_fovea] with I07's fovea
+                xy = batch["fovea_xy"][:, 0] if "fovea_xy" in batch else None
+                cls = cls_features(self.model, batch["pixels"][:, 0].float(), xy)
                 z = self.model.projector(cls)
             bsz = batch["pixels"].size(0)
             for k, v in logs.items():

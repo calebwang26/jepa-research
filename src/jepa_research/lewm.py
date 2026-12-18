@@ -51,6 +51,13 @@ def model_config(cfg: DictConfig, action_dim: int) -> DictConfig:
         }
     )
     scope.model.action_encoder.input_dim = cfg.data.dataset.frameskip * action_dim
+    fov = (cfg.get("data") or {}).get("fovea")
+    if fov and fov.get("enabled"):
+        # I07 (fovea.py): LeWM's JEPA plus a foveal second view through the same encoder. The
+        # projector reads [CLS_full, CLS_fovea], so only its first layer gets wider.
+        scope.model._target_ = "jepa_research.fovea.FoveaJEPA"
+        scope.model.projector.input_dim = 2 * int(cfg.embed_dim)
+        scope.model.crop_px, scope.model.frame_px, scope.model.out_px = int(fov.crop_px), int(fov.frame_px), int(fov.out_px)
     scope.model = OmegaConf.merge(scope.model, cfg.get("model") or {})
     resolved = OmegaConf.to_container(scope, resolve=True)["model"]
     return OmegaConf.create(resolved)
