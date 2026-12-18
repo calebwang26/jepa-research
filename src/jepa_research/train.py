@@ -45,6 +45,7 @@ from .regularizers import (
     build_evo,
     build_sur,
 )
+from .regularizers.streams import build_streams, resolve_streams, run_suffix
 from .runlog import RunLog
 
 BASE_CONFIG = REPO_ROOT / "configs" / "base.yaml"
@@ -60,6 +61,7 @@ def load_config(args: list[str]) -> DictConfig:
             cfg = OmegaConf.merge(cfg, OmegaConf.load(a))
         else:
             cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist([a]))
+    resolve_streams(cfg)  # block ranges -> explicit [lo, hi], so the saved config.yaml names exact dims
     if not cfg.get("run_name"):
         sur = "-sur" if cfg.get("sur") and cfg.sur.get("enabled") else ""
         if sur and cfg.sur.get("detach_notes"):
@@ -75,7 +77,7 @@ def load_config(args: list[str]) -> DictConfig:
             evo += "veto"
         rs = "-rs" if cfg.get("surprise") and cfg.surprise.get("enabled") else ""
         aux = cfg.aux_loss + ("shuf" if cfg.aux_loss == "idm" and cfg.idm.get("shuffle_actions") else "")
-        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{aux}{sur}{evo}{rs}-s{cfg.seed}"
+        cfg.run_name = f"{cfg.env_name}-{cfg.anti_collapse}-{aux}{run_suffix(cfg)}{sur}{evo}{rs}-s{cfg.seed}"
     return cfg
 
 
@@ -174,6 +176,9 @@ def compute_losses(model, terms: list[LossTerm], batch, cfg, ema=None, rank: boo
         z = fwd.emb.detach().flatten(0, 1)
         logs["z_eff_rank_batch"] = effective_rank(z)
         logs["z_pcs99_batch"] = n_components(z, 0.99)  # directions holding 99% of the variance
+        for term in terms:  # stream blocks: effective rank of the block and of the rest of the note
+            if hasattr(term, "rank_logs"):
+                logs.update({f"{term.name}/{k}": v for k, v in term.rank_logs(z).items()})
     return total, logs
 
 
@@ -198,7 +203,7 @@ class Trainer:
         self.model = build_model(self.model_cfg).to(self.device)
         packed_action = cfg.data.dataset.frameskip * self.data.action_dim
         anti_terms, self.ema = build_anti_collapse(cfg, self.model, self.total_steps)
-        terms = anti_terms + build_aux(cfg, packed_action) + build_sur(cfg)
+        terms = anti_terms + build_aux(cfg, packed_action) + build_streams(cfg) + build_sur(cfg)
         terms += build_evo(cfg, self.total_steps, packed_action)
         self.terms = torch.nn.ModuleList(terms).to(self.device)
         if self.ema is not None:

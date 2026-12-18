@@ -16,6 +16,7 @@ ARMS = {
     "sigreg+idm": ["aux_loss=idm"],
     "sigreg+idmshuf": ["aux_loss=idm", "idm.shuffle_actions=true"],
     "sigreg+bc": ["aux_loss=bc"],
+    "sigreg+idm+slow": ["aux_loss=idm", "streams.slow.enabled=true"],
     "ema_target": ["anti_collapse=ema_target"],
     "sigreg+idm+sur": ["aux_loss=idm", "sur.enabled=true", "sur.m=0.5", "sur.check_every=0"],
     # every slot counts as unfit, so resets really fire before and after the crash
