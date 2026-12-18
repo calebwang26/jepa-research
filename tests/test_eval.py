@@ -563,3 +563,12 @@ def test_reach_tracker_records_closest_approach_and_first_contact():
             "proprio_gripper_contact": np.array(contact, float)[:, None, None]})
     assert np.allclose(tr.min_cm, [2.0, 10.0])
     assert tr.first_contact.tolist() == [1, -1]
+
+
+def test_reach_tracker_reads_the_env_info_key_names():
+    from jepa_research.cube_planning import ReachTracker
+
+    tr = ReachTracker(1)
+    tr({"proprio/effector_pos": np.array([[[0.5, 0.03, 0.02]]]), "privileged/block_0_pos": np.array([[[0.5, 0.0, 0.02]]]),
+        "proprio/gripper_contact": np.array([[[1.0]]])})
+    assert np.allclose(tr.min_cm, [3.0]) and tr.first_contact.tolist() == [0]

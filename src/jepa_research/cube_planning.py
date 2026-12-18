@@ -193,12 +193,21 @@ class ReachTracker:
         v = np.asarray(info[key], dtype=float)
         return v[:, -1] if v.ndim == 3 else v  # (n, hist, d) -> (n, d)
 
+    @staticmethod
+    def _key(info, name):  # the env's info says proprio/effector_pos, the dataset proprio_effector_pos
+        for k in (name, name.replace("_", "/", 1)):
+            if k in info:
+                return k
+        return None
+
     def __call__(self, info: dict) -> None:
-        if "proprio_effector_pos" in info and "privileged_block_0_pos" in info:
-            d = 100 * np.linalg.norm(self._last(info, "proprio_effector_pos") - self._last(info, "privileged_block_0_pos"), axis=1)
+        ee, cube, contact = (self._key(info, n) for n in ("proprio_effector_pos", "privileged_block_0_pos",
+                                                           "proprio_gripper_contact"))
+        if ee and cube:
+            d = 100 * np.linalg.norm(self._last(info, ee) - self._last(info, cube), axis=1)
             self.min_cm = np.minimum(self.min_cm, d)
-        if "proprio_gripper_contact" in info:
-            c = self._last(info, "proprio_gripper_contact").reshape(len(self.min_cm), -1)[:, 0] > 0.5
+        if contact:
+            c = self._last(info, contact).reshape(len(self.min_cm), -1)[:, 0] > 0.5
             self.first_contact[(self.first_contact < 0) & c] = self.t
         self.t += 1
 
