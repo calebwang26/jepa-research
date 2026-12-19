@@ -14,7 +14,7 @@ def there(n):
     return (E / f"xgpu_a10g_{n}" / "planning_episodes_base.csv").exists()
 
 for m in sys.argv[1:] or ["idm-s0"]:
-    for k in (1, 2, 3):
+    for k in (1, 2, 3, 51, 52):
         a, b = f"{m}-practice{k}", f"{m}-practice{k}0"
         if not (there(a) and there(b)):
             print(f"{a} against {b}: not scored yet"); continue
