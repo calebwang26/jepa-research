@@ -259,6 +259,23 @@ Numbers: `eval/diag/i21_*/`.
 
 Part of the notes was shaped as a ring, a natural way to store an angle, in the hope that it would record which way the cube faces. It did not. Cube yaw stays unreadable (linear R² −0.14 / −0.12, like the plain model), planning is level with plain (63.0% vs 64.0%, +9 / −11, scored on different cards), and the imagination drifts slightly more (1.74 cm after 10 steps vs 1.32 to 1.58 over the three plain seeds). One seed; closed.
 
+## The fovea (idm-fovea-s0, 2026-12-19): no planning gain
+
+The model gets a second, zoomed-in view centred on the robot's hand, like the sharp spot in the middle of human vision. One seed, A10G, 200 episodes:
+
+| | + fovea | standard IDM (s0 / s1 / s2) |
+|---|---|---|
+| plans: all episodes | 76.0% | 75.5 / 77.0 / 75.0% |
+| plans: cube must move | 61.6% | 60.8 / 63.2 / 60.0% |
+| plans: cube must also turn | 60.4% | 52.1 / 58.3 / 58.3% |
+| cube yaw readable from the notes (R², linear) | 0.76 | 0.66 / 0.64 / 0.66 |
+| yaw drift after 10 steps | 3.6° | 9.0 / 7.1 / 10.5° |
+| position drift after 10 steps | 2.22 cm | 2.53 / 2.19 / 2.58 cm |
+
+- The notes record the cube's angle better and the imagination keeps it steadier, but the planner solves no more episodes (+11 / −10, +8 / −10 and +12 / −10 against the three IDM seeds).
+- It had extra help, too: the zoomed view of the goal picture is centred on where the expert's hand ended up, which the other models are not told.
+- Closed at one seed.
+
 ## Slow block (seed 0): IDM + slow vs IDM, plain + slow vs plain (scored 2026-12-18)
 
 The planning scores in this section are †.
