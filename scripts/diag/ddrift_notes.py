@@ -69,12 +69,14 @@ def between(z, ep):
 
 
 def one(d):
-    from jepa_research.evaluation import probe_targets
+    from jepa_research.evaluation import note_health, probe_targets
 
     c, s, ep = d["clean"].astype(float), d["square"].astype(float), d["episode"]
     xy, rgb, out = d["xy"].astype(float), d["rgb"].astype(float), {}
     t = probe_targets(d["obs"], d["cube_pos"], d["cube_yaw"])
     state = np.stack([np.asarray(v, float).reshape(len(ep)) for v in t.values()], 1)
+    for name, z in (("square", s), ("clean", c)):  # first rows: are the directions missing on clean frames back with a square?
+        out[f"{name}/effective_rank"] = note_health(z)["health/effective_rank"]
     for name, z in (("clean", c), ("square", s)):
         out.update({f"{name}/{k}": v for k, v in spectrum(z).items()})
         out[f"{name}/between_episode_share"] = between(z, ep)
