@@ -335,17 +335,18 @@ def test_precision_only_needs_clean_planning_on_the_same_settings(cube_run, eval
     clean, calls = eval_main(run)
     assert len(calls) == 1 and calls[0].get("precision") is None and "precision" not in clean
     s = clean["plan_settings"]
-    assert (s["num_eval"], s["seed"], s["seeding"], s["cem_seed"], s["batch"]) == (3, 42, "batch", None, 25)
+    assert (s["num_eval"], s["seed"], s["seeding"], s["cem_seed"], s["batch"]) == (3, 42, "episode", None, 25)
     assert s["start_episodes_sha256"] == P.episode_hash(fit_and_plan_episodes(h5)[1])
     both, calls = eval_main(run, *only)  # same settings: only the precision pass runs, clean plan/* kept
     assert len(calls) == 1 and calls[0]["precision"] is not None
-    assert (calls[0]["seeding"], calls[0]["cem_seed"], calls[0]["batch"]) == ("batch", None, 25)
+    assert (calls[0]["seeding"], calls[0]["cem_seed"], calls[0]["batch"]) == ("episode", None, 25)
     assert both["metrics"]["plan/all/success"] == clean["metrics"]["plan/all/success"]
     assert "plan/precision/all/success" in both["metrics"]
     assert both["precision"]["plan_settings"] == s and both["precision"]["protocol"] == P.PRECISION_PROTOCOL
     for extra, field in ((("--plan-episodes", "2"), "num_eval"), (("--plan-seed", "7"), "seed"),
-                         (("--plan-batch", "10"), "batch"), (("--plan-seeding", "episode"), "seeding"),
-                         (("--plan-seeding", "episode", "--cem-seed", "1"), "cem_seed")):
+                         (("--plan-batch", "10"), "batch"), (("--plan-seeding", "batch"), "seeding"),
+                         (("--cem-seed", "1"), "cem_seed"), (("--plan-extra", "2"), "extra"),
+                         (("--cem-iters", "5"), "solver")):
         with pytest.raises(SystemExit, match=rf"scored on other settings.*{field} "):
             eval_main(run, *only, *extra)
         assert not eval_main.calls
