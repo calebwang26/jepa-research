@@ -627,3 +627,19 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - **PR #74 (I21 proposal head) merged** after merging main into it here: eight conflict hunks in `cube_planning.py`; main's `start_rows` stays the default draw, I21's `sample_start_rows` serves held-out episodes unchanged; a proposal head is refused together with cost weights, precision, a model hook or the recorder (not checked together). Full suite 434 passed.
   - **PR #87 (ReachTracker reads its step-0 values from the dataset row) merged** with one fix made here: the branch had dropped the import of `PlanRecorder`, so `run_planning(record=True)` would have raised a NameError on the next recording; no test builds the recorder through `run_planning`. A test for undefined names is requested from the eval chat. Full suite 435 passed. PR #88 adds that test (pyflakes, dev dependency) and is merged.
   - **PR #66 (I20 action prior) parked, not merged.** It forks from before per-episode seeding and replaces the solver object that seeding, the oracle start, the recorder and the proposal head now wrap, so it needs a port, and action unusualness does not flag the failing plans (AUC 0.54 on must-move rows).
+- **2026-12-19** **Scores do not reproduce exactly across GPU types; verdicts now compare runs scored on the same card.** Same 200 rows and per-episode seeding each time.
+  - `idm-s0`, g6e against A10G: 5 of 200 episodes flip (77.0 to 75.5, +1 / −4, p 0.38; turn-needed 58.3 to 52.1). `idm-ddrift-s0`, L4 against A10G: 7 flip (83.0 to 83.5, +4 / −3). Two g6e boxes gave identical results earlier, so it goes with the card, not the rerun. No first plan has an identical cost across cards (typical difference 5%).
+  - A card change is about as much noise as a planner-seed change (77.0, 76.5, 75.0). **Rule:** a verdict compares runs scored on the same card. Results scored g6e against g6e before today stand; `none-ddrift-s0` and `idmenc-s0` against their baselines are across cards and stay unconfirmed.
+  - **`idm-ddrift-s0` against `idm-s0` on the same card (A10G), clean scenes:**
+
+    | rows | n | `idm-ddrift-s0` | `idm-s0` | won / lost | p |
+    |---|---|---|---|---|---|
+    | all | 200 | 83.5 | 75.5 | +20 / −4 | 0.0015 |
+    | must-move | 125 | 73.6 | 60.8 | +20 / −4 | 0.0015 |
+    | turn-needed | 48 | 77.1 | 52.1 | +13 / −1 | 0.0018 |
+    | contact at start, turn needed | 32 | 87.5 | 56.2 | +10 / −0 | 0.002 |
+    | contact at start, no turn | 50 | 94.0 | 94.0 | +3 / −3 | 1.0 |
+    | no contact at start | 43 | 39.5 | 25.6 | +7 / −1 | |
+
+    The lead holds on one card and is again clearest where the prediction said. **It is still one training seed, and `idm-s0` is the weakest IDM seed** (the other two scored about 80 on g6e), so against the IDM mean the lead is a few points. The p-values cover episode luck, not training luck. Seeds 1 and 2 decide it.
+  - **Decision:** `idm` s0–2 and `idm-prog` s0–2 (with mask lines) are all scored on the A10G for tonight's progress-block verdict; the `idm-ddrift` seeds are scored on an A10G as well.
