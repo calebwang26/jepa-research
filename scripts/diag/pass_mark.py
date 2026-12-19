@@ -18,6 +18,9 @@ A  seeds 1 and 2 alone (seed 0 picked the arm), each paired with the standard se
 B  all three seeds: per-seed difference, mean and 95% t-interval.
 Confirmed: A has both seeds ahead and p < 0.05, and B excludes zero. Not confirmed (the arm stops): A is net <= 0 or p >= 0.20.
 Open: anything between; no claim, seeds 3 and 4 of both arms.
+The two repaired-form practice arms (--practice repaired51|repaired52, either family) stop at three seeds only when A is net <= 0 ("not shown", never "no
+effect"); everything else short of confirmed is open. Changed 2026-12-19 before any downstream score, because p >= 0.20 would stop a true 4-point gain about
+one time in five (simulated: 26 discordant rows per seed, equal gain on every seed; false confirmations stay under 1%).
 
 FIVE SEEDS (--five), declared 2026-12-19 before seeds 3 and 4 of idm and idm-ddrift existed (they were in training; no score, no weights).
     pass_mark.py idm idm-ddrift --five     the three-seed verdicts stand as logged. New, both reported whatever they show:
@@ -25,7 +28,7 @@ FIVE SEEDS (--five), declared 2026-12-19 before seeds 3 and 4 of idm and idm-ddr
         If (b) on all rows includes zero the headline becomes "confirmed at three seeds, not held at five".
         Yaw drift at 10 steps, three-note (the fixed rule) and one-note form. Prediction: both new idm-ddrift seeds above the highest of the five idm seeds.
     ... --practice repaired51|repaired52 [--family idm-ddrift] --five     ONLY if the three-seed verdict printed above is OPEN ("confirmed" and "not
-        confirmed" are final). Same setting on seeds 3 and 4, one verdict at five seeds: A' = seeds 1 to 4 pooled, p < 0.05; B' = the five-seed interval
+        shown" are final). Same setting on seeds 3 and 4, one verdict at five seeds: A' = seeds 1 to 4 pooled, p < 0.05; B' = the five-seed interval
         excludes zero. Confirmed if both, otherwise "not established at five seeds": final, no further extension. This is a second look, taken only after
         an open first look; say so wherever the result is quoted."""
 import argparse
@@ -130,12 +133,13 @@ def main():
             print(f"control against its own M0, seed {s}: {100 * C.mean():.1f} against {100 * Z.mean():.1f}  +{w0}/-{l0}  p {binomtest(w0, w0 + l0).pvalue if w0 + l0 else 1:.2g}")
         H = [100 * (load(name(s)[1]).success.mean() - load(f"idm-s{s}").success.mean()) for s in sorted(diff)]
         print(f"practised {a.family} against plain idm: per seed {np.round(H, 1).tolist()}, mean {np.mean(H):.1f} +- {student.ppf(.975, len(H) - 1) * np.std(H, ddof=1) / len(H) ** .5:.1f}")
-    if w <= l or p >= .20:
-        print("NOT CONFIRMED" + ("" if a.practice else ": the arm stops"))
+    repaired = (a.practice or "").startswith("repaired")
+    if w <= l or (p >= .20 and not repaired):
+        print("NOT SHOWN: the arm stops" if repaired else "NOT CONFIRMED" + ("" if a.practice else ": the arm stops"))
     elif all(wl[s][0] > wl[s][1] for s in (1, 2)) and p < .05 and v.mean() - h > 0 and len(v) == 3:
         print("CONFIRMED")
     else:
-        print("OPEN: " + ("goes to Caleb" if a.practice else "no claim, seeds 3 and 4 of both arms"))
+        print("OPEN: " + ("on to seeds 3 and 4, then --five" if repaired else "goes to Caleb" if a.practice else "no claim, seeds 3 and 4 of both arms"))
 
 
 if __name__ == "__main__":
