@@ -462,7 +462,8 @@ def test_eval_keys_and_summary(tmp_path):
             m[f"{p}{s}/success"], m[f"{p}{s}/n"] = v, n
     d = tmp_path / "eval" / "cube-sigreg-idm-s0"
     d.mkdir(parents=True)
-    (d / "metrics.json").write_text(json.dumps({"name": d.name, "arm": "cube-sigreg-idm", "seed": 0, "metrics": m}))
+    (d / "metrics.json").write_text(json.dumps({"name": d.name, "arm": "cube-sigreg-idm", "seed": 0, "metrics": m,
+                                                  "plan_seeding": {"seeding": "episode"}}))  # scored with per-episode seeds: no dagger
     md = summarize(tmp_path / "eval")
     assert "| cube-sigreg-idm-s0 | 70 [" in md and "| cube-sigreg-idm-s0 + precision | 75 [" in md
     assert "| plan/precision/all/success | 75.0 (n=1) |" in md
