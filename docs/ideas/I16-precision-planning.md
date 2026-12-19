@@ -64,7 +64,7 @@ There are several knobs: fit mode (`static`/`head`), basis (`raw`/`pca`), head i
 
 `eval_run.py` writes this rule into `metrics.json` (`precision.protocol`) as a reminder. Nothing in the code can tell which rows a setting was chosen on, so keeping to it is up to whoever runs it.
 
-**When choosing a setting, fit with `--plan-extra 400` too**, so the episodes of rows 200–599 are also kept out of the fit. They come from a separate random draw, so `--plan-episodes 600` does not cover them. The eval's leak check and the `--precision-only` check cover the extra rows, so a fit made without it is refused on a 600-row pass.
+**When choosing a setting, fit with `--plan-extra 400` too**, so the episodes of rows 200–599 are also kept out of the fit. They come from a separate random draw, so `--plan-episodes 600` does not cover them. The eval's leak check and the `--precision-only` check cover the extra rows, so a fit that shares an episode with any of the 600 rows is refused on a 600-row pass.
 
 ## What has to be true for it to count
 
