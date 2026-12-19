@@ -179,6 +179,57 @@ class PlanningPainter:
         return out
 
 
+GOAL_OFFSET = 25  # third_party/le-wm/config/eval/cube.yaml eval.goal_offset_steps
+
+
+def start_rows(rows_ep, step_idx, num_eval: int, seed: int, goal_offset: int = GOAL_OFFSET, extra: int = 0) -> np.ndarray:
+    """The recording rows the planner starts from: LeWM's eval.py sampling (a start must leave
+    goal_offset steps before its episode ends), as a pure function of the episode and step columns
+    so other code can know the planning episodes without the simulator (I14 snap-back keeps them
+    out of its fit). extra: that many more rows after the usual num_eval, which do not change: drawn
+    by a separate generator from the same range minus the first rows (run_planning's extra_eval)."""
+    rows_ep, step_idx = np.asarray(rows_ep).reshape(-1), np.asarray(step_idx).reshape(-1)
+    ep_ids, inv = np.unique(rows_ep, return_inverse=True)
+    ep_len = np.full(len(ep_ids), -1, dtype=np.int64)
+    np.maximum.at(ep_len, inv, step_idx.astype(np.int64))  # = eval.get_episodes_length: max step + 1
+    max_start = ep_len + 1 - goal_offset - 1
+    valid = np.nonzero(step_idx <= max_start[inv])[0]
+    g = np.random.default_rng(seed)
+    idx = np.sort(valid[g.choice(len(valid) - 1, size=num_eval, replace=False)])
+    if extra:
+        pool = np.setdiff1d(valid[: len(valid) - 1], idx)  # the same range the first draw used, minus its rows
+        g2 = np.random.default_rng([int(seed), 1])
+        idx = np.concatenate([idx, np.sort(g2.choice(pool, size=int(extra), replace=False))])
+    return idx
+
+
+def planning_starts(h5_path, num_eval: int = 200, seed: int = 42, goal_offset: int = GOAL_OFFSET,
+                    extra: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """(rows, episode of each row) of the planner's start states, in run_planning's order, read from
+    the recording: positions 0..num_eval-1 are the usual list, num_eval.. the extra ones."""
+    import h5py
+    import hdf5plugin  # noqa: F401
+
+    with h5py.File(Path(h5_path).expanduser(), "r") as f:
+        lens, offs = f["ep_len"][:], f["ep_offset"][:]
+        ep_col = next((c for c in ("episode_idx", "ep_idx") if c in f), None)
+        if ep_col is not None and "step_idx" in f:
+            rows_ep, step = f[ep_col][:].reshape(-1), f["step_idx"][:].reshape(-1)
+            if not np.array_equal(rows_ep[offs], np.arange(len(offs))):
+                raise ValueError(f"{h5_path}: {ep_col} does not number episodes in ep_offset order")
+        else:  # a recording without the columns (tests): derive them
+            rows_ep = np.repeat(np.arange(len(lens)), lens)
+            step = np.concatenate([np.arange(n) for n in lens])
+    idx = start_rows(rows_ep, step, num_eval, seed, goal_offset, extra)
+    return idx, np.asarray(rows_ep)[idx]
+
+
+def planning_episodes(h5_path, num_eval: int = 200, seed: int = 42, goal_offset: int = GOAL_OFFSET,
+                      extra: int = 0) -> np.ndarray:
+    """Episode ids (rows of ep_len/ep_offset) of the planner's start states, read from the recording."""
+    return np.unique(planning_starts(h5_path, num_eval, seed, goal_offset, extra)[1])
+
+
 class ReachTracker:
     """Records, per env and per env step, how close the gripper gets to the cube and whether it
     touches it, from the World's info dict (proprio_effector_pos, privileged_block_0_pos,
@@ -620,7 +671,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                  video_dir: Path | None = None, log=print, only=None, distractor=None, fovea=None,
                  budget: int | None = None, track: bool = False, audit: bool = False,
                  seeding: str = "episode", cem_seed: int | None = None, solver_overrides: dict | None = None,
-                 oracle_init: bool = False, extra_eval: int = 0, cost_dim_weights=None) -> dict:
+                 oracle_init: bool = False, extra_eval: int = 0, cost_dim_weights=None,
+                 precision=None, precision_mode: str = "weighted", precision_penalty: float = 0.0) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
     only: positions in the sampled list to run (default all). With `only`, every
@@ -698,6 +750,14 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         model = swm.wm.utils.load_pretrained(policy).to("cuda").eval()
         model.requires_grad_(False)
         model.interpolate_pos_encoding = True
+        if cost_dim_weights is not None and precision is not None:
+            raise ValueError("cost_dim_weights and precision both replace the goal cost: use one")
+        if precision is not None:
+            from .precision import Precision, install_precision
+
+            prec = precision if isinstance(precision, Precision) else Precision.load(precision)
+            install_precision(model, prec, precision_mode, precision_penalty)
+            log(f"  planning cost: precision-weighted ({prec.mode}, {precision_mode}, penalty {precision_penalty})")
         if cost_dim_weights is not None:
             weighted_criterion(model, cost_dim_weights)
 
@@ -739,19 +799,10 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
 
     # Same start-state sampling as eval.py.
     ep_col = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
-    ep_ids = np.unique(dataset.get_col_data(ep_col))
-    ep_len = lewm_eval.get_episodes_length(dataset, ep_ids)
-    max_start = dict(zip(ep_ids, ep_len - cfg.eval.goal_offset_steps - 1))
-    rows_ep = dataset.get_col_data(ep_col)
-    valid = np.nonzero(dataset.get_col_data("step_idx") <= np.array([max_start[e] for e in rows_ep]))[0]
-    g = np.random.default_rng(cfg.seed)
-    idx = np.sort(valid[g.choice(len(valid) - 1, size=cfg.eval.num_eval, replace=False)])
-    if extra_eval:
-        if seeding != "episode":
-            raise ValueError("extra_eval needs seeding='episode' (otherwise the first num_eval results change)")
-        pool = np.setdiff1d(valid[: len(valid) - 1], idx)  # the same range the first draw used, minus its rows
-        g2 = np.random.default_rng([int(cfg.seed), 1])
-        idx = np.concatenate([idx, np.sort(g2.choice(pool, size=int(extra_eval), replace=False))])
+    if extra_eval and seeding != "episode":
+        raise ValueError("extra_eval needs seeding='episode' (otherwise the first num_eval results change)")
+    idx = start_rows(dataset.get_col_data(ep_col), dataset.get_col_data("step_idx"), cfg.eval.num_eval, cfg.seed,
+                     cfg.eval.goal_offset_steps, extra_eval)
     start = read_rows(dataset, idx)
     goal = read_rows(dataset, idx + cfg.eval.goal_offset_steps)
 
