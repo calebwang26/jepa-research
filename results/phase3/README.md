@@ -253,7 +253,10 @@ Numbers: `eval/diag/i21_*/`.
 
 - A square in view does not hurt this model's planning. (The first two rows match by coincidence: 12 episodes differ, 6 each way.)
 - The third row measures a goal the robot cannot reach: the goal picture asks for a square of another colour, and no action can change the square. The planner compares whole notes, the notes keep the square's colour, and that gap swamps the part about the cube.
-- Still missing: how idm-s0, which never saw a square in training, plans with one in view. Without that we can't say the training is what protects the model.
+- **The training is what protects it.** idm-s0 never saw a square in training. With the same square in view and in the goal, it drops from 75.5% to 70.0% (+4 / −15, p 0.02), from 60.8% to 52.0% on must-move and from 52.1% to 43.8% on turn episodes. The square-trained model loses nothing (+6 / −6).
+  - We had fixed the reading in advance: a net loss of 10 or more episodes is a yes. The loss was 11, so it only just qualifies, on one seed. Whether the square hurts idm-s0 *more* than the square-trained model is borderline when tested directly (p 0.06).
+  - With a square in view, the square-trained model beats idm-s0 by 83.5% to 70.0% (+27 / −0). About 8 of those 13.5 points are its lead in clean scenes.
+  - The squares here are the kind it trained on. Other distractions are untested.
 
 ## The ring (none-ring-s0, 2026-12-19): no gain
 
