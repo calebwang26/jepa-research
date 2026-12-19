@@ -15,6 +15,8 @@ Every run is scored the same way (`scripts/eval_run.py`) on episodes the model n
 
 - **Rotation-aware planning**: OGBench's success ignores which way the cube faces. So we also report `pose<d>`: within 4 cm AND the cube's final yaw within d degrees of the goal's (folded to the cube's 90° symmetry, so the error runs 0–45° and a random guess averages 22.5°). On the turn episodes we also report the final yaw error next to what doing nothing would leave (13.6° median).
 
+- **Same-card rule (2026-12-19)**: the planner's score depends slightly on the graphics card. The same model on the same 200 episodes changes the outcome of 5 to 7 of them when the card changes: idm-s0 went from 77.0% (g6e) to 75.5% (A10G), idm-ddrift-s0 from 83.0% (L4) to 83.5% (A10G). So a verdict only compares runs scored on the same card, and a gap of a few episodes between cards means nothing.
+
 ## First result: plain SIGReg vs SIGReg + IDM (3 seeds each, scored 2026-12-18)
 
 The two baselines SUR must beat. Mean ± 95% CI over seeds 0–2.
@@ -212,6 +214,40 @@ Scripts: `scripts/diag/i22_*.py`. Numbers: `eval/diag/i22_idm_s0/`.
 Goal-conditioned imitation from SIGReg notes solves the position task at ceiling on held-out episodes, and even from a random frozen encoder it reaches 84.5%. So blind-CEM scores measure how well CEM on the model's cost recovers what imitation already has, and the note's quality shows in orientation (turn pose15: random 23, plain 47, IDM 87–93 over three seeds).
 
 Numbers: `eval/diag/i21_*/`.
+
+## Training with a drifting coloured square (seed 0, 2026-12-19)
+
+**The idea.** Paint a coloured square at the bottom of every training frame. It keeps one colour per episode and wanders around, and no action affects it. The hope was that the model learns to spend its notes on what its actions can change.
+
+**Clean scenes, no square in view (idm-ddrift-s0 vs idm-s0, both on the A10G, 200 episodes):**
+
+| episodes | n | trained with the square | standard IDM | won / lost | p |
+|---|---|---|---|---|---|
+| all | 200 | 83.5% | 75.5% | +20 / −4 | 0.0015 |
+| cube must move | 125 | 73.6% | 60.8% | +20 / −4 | 0.0015 |
+| cube must also turn | 48 | 77.1% | 52.1% | +13 / −1 | 0.0018 |
+| ...hand touches the cube at the start | 32 | 87.5% | 56.2% | +10 / −0 | 0.002 |
+| ...hand does not touch it | 16 | 56.2% | 43.8% | +3 / −1 | 0.63 |
+
+- The clearest gain is in turning a cube the hand already touches.
+- **This is one training seed, so it is a lead, not a result.** The p-values cover luck in the episodes, not luck in the training. idm-s0 is also the weakest of the three IDM seeds (the other two scored about 80% on another card). Seeds 1 and 2 decide it.
+- The same change to the plain model (none-ddrift-s0, 70.0% vs 64.0%, +27 / −15, p 0.09) was scored on a different card from its baseline, so it is unconfirmed.
+
+**Scenes with a square in view (idm-ddrift-s0):**
+
+| | all | cube must move | cube must also turn | card |
+|---|---|---|---|---|
+| no square | 83.5% | 73.6% | 77.1% | A10G |
+| square in view, same square in the goal | 83.5% | 73.6% | 77.1% | A10G |
+| square in view, a different square in the goal | 58.0% | 32.8% | 27.1% | L4 |
+
+- A square in view does not hurt this model's planning. (The first two rows match by coincidence: 12 episodes differ, 6 each way.)
+- The third row measures a goal the robot cannot reach: the goal picture asks for a square of another colour, and no action can change the square. The planner compares whole notes, the notes keep the square's colour, and that gap swamps the part about the cube.
+- Still missing: how idm-s0, which never saw a square in training, plans with one in view. Without that we can't say the training is what protects the model.
+
+## The ring (none-ring-s0, 2026-12-19): no gain
+
+Part of the notes was shaped as a ring, a natural way to store an angle, in the hope that it would record which way the cube faces. It did not. Cube yaw stays unreadable (linear R² −0.14 / −0.12, like the plain model), planning is level with plain (63.0% vs 64.0%, +9 / −11, scored on different cards), and the imagination drifts slightly more (1.74 cm after 10 steps vs 1.32 to 1.58 over the three plain seeds). One seed; closed.
 
 ## Slow block (seed 0): IDM + slow vs IDM, plain + slow vs plain (scored 2026-12-18)
 
