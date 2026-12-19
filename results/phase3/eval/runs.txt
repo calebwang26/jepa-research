@@ -6,6 +6,8 @@ cube-sigreg-idm-fovea-s0
 cube-sigreg-idm-prog-s2
 cube-sigreg-idm-prog-s1
 cube-sigreg-none-prog-s0
+cube-sigreg-idm-ddrift-s1
+cube-sigreg-idm-ddrift-s2
 cube-sigreg-idm-slow-s1
 cube-sigreg-idm-slow-s2
 cube-sigreg-idm-slow-prog-s0
@@ -33,7 +35,6 @@ cube-sigreg-none-prog-s0-conspred
 cube-sigreg-idm-body-cgate-s0
 cube-sigreg-none-ring-s0-cons
 cube-sigreg-none-ring-s0-conspred
-cube-sigreg-idm-ring-s0
 cube-sigreg-none-surleaky-s0
 cube-sigreg-none-surleaky-s1
 cube-sigreg-none-surleaky-s2
