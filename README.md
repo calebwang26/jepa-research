@@ -644,3 +644,16 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
     The lead holds on one card and is again clearest where the prediction said. **It is still one training seed, and `idm-s0` is the weakest IDM seed** (the other two scored about 80 on g6e), so against the IDM mean the lead is a few points. The p-values cover episode luck, not training luck. Seeds 1 and 2 decide it.
   - **Decision:** `idm` s0–2 and `idm-prog` s0–2 (with mask lines) are all scored on the A10G for tonight's progress-block verdict; the `idm-ddrift` seeds are scored on an A10G as well.
 - **2026-12-19** **Ring (`none-ring-s0`) scored: no gain. Closed at one seed.** Planning 63.0 / 40.8 / 25.0 against `none-s0` 64.0 / 42.4 / 22.9 (+9 / −11; across cards, so only a large gap would count, and there is none). Cube yaw is still unreadable from the note (linear R² −0.14 / −0.12, same as the plain seeds); position drift at 10 steps is 1.74 cm against 1.32 to 1.58 for the three plain seeds. The ring turns as built but is not tied to the cube's yaw. `idm-ring-s0` stays cancelled.
+- **2026-12-19** **Correction: the distractor-trained model is not distracted by the square. The drop to 58% measured a goal the robot cannot reach.** `idm-ddrift-s0`, 200 rows, one seed.
+
+  | square in view while planning, and the goal image shows | all | must-move | turn-needed |
+  |---|---|---|---|
+  | the same square (matched pass, A10G) | 83.5 | 73.6 | 77.1 |
+  | a different square (the standard pass, L4) | 58.0 | 32.8 | 27.1 |
+  | no square anywhere (clean pass, A10G) | 83.5 | 73.6 | 77.1 |
+
+  - Matched against the different-square pass: +53 / −2. Matched against clean on the same card: +6 / −6 (12 episodes differ; the equal totals are a coincidence).
+  - The standard distractor pass paints a different square on the goal by design. The note ignores the square's place but keeps its colour, so the goal note then asks for a colour no action can produce. The earlier entries that read 58% as "planning collapses with the square visible" are superseded by this one.
+  - What this does and does not show: a square in view does not hurt this model's planning. It does not show the note has dropped the square (the colour is still in it), and place and colour were not varied separately.
+  - **Decision:** both passes are kept and named for what they measure. `idm-ddrift-s1` / `-s2` get both. One baseline run is added (about $0.25): `idm-s0`, never trained with a square, planned with the matched square. Prediction on record: it loses more than 5 points against its clean 75.5; if so, distractor training buys robustness to an irrelevant object in view.
+  - `idm-fovea-s0` failed to score once (the end-of-episode audit did not pass the hand position the fovea needs); fixed on the eval branch with a test, rescoring.
