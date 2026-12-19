@@ -1054,3 +1054,35 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - **`none-s0`, complete (one descriptive seed, prediction d0a9cde):** practised 67.0 against its own control 65.5, +17 / −14, p 0.72. **First half of the prediction met** (lead under 3.5 points). **Second half not met:** the lead that exists sits in no-contact starts (+9 / −2, 16 points, the size seen on the `idm` seeds) and is given back where the hand starts on the cube (+8 / −12). The reasoning behind the prediction was half wrong: the model did not hold imagined grasps of a far cube (13%) but did imagine contact (79%), and practice removed that (1%). This seed does not separate the explanations. Practice costs this model grip (true near grasps 70%, control 85%) and drift (1.85 cm and 6.5° against 1.58 cm and 6.2° unpractised; control 1.48 cm, 5.8°), unlike on `idm`.
   - **Far probe, `idm` controls:** 72 / 48 / 79%. Extra expert training leaves the empty-hand belief in place on all three seeds; the practice plans remove it.
   - **Correction to the entry above:** "imagined end position is off by 5 to 6 cm on their own plans, more than the 4 cm that counts as success" is true of the mean and not of the typical plan. Unpractised `idm`, first plans on the dev rows: median 2.8 / 2.7 / 2.8 cm; 34 / 31 / 33% of plans off by more than 4 cm. About a third of plans are imagined badly and pull the mean up. The own-plan measurement of the practised models reports the median and that share beside the mean.
+- **2026-12-19** **Both practice results hold on the 394 dev rows. Practice is worth about 4 to 5 points over equal extra training on either family; the 7.3 on the square-trained models' test rows was too high. The whole stack against plain `idm` is 10.6 points on the dev rows (13.8 on the test rows).**
+
+  | 394 dev rows, A10G | practised s0 / s1 / s2 | own control | three seeds pooled | gain, from counts | gain on the 200 test rows |
+  |---|---|---|---|---|---|
+  | `idm` | 82.5 / 85.5 / 83.0 | 77.9 / 81.7 / 78.7 | +84 / −34, p 5e-06 | 4.2 ± 1.8 | 4.7 |
+  | `idm-ddrift` | 90.6 / 88.3 / 86.3 | 83.2 / 84.3 / 83.8 | +89 / −34, p 7e-07 | 4.7 ± 1.8 | 7.3 |
+
+  - **By the rule committed before any of these scores (6ed241a): HELD ON DEV ROWS for both** (pooled p < 0.05 and all three seeds ahead). Re-run by the master chat from the committed rule (`pass_mark.py --practice repaired51 [--family idm-ddrift] --dev`, results in dc53273 on `p6/eval`). On `idm-ddrift` the per-seed gains are 7.4, 4.1 and 2.5, and seed 2 alone is not significant (+26 / −16).
+  - **"Contact, turn", the named check, test and dev rows together:** `idm` +15 / −19, p 0.61: "behind on the counts, not significant" (on the dev rows alone +11 / −9, so the test-row deficit did not repeat). `idm-ddrift` +16 / −15: not behind. No cost is claimed.
+  - **Where the gain sits, again:** no-contact starts, `idm` +53 / −20 and `idm-ddrift` +72 / −17 on the dev rows.
+  - **The four cells on both sets of rows, mean of three seeds:**
+
+    | | before | control | practised |
+    |---|---|---|---|
+    | `idm`, test / dev | 75.8 / 77.8 | 79.0 / 79.4 | 83.7 / 83.7 |
+    | `idm-ddrift`, test / dev | 82.7 / 80.6 | 82.3 / 83.8 | 89.7 / 88.4 |
+
+    - **Sizes to quote, always both sets:** practice over its own control, `idm` 4.7 / 4.2 and `idm-ddrift` 7.3 / 4.7. The square before practice 6.8 / 2.8; after practice 6.0 / 4.7. The whole stack against plain `idm` 13.8 / 10.6 (dev rows +151 / −26, ± 2.1 from the counts), which is not like for like (1,200 simulator episodes a seed and 4,000 extra steps).
+    - **Correction to the entry above:** "clean-clip retraining alone does nothing for the square-trained models' planning" holds on the test rows (82.3 against 82.7) and not on the dev rows (83.8 against 80.6, +64 / −27). The `idm` controls are 1.6 points above their own unpractised models on the dev rows (+52 / −33). No test was declared for either.
+  - **What practice changes in the dreams of the models' own plans** (first plans, dev rows, mean of three seeds; descriptive, asked for by the master chat):
+
+    | | unpractised | control | practised |
+    |---|---|---|---|
+    | `idm`: position error | 5.9 cm | 5.2 cm | 4.5 cm |
+    | `idm`: plans off by more than 4 cm | 33% | 28% | 26% |
+    | `idm`: yaw error | 10.0° | 9.6° | 10.6° |
+    | `idm-ddrift`: position error | 5.2 cm | 4.3 cm | 3.4 cm |
+    | `idm-ddrift`: plans off by more than 4 cm | 27% | 23% | 18% |
+    | `idm-ddrift`: yaw error | 11.9° | 10.5° | 11.9° |
+
+    Practice lowers the mean position error in all six pairs against the control; the median does not move. What changes is the bad misses, not the typical plan: on `idm` they get smaller more than rarer (the share above 4 cm falls 1.9 ± 2.0 points against the control), on `idm-ddrift` rarer too (5.4 ± 3.5). Yaw is level with or slightly worse than the control in every pair. Each model is measured on its own plans, and practised plans move the cube more.
+  - **Machines, end of the scoring day (checked by the master chat at 19:33 UTC):** all six scoring boxes are terminated and their 300 GB volumes deleted by the eval chat after checksums of the final models, recordings and scores (`eval-d` vol-07ca4a7ab7f50969d, `eval-e` vol-0d989a68cc1495ebd, `eval-f` vol-036f71ea281f247ce, `eval-g` vol-06914c523f2857484, `eval-h` vol-02b6a89507b9db162, `eval-i` vol-0775b726253fb690a). What remains: the four training boxes for seeds 3 and 4 and their four 120 GB volumes; no unattached volume in the region. In-between training snapshots of the practice runs were not kept.
