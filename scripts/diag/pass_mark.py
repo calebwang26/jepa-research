@@ -7,6 +7,10 @@
                                        "Own plans matter" needs A and B (fixed before seeds 1 and 2 were recorded with random plans)
     pass_mark.py --practice repaired51 (or repaired52)   I23b, the repaired form against its own control (510, 520). Fixed on 2026-12-19 14:41 UTC, before
                                        M1b's 200 rows were known. Named in advance: "contact, turn" not behind the control (it was +3/-10 in the old form)
+    ... --practice repaired51 --family idm-ddrift    practice on the square-trained models, against its own control: does practice add to the square's gain?
+                                       Fixed on 2026-12-19 before any of its recordings was made. Clean frames throughout. Predictions: gain in no-contact
+                                       starts; "contact, turn" not behind the control; far probe under 20%; near grasps from one note at least 80%.
+                                       Headline beside it: practised idm-ddrift against the plain idm seed of the same number (printed last)
 A  seeds 1 and 2 alone (seed 0 picked the arm), each paired with the standard seed of the same number, pooled, exact two-sided sign test.
 B  all three seeds: per-seed difference, mean and 95% t-interval.
 Confirmed: A has both seeds ahead and p < 0.05, and B excludes zero. Not confirmed (the arm stops): A is net <= 0 or p >= 0.20.
@@ -37,14 +41,14 @@ def groups(d):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("base", nargs="?"); ap.add_argument("arm", nargs="?"); ap.add_argument("--practice", nargs="?", const="control", choices=("control", "random", "repaired51", "repaired52")); ap.add_argument("--rows", default="all", choices=("all", "turn"))  # noqa: E702
+    ap.add_argument("base", nargs="?"); ap.add_argument("arm", nargs="?"); ap.add_argument("--practice", nargs="?", const="control", choices=("control", "random", "repaired51", "repaired52")); ap.add_argument("--rows", default="all", choices=("all", "turn")); ap.add_argument("--family", default="idm", choices=("idm", "idm-ddrift"))  # noqa: E702
     a = ap.parse_args()
     if bool(a.practice) == bool(a.base and a.arm):
         ap.error("give BASE and ARM, or --practice")
     if a.practice == "random":
         print("Note: R practises the same random movements on every seed, so the interval in B covers training seed and episodes, not the random draw.")
     new = a.practice[8:] if (a.practice or "").startswith("repaired") else "1"; old = "41" if a.practice == "random" else new + "0"  # noqa: E702
-    name = (lambda s: (f"idm-s{s}-practice{old}", f"idm-s{s}-practice{new}")) if a.practice else (lambda s: (f"{a.base}-s{s}", f"{a.arm}-s{s}"))
+    name = (lambda s: (f"{a.family}-s{s}-practice{old}", f"{a.family}-s{s}-practice{new}")) if a.practice else (lambda s: (f"{a.base}-s{s}", f"{a.arm}-s{s}"))
     diff, wl, tot = {}, {}, {}
     for s in range(3):
         b, x = map(load, name(s))
@@ -69,6 +73,9 @@ def main():
     v = np.array([diff[s] for s in sorted(diff)])
     h = student.ppf(.975, len(v) - 1) * v.std(ddof=1) / len(v) ** .5
     print(f"B ({a.rows} rows): per seed {v.round(1).tolist()}, mean {v.mean():.1f} +- {h:.1f}")
+    if a.family != "idm":  # the headline, beside the mark
+        H = [100 * (load(name(s)[1]).success.mean() - load(f"idm-s{s}").success.mean()) for s in sorted(diff)]
+        print(f"practised {a.family} against plain idm: per seed {np.round(H, 1).tolist()}, mean {np.mean(H):.1f} +- {student.ppf(.975, len(H) - 1) * np.std(H, ddof=1) / len(H) ** .5:.1f}")
     if w <= l or p >= .20:
         print("NOT CONFIRMED" + ("" if a.practice else ": the arm stops"))
     elif all(wl[s][0] > wl[s][1] for s in (1, 2)) and p < .05 and v.mean() - h > 0 and len(v) == 3:
