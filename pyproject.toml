@@ -18,6 +18,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest",
+    "pyflakes",                       # tests/test_undefined_names.py
 ]
 
 [build-system]
