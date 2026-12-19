@@ -11,8 +11,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from ddrift_notes import between, colour_curved  # noqa: E402
 
-RUNS = ("idm-ddrift-s0", "idm-s0", "idm-s1", "idm-s2", "none-ddrift-s0", "none-s0", "none-s1", "none-s2")
-
 
 def main(notes, facts, out):
     f = np.load(facts)
@@ -28,7 +26,8 @@ def main(notes, facts, out):
     }
     groups["all of these"] = np.concatenate(list(groups.values()), 1)
     res = {}
-    for r in RUNS:
+    runs = sorted(p.stem.replace("cube-sigreg-", "") for p in Path(notes).glob("cube-sigreg-*.npz"))
+    for r in runs:
         d = np.load(Path(notes) / f"cube-sigreg-{r}.npz")
         ep = d["episode"]
         assert (np.unique(ep) == f["ep"]).all()
@@ -40,9 +39,9 @@ def main(notes, facts, out):
                 x = d["rgb"].astype(float) if x is None else x[i]
                 res.setdefault(f"{w}/{k}", {})[r] = float(colour_curved(x, z, ep))
     Path(out).write_text(json.dumps(res, indent=1))
-    print(f"{'':44s}" + "".join(f"{r:>15s}" for r in RUNS))
+    print(f"{'':44s}" + "".join(f"{r:>15s}" for r in runs))
     for k, v in res.items():
-        print(f"{k:44s}" + "".join(f"{v[r]:15.3f}" for r in RUNS))
+        print(f"{k:44s}" + "".join(f"{v[r]:15.3f}" for r in runs))
 
 
 if __name__ == "__main__":

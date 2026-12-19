@@ -110,7 +110,7 @@ def analyze(a):
     a.out.write_text(json.dumps(res, indent=1))
     for arm in ("idm", "none"):
         base = [r for r in res if re.fullmatch(rf"{arm}-s\d", r)]
-        dd = [r for r in res if re.fullmatch(rf"{arm}-ddrift-s\d", r)]
+        dd = [r for r in res if re.fullmatch(rf"{arm}-d(?:drift|fixed|flicker)-s\d", r)]
         print(f"\n{'':62s}" + "".join(f"{r:>15s}" for r in dd + base))
         for k in next(iter(res.values())):
             print(f"{k:62s}" + "".join(f"{res[r][k]:15.3f}" for r in dd + base))

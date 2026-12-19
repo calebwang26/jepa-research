@@ -166,7 +166,7 @@ def analyze(a):
     a.out.write_text(json.dumps(res, indent=1))
     fam = lambda arm: [r for r in res if re.fullmatch(rf"{arm}-s\d", r)]
     for arm in ("idm", "none"):
-        base, dd = fam(arm), fam(f"{arm}-ddrift")
+        base, dd = fam(arm), fam(f"{arm}-d(?:drift|fixed|flicker)")
         print(f"\n{'':44s}" + "".join(f"{r:>15s}" for r in dd + base) + "   outside the baselines' range?")
         for k in next(iter(res.values())):
             b = [res[r][k] for r in base]
