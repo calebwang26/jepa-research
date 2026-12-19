@@ -550,3 +550,20 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - All five paused runs were relaunched from their local checkpoints (`idm-prog-s1` 10,100, `idm-prog-s2` 15,550, `none-prog-s0` 15,500, `idm-fovea-s0` 56,300, `none-ring-s0` 59,700); SSH from the new network was tested on the first machine up.
   - **Shutdown timers are sized to the work** (2 to 9 hours instead of 20), so an offline Mac cannot leave a machine idling overnight.
   - **Budget:** about $448 spent. Training to finish is about $20; scoring is capped at $18, with the 600-episode pass cut short first if the cap is reached. Held arms stay held.
+- **2026-12-19** **I22 reality fitness, stage 1 on `idm-s0`: no slot fails, so there is nothing to select. The dream's error sits in particular plans, not particular directions.** Caleb's test: keep a slot if it makes the planner's predictions agree with reality. The model planned 394 practice episodes (788 plans, each run to its end); every direction of the note was graded by the share of the real 25-step change the dream got right (`skill`). One seed, one arm; the practice episodes are simulator interaction the baselines do not get; no novelty claim.
+
+  | at the planner's horizon, all 788 plans | raw 192 numbers | pca basis |
+  |---|---|---|
+  | pooled skill | 0.63 | 0.63 |
+  | skill, worst / median / best | 0.36 / 0.64 / 0.79 | −0.03 / 0.43 / 0.90 |
+  | directions with skill ≤ 0 (95% CI) | 0 (0–0) | 2 (0–11) |
+  | cut by the rule (≤ 0 in both halves of the episodes) | 0 | 0 |
+  | split-half rank correlation of skill | 0.61 | 0.83 |
+
+  - **The rule fixed in advance cuts 0 of 192 directions in both bases**, so the re-planning passes were not run (about $0.50 spent of the $8 cap). In raw coordinates the error is close to evenly spread: the lowest-skill quarter of directions holds 33% of the error.
+  - **The error is per plan.** The worst quarter of plans holds 75% of the error; plans that do not end in success are 25% of plans and 69% of the error. On expert clips the same model's skill is about 0.985 per direction; on its own plans 0.64 (the expert figure is from different episodes).
+  - **The planner always believes it will arrive.** Median squared distance to the goal note, dream / real: first plans that arrive 1.6 / 9.3; first plans that do not 1.5 / 175; second plans that never arrive 2.6 / 183, with the real note hardly moving (12 against a start-to-goal distance of 185). A second plan rescued 3 of 95 episodes.
+  - **A trap avoided:** on only the plans ordinary planning finishes (nearly all failures), pooled skill is 0.05 and the rule would have cut 48 to 91 directions. Recording every plan to its end is what makes the grading fair.
+  - Alignment check passed (the imagined note at block k matches the real note at k better than at k−1 or k+1, for k = 1 to 4).
+  - **Decision:** the slot-selection form of the idea is closed on `idm-s0` by the rule set before the run; the `soft` weighting was not run. The fitness signal (does the dream agree with what the camera then saw, on the model's own plans) points at the predictor. Next: two no-GPU diagnostics (what physically happens in the wrong plans; whether any signal available at planning time flags them), then a plan for retraining the predictor on its own practice rollouts, which needs Caleb's go.
+- **2026-12-19** **A 15-minute network outage ended every training watcher; fixed.** `train.sh state` prints nothing when its AWS call fails, and `watch.sh` read an empty answer as "all runs settled" and exited (02:09 to 02:24 UTC). `none-ring-s0` and `idm-fovea-s0` had finished on their machines with short shutdown timers; both were pulled by hand in time and are DONE. `watch.sh` now keeps watching on an unknown state, and the three progress-block watchers were restarted. Also today: PR #68 (eval branch, 328 tests), #60 (precision, 351) and #82 (I22, 372) merged after the full suite passed on each.
