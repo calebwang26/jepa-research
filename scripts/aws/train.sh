@@ -23,7 +23,7 @@
 #   (MAX_HOURS) that terminates the box even if nobody calls `finish`.
 #
 # Env: AWS_PROFILE=jepa (default), SNAPSHOT (required for launch), INSTANCE (g5.xlarge),
-#      MAX_HOURS (24), CONFIG (configs/cube.yaml), MARKET (spot|ondemand, default spot),
+#      MAX_HOURS (24), CONFIG (configs/cube.yaml), MARKET (spot|ondemand, default spot), AZ (one zone, e.g. us-west-2a; default any),
 #      SETUP_ONLY=1 (box, data and code only, no training: used by scripts/aws/eval.sh),
 #      SLEEP_SOURCE=<finished run> (I13 S5: run `python -m jepa_research.sleep` on that run instead of
 #      training; <run_name> must be the name sleep.py gives its output, <source>-sleep or <source>-nap;
@@ -76,7 +76,7 @@ launch)
     market=(); [ "$MARKET" = spot ] && market=(--instance-market-options 'MarketType=spot,SpotOptions={SpotInstanceType=one-time,InstanceInterruptionBehavior=terminate}')
     id=""
     for try in 1 2 3 4 5 6; do
-      for sn in $(aws ec2 describe-subnets --filters Name=default-for-az,Values=true --query 'Subnets[].SubnetId' --output text); do
+      for sn in $(aws ec2 describe-subnets --filters Name=default-for-az,Values=true ${AZ:+Name=availability-zone,Values=$AZ} --query 'Subnets[].SubnetId' --output text); do
         id=$(aws ec2 run-instances --image-id "$AMI" --instance-type "$INSTANCE" --key-name jepa-research \
           --security-group-ids $SG --subnet-id "$sn" ${market[@]+"${market[@]}"} --instance-initiated-shutdown-behavior terminate \
           --block-device-mappings '[{"DeviceName":"/dev/sda1","Ebs":{"VolumeSize":120,"VolumeType":"gp3","DeleteOnTermination":false}}]' \

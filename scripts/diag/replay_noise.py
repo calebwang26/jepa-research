@@ -32,7 +32,7 @@ def main():
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    plans = [("batch25", dict(batch=25)), ("ep42_b25", dict(batch=25, seeding="episode", cem_seed=42)),
+    plans = [("batch25", dict(batch=25, seeding="batch")), ("ep42_b25", dict(batch=25, seeding="episode", cem_seed=42)),
              ("ep42_b10", dict(batch=10, seeding="episode", cem_seed=42, only=list(range(a.exact_n)))),
              ("ep43_b25", dict(batch=25, seeding="episode", cem_seed=43)),
              ("ep44_b25", dict(batch=25, seeding="episode", cem_seed=44))]

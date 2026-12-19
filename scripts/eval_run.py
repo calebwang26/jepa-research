@@ -46,10 +46,13 @@ def parse():
     ap.add_argument("--skip-probes", action="store_true")
     ap.add_argument("--skip-drift", action="store_true")
     ap.add_argument("--skip-planning", action="store_true")
-    ap.add_argument("--plan-seeding", choices=["batch", "episode"], default="batch",
+    ap.add_argument("--plan-seeding", choices=["batch", "episode"], default="episode",
                     help="batch = LeWM's CEM seeding (depends on batch composition); episode = per episode and step")
     ap.add_argument("--cem-seed", type=int, default=None, help="with --plan-seeding episode: another replay of the same episodes")
     ap.add_argument("--no-audit", action="store_true", help="skip PlanAudit (expert vs CEM cost, executed-plan dream gap)")
+    ap.add_argument("--extra-block", action="append", default=[], metavar="NAME:LO:HI",
+                    help="extra note block for block readers, half-open dims [LO, HI) (repeatable); e.g. a same-size "
+                         "control block on a run without streams")
     ap.add_argument("--probe-episodes", type=int, default=250)
     ap.add_argument("--probe-stride", type=int, default=5, help="every Nth frame (5 = one model step)")
     ap.add_argument("--probe-from", choices=["val", "phase1"], default="val",
@@ -61,6 +64,12 @@ def parse():
     ap.add_argument("--drift-batch", type=int, default=32)
     ap.add_argument("--plan-episodes", type=int, default=200)
     ap.add_argument("--plan-seed", type=int, default=42)
+    ap.add_argument("--cem-samples", type=int, default=None,
+                    help="CEM samples per iteration (default: LeWM's 300); topk scales to keep the 10%% elite fraction")
+    ap.add_argument("--cem-iters", type=int, default=None, help="CEM iterations (default: LeWM's 30)")
+    ap.add_argument("--plan-extra", type=int, default=0,
+                    help="plan this many more episodes after the usual --plan-episodes (first ones unchanged); "
+                         "plan/* then covers all, plan/first<N>/* the usual N")
     ap.add_argument("--plan-batch", type=int, default=25)
     ap.add_argument("--plan-fovea-goal-current", action="store_true",
                     help="fovea runs (I07): also plan with the goal crop centred on the CURRENT hand instead of "
@@ -89,6 +98,15 @@ def load_cfg(args):
 
 def main():
     args = parse()
+    solver = {}
+    if args.cem_samples is not None:
+        if args.cem_samples < 10:
+            raise ValueError("--cem-samples must be at least 10 (topk = 10% of it)")
+        solver.update(num_samples=args.cem_samples, topk=args.cem_samples // 10)
+    if args.cem_iters is not None:
+        if args.cem_iters < 1:
+            raise ValueError("--cem-iters must be positive")
+        solver["n_steps"] = args.cem_iters
     cfg = load_cfg(args)
     name = args.name or (Path(args.run).name if args.run else args.hf.replace("/", "--"))
     out = Path(args.out) / name
@@ -152,6 +170,13 @@ def main():
         gate_rng = OmegaConf.select(cfg, "predictor.contact_gate.body_range")
         if OmegaConf.select(cfg, "predictor.contact_gate.enabled") and gate_rng is not None and "body" not in blocks:
             blocks.update(ev.stream_blocks({"body": list(gate_rng)}, d["z"].shape[1]))  # I17: gate-only body range
+        for spec in args.extra_block:
+            parts = spec.split(":")
+            if len(parts) != 3:
+                raise ValueError(f"--extra-block {spec!r}: expected NAME:LO:HI")
+            if parts[0] in blocks:
+                raise ValueError(f"--extra-block {parts[0]!r}: the run already has a block of that name")
+            blocks.update(ev.stream_blocks({parts[0]: [int(parts[1]), int(parts[2])]}, d["z"].shape[1]))
         if blocks and readers:
             m.update(ev.block_probes(d["z"], targets, d["episode"], blocks, readers))
             for part in ("whole", *[p for b in blocks for p in (b, f"{b}_rest")]):
@@ -234,7 +259,7 @@ def main():
               + f" ({result['seconds']['state_drift']:.0f}s)", flush=True)
 
     if not args.skip_planning:
-        from jepa_research.cube_planning import (planner_cache_dir, run_planning, summarize, summarize_audit,
+        from jepa_research.cube_planning import (planner_cache_dir, run_planning, subset_result, summarize, summarize_audit,
                                                  write_episodes_csv)
 
         if args.hf:
@@ -249,15 +274,36 @@ def main():
         res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                            args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
                            log=lambda s: print(s, flush=True), fovea=fovea, audit=not args.no_audit,
-                           seeding=args.plan_seeding, cem_seed=args.cem_seed)
+                           seeding=args.plan_seeding, cem_seed=args.cem_seed, solver_overrides=solver, extra_eval=args.plan_extra)
         write_episodes_csv(res, out / "planning_episodes.csv")
         m.update(summarize(res["success"], res))
         m.update(summarize_audit(res))
+        result["plan_seeding"] = {"seeding": args.plan_seeding, "cem_seed": args.cem_seed, "extra": args.plan_extra,
+                                  "solver_overrides": solver}
+        if args.plan_extra:
+            first = subset_result(res, res["position"] < args.plan_episodes)
+            pre = f"plan/first{args.plan_episodes}/"
+            m.update({pre + k[len("plan/"):]: v for k, v in summarize(first["success"], first).items()})
+            m.update({pre + k[len("plan/"):]: v for k, v in summarize_audit(first).items()})
+        # held-out split: planning start rows come from the whole recording (LeWM's protocol), so most
+        # episodes were seen in training; plan/heldout/* = start in one of the trainer's validation episodes
+        if "val_eps" not in locals():
+            val_eps = ev.val_episodes(load_dataset(cfg), cfg)
+        held = np.isin(res["episode"], val_eps)
+        for part, mask in (("heldout", held), ("train_ep", ~held)):
+            if mask.any():
+                sub = subset_result(res, mask)
+                m.update({f"plan/{part}/" + k[len("plan/"):]: v for k, v in summarize(sub["success"], sub).items()})
         if "plan/audit/expert_rank" in m:
             print(f"[eval] audit: expert plan beats CEM's in {m['plan/audit/expert_rank']:.0%} of episodes; "
                   f"expert cost = {m['plan/audit/cost_expert_over_onestep']:.1f}x one-step error; CEM plan's "
                   f"dream-vs-reality gap after 1 block {m['plan/audit/gap_k1_over_onestep_success']:.1f}x "
                   f"(successes) vs {m['plan/audit/gap_k1_over_onestep_failure']:.1f}x (failures)", flush=True)
+        if "plan/audit/end_q90/failures" in m:
+            e = "plan/audit/end_q90/"
+            print(f"[eval] end of episode, {m[e + 'failures']} failures: aliasing (note says goal reached) "
+                  f"{m[e + 'aliasing']}, dream wrong {m[e + 'dream_wrong']}, both far {m[e + 'both_far']}"
+                  f" (yardstick = successes' q90 real cost {m[e + 'yardstick']:.3g})", flush=True)
         result["seconds"]["planning"] = res["seconds"]
         print("[eval] planning: " + "  ".join(f"{s} {m[f'plan/{s}/success']:.1%} (n={m[f'plan/{s}/n']})"
                                               for s in ("all", "must_move", "turn_needed")), flush=True)
@@ -266,7 +312,8 @@ def main():
             # observation (following the episode as in training) and an independent one on the goal
             res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                                args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
-                               log=lambda s: print(s, flush=True), distractor=distractor, fovea=fovea)
+                               log=lambda s: print(s, flush=True), distractor=distractor, fovea=fovea,
+                               seeding=args.plan_seeding, cem_seed=args.cem_seed, solver_overrides=solver)
             write_episodes_csv(res, out / "planning_episodes_distractor.csv")
             m.update({"plan/distractor/" + k[len("plan/"):]: v for k, v in summarize(res["success"], res).items()})
             result["seconds"]["planning_distractor"] = res["seconds"]
@@ -281,7 +328,8 @@ def main():
             ctl.goal_center = "current"
             res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                                args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
-                               log=lambda s: print(s, flush=True), fovea=ctl)
+                               log=lambda s: print(s, flush=True), fovea=ctl,
+                               seeding=args.plan_seeding, cem_seed=args.cem_seed, solver_overrides=solver)
             write_episodes_csv(res, out / "planning_episodes_fovea_goal_current.csv")
             m.update({"plan/fovea_goal_current/" + k[len("plan/"):]: v for k, v in summarize(res["success"], res).items()})
             result["seconds"]["planning_fovea_goal_current"] = res["seconds"]
