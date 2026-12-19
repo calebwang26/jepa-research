@@ -257,11 +257,21 @@ Numbers: `eval/diag/i21_*/`.
 
 - A square in view does not hurt this model's planning. (The first two rows match by coincidence: 12 episodes differ, 6 each way.)
 - The third row measures a goal the robot cannot reach: the goal picture asks for a square of another colour, and no action can change the square. The planner compares whole notes, the notes keep the square's colour, and that gap swamps the part about the cube.
-- **The training is what protects it.** idm-s0 never saw a square in training. With the same square in view and in the goal, it drops from 75.5% to 70.0% (+4 / −15, p 0.02), from 60.8% to 52.0% on must-move and from 52.1% to 43.8% on turn episodes. The square-trained model loses nothing (+6 / −6).
-  - We had fixed the reading in advance: a net loss of 10 or more episodes is a yes. The loss was 11, so it only just qualifies, on one seed. Whether the square hurts idm-s0 *more* than the square-trained model is borderline when tested directly (p 0.06).
-  - With a square in view, the square-trained model beats idm-s0 by 83.5% to 70.0% (+27 / −0). About 8 of those 13.5 points are its lead in clean scenes.
+- **A square in view does not reliably hurt a standard IDM model, so we cannot say the training protects against it.** The pass mark was fixed before seeds 1 and 2 were scored: the three standard models had to lose 20 or more episodes net between them, and they lost 17. The answer by that rule is no, whatever the square-trained seeds do.
+
+| standard model | no square | same square in view and goal | won / lost | net | p |
+|---|---|---|---|---|---|
+| idm-s0 | 75.5% | 70.0% | +4 / −15 | −11 | 0.02 |
+| idm-s1 | 77.0% | 74.5% | +7 / −12 | −5 | 0.36 |
+| idm-s2 | 75.0% | 74.5% | +8 / −9 | −1 | 1.0 |
+| pooled | | | +19 / −36 | −17 | 0.03 |
+
+  - The average cost over the three training seeds is 2.8 ± 6.3 points, which includes zero. The pooled p of 0.03 treats the same 200 episodes as fresh for each model, so it says nothing about luck between training seeds, and the seeds disagree (−11, −5, −1).
+  - The first version of this section, written on seed 0 alone, said the training is what protects the model. Two more seeds did not bear that out.
+  - The other half of the rule was that the three square-trained models stay within 10 either way. Seed 0 is at 0 (+6 / −6).
+  - "Contact at start, no turn", reported on its own as promised: +1 / −8, +1 / −4 and +3 / −2 for the standard models (+5 / −14 pooled), +3 / −1 for the square-trained seed 0.
+  - With a square in view, the square-trained model scores 83.5% against 70.0, 74.5 and 74.5%. Most of that is the lead it already has in clean scenes.
   - The squares here are the kind it trained on. Other distractions are untested.
-  - **Pass mark for three seeds, fixed on 2026-12-19 before seeds 1 and 2 were scored:** the three standard IDM models must together lose 20 or more episodes net with the square in view, and the three square-trained models must stay within 10 either way. We will also report the pooled difference between the two losses with its sign test, and "contact at start, no turn" on its own, since idm-s0 lost most there (+1 / −8).
 
 ### What the square does to the note
 
