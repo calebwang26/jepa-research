@@ -16,6 +16,7 @@ Every run is scored the same way (`scripts/eval_run.py`) on episodes the model n
 - **Rotation-aware planning**: OGBench's success ignores which way the cube faces. So we also report `pose<d>`: within 4 cm AND the cube's final yaw within d degrees of the goal's (folded to the cube's 90° symmetry, so the error runs 0–45° and a random guess averages 22.5°). On the turn episodes we also report the final yaw error next to what doing nothing would leave (13.6° median).
 
 - **Same-card rule (2026-12-19)**: the planner's score depends slightly on the graphics card. The same model on the same 200 episodes changes the outcome of 5 to 8 of them when the card changes: idm-s0 went from 77.0% (g6e) to 75.5% (A10G), idm-s1 from 78.0% (g6e) to 77.0% (A10G), idm-ddrift-s0 from 83.0% (L4) to 83.5% (A10G). So a verdict only compares runs scored on the same card, and a gap of a few episodes between cards means nothing. Scores from before per-episode random seeds (2026-12-18) differ more: idm-s2's old score changed on 23 episodes when rescored (79.5% to 75.0%), which mixes a new card with new planner seeds.
+- **† marks a planning score from before per-episode random seeds**, here and in `eval/summary.md`. Don't compare a † number with one without it. The final table will use only scores without †.
 
 ## First result: plain SIGReg vs SIGReg + IDM (3 seeds each, scored 2026-12-18)
 
@@ -23,25 +24,33 @@ The two baselines SUR must beat. Mean ± 95% CI over seeds 0–2.
 
 | | plain | + IDM |
 |---|---|---|
-| plans: all episodes | 64.7 ± 8.0% | 78.5 ± 6.6% |
-| plans: cube must move | 43.5 ± 12.8% | 65.6 ± 10.5% |
-| plans: cube must also turn | 25.0 ± 9.0% | 61.1 ± 15.8% |
-| ...and ends up facing the right way (±15°) | 18.1 ± 3.0% | 53.5 ± 15.8% |
-| final yaw error on turn episodes (median; doing nothing = 13.6°) | 14.2° | 6.1° |
+| plans: all episodes † | 64.7 ± 8.0% | 78.5 ± 6.6% |
+| plans: cube must move † | 43.5 ± 12.8% | 65.6 ± 10.5% |
+| plans: cube must also turn † | 25.0 ± 9.0% | 61.1 ± 15.8% |
+| ...and ends up facing the right way (±15°) † | 18.1 ± 3.0% | 53.5 ± 15.8% |
+| final yaw error on turn episodes (median; doing nothing = 13.6°) † | 14.2° | 6.1° |
 | cube yaw readable from the notes (R², linear) | −0.14 | 0.65 |
 | imagination drift after 10 steps (`pos_self_cm`) | 1.47 ± 0.33 cm | 2.43 ± 0.52 cm |
 | how precisely position can be read (`reader`) | 2.43 cm | 1.06 cm |
 | imagined cube position vs truth after 10 steps (`pos_cm`) | 2.46 cm | 2.52 cm |
 
+Rescored with per-episode seeds, the planning rows say the same thing. The two arms are on different cards (plain on g6e, +IDM on the A10G), but the gap is far larger than a card change makes:
+
+| | plain | + IDM |
+|---|---|---|
+| all episodes | 65.8 ± 4.4% | 75.8 ± 2.6% |
+| cube must move | 45.3 ± 7.0% | 61.3 ± 4.1% |
+| cube must also turn | 22.2 ± 3.0% | 56.2 ± 9.0% |
+
 In plain words:
 - **Plain SIGReg cannot turn the cube.** Its notes barely record which way the cube faces (R² below 0), so the planner can't tell a turned cube from an unturned one. On turn episodes it ends no closer in angle than doing nothing.
-- **IDM fixes that.** IDM is the extra job of guessing the action from two frames. Turning the cube needs particular actions, so the notes are pushed to record the cube's angle. Turn success goes from 25% to 61%, and the gain holds on every seed.
+- **IDM fixes that.** IDM is the extra job of guessing the action from two frames. Turning the cube needs particular actions, so the notes are pushed to record the cube's angle. Turn success goes from 25% to 61% (†), and the gain holds on every seed.
 - **The price is drift.** IDM's imagination wanders about 1 cm more over 10 steps. But its notes pin position down more than twice as precisely, so the imagined cube ends up equally far from the truth either way.
 - **The bar for SUR**, by the drift rule: plan at least as well as +IDM without drifting more than it (`pos_self_cm` k10 ≈ 2.4 cm).
 
 ## Notes for the write-up
 
-- idm-sur-s0 reads position far better than sigreg-none-s0 (reader floor 1.10 vs 2.51 cm) but its imagination drifts more (2.73 vs 1.58 cm), so the two end up about equal against the truth (2.73 vs 2.55 cm), while it plans much better (73% vs 66%). Plain IDM shows the same pattern on all 3 seeds (table above), so it comes from IDM, not SUR.
+- idm-sur-s0 reads position far better than sigreg-none-s0 (reader floor 1.10 vs 2.51 cm) but its imagination drifts more (2.73 vs 1.58 cm), so the two end up about equal against the truth (2.73 vs 2.55 cm), while it plans much better (73% vs 66%, both †). Plain IDM shows the same pattern on all 3 seeds (table above), so it comes from IDM, not SUR.
 
 ## Caveats
 
@@ -252,6 +261,8 @@ Part of the notes was shaped as a ring, a natural way to store an angle, in the 
 
 ## Slow block (seed 0): IDM + slow vs IDM, plain + slow vs plain (scored 2026-12-18)
 
+The planning scores in this section are †.
+
 - **IDM + slow (idm-slow-s0)** is better than idm-s0 on every row at n = 1: planning 79.0 / 66.4 / 62.5 vs 75.5 / 60.8 / 54.2, turn pose15 60% vs 48%, and drift pos_self 2.01 vs 2.53 cm, below all three IDM seeds.
   - **The planning gain alone is not significant.** Episode by episode, it solves 12 that idm-s0 does not and loses 5 (exact sign test p = 0.14).
   - **The drift drop is the firmer part.** On the 43 no-contact must-move episodes: 33% vs 21%.
@@ -259,6 +270,8 @@ Part of the notes was shaped as a ring, a natural way to store an angle, in the 
 - **Plain + slow (none-slow-s0)** has the steadiest dream of any run (pos_self 1.08 cm), but plans worse than none-s0 (61.5 vs 66.0; 10 wins, 19 losses, p = 0.14). The note still carries no cube yaw, so steadier dreams don't help without IDM.
 
 ## Sleep and nap (seed 2), scored 2026-12-18
+
+The seed-2 planning scores behind this section are †. The seed-0 comparison below is not.
 
 **What they are.** Both take the finished idm-s2 model, freeze its encoder, and train only the predictor for one more epoch.
 - *Sleep* practises on the model's own open-loop dreams.
