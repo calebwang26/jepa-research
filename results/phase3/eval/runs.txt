@@ -9,8 +9,8 @@ cube-sigreg-idm-ddrift-s1
 cube-sigreg-idm-ddrift-s2
 cube-sigreg-none-ddrift-s1
 cube-sigreg-none-ddrift-s2
-cube-sigreg-idm-dfixed-s0
 cube-sigreg-idm-dflicker-s0
+cube-sigreg-idm-dfixed-s0
 cube-sigreg-idm-slow-s1
 cube-sigreg-idm-slow-s2
 cube-sigreg-idm-slow-prog-s0
