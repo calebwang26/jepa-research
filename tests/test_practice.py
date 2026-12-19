@@ -13,7 +13,7 @@ from jepa_research.evaluation import load_model
 from jepa_research.practice import Practice, held_out, read_record
 from jepa_research.precision import PLANNER_CONTEXT, PLANNER_WINDOW, file_sha256, planner_dream, planner_rollout
 from jepa_research.proposal import encoder_fingerprint
-from jepa_research.sleep import SleepTrainer, sleep_config
+from jepa_research.sleep import SleepTrainer, dream, sleep_config
 from jepa_research.train import Trainer
 
 H, K = 3, 2  # history_size; blocks per plan (the real planner's is 5)
@@ -345,7 +345,12 @@ def test_config(source, tmp_path):
     for ov, match in ((P, "needs sleep.practice.records"), (["sleep.practice.share=0"], "needs sleep.mode=practice"),
                       ([*P, "sleep.practice.share=1"], "share"), ([*P, "sleep.practice.share=0", "sleep.max_steps=5"], "practice.steps"),
                       ([*P, "sleep.practice.share=0", "sleep.practice.stop_at=5000"], "stop_at"),
-                      ([*P, "sleep.practice.share=0", "sleep.practice.stpes=5"], "unknown")):
+                      ([*P, "sleep.practice.share=0", "sleep.practice.stpes=5"], "unknown"),
+                      (["sleep.practice.expert_planner_share=0.5"], "needs sleep.mode=practice"),
+                      (["sleep.mode=nap", "sleep.practice.expert_planner_share=0.5"], "needs sleep.mode=practice"),
+                      ([*P, "sleep.practice.share=0", "sleep.practice.expert_planner_share=1.1"], "expert_planner_share must be"),
+                      ([*P, "sleep.practice.share=0", "sleep.practice.expert_planner_share=-0.1"], "expert_planner_share must be"),
+                      ([*P, "sleep.practice.share=0", "sleep.practice.expert_planner_share=0.01"], "rounds to no clip")):
         with pytest.raises(ValueError, match=match):
             sleep_config(source, ov)
     done = tmp_path / (OmegaConf.load(source / "config.yaml").run_name + "-practice1")
@@ -356,6 +361,93 @@ def test_config(source, tmp_path):
     (done / "checkpoints" / "weights_epoch_1.pt").touch()
     with pytest.raises(ValueError, match="overwrite its own source"):
         sleep_config(done, [*P, "sleep.practice.records=[a.npz]"])
+
+
+def by_hand(tr, batch, n_one):
+    """Squared error of each expert clip: the first n_one dreamed from one real note, the rest from three."""
+    z, a = tr.notes(batch)
+    one = planner_rollout(tr.model, z[:, H - 1:], a[:, H - 1:], context=PLANNER_CONTEXT, k=K, window=PLANNER_WINDOW)
+    pred = torch.cat([one[:n_one], dream(tr.model, z, a, H, K)[n_one:]])
+    return (pred - z[:, H:H + K]).pow(2)
+
+
+@pytest.mark.parametrize("share", [0, 0.5])
+@pytest.mark.parametrize("s,n_one", [(0.0, 0), (0.25, 1), (0.5, 2), (1.0, 4)])
+def test_expert_clips_in_the_planners_form(share, s, n_one, source, fake, tmp_path):
+    recs = [make_record(tmp_path / "r.npz", source)] if share else []
+    tr = trainer(source, fake, tmp_path / "p", recs, f"sleep.practice.share={share}", f"sleep.practice.expert_planner_share={s}")
+    tr.model.eval()
+    batch = tr.to_device(next(iter(tr.data.train)))
+    loss, logs = tr.losses(batch)
+    per = by_hand(tr, batch, n_one)
+    assert len(per) == 4
+    if share:  # 4 clips, 4 plans: every example counts the same
+        i = tr.practice.draw(4, 0, tr.cfg.seed)
+        own = (tr.practice.imagine(tr.model, i) - tr.practice.z[i]).pow(2)
+        torch.testing.assert_close(loss, torch.cat([per, own]).mean())
+        torch.testing.assert_close(logs["expert_loss"], per.mean().detach())
+    else:
+        torch.testing.assert_close(loss, per.mean())
+    one, three = ([k for k in logs if k.startswith(f"{name}_mse_k")] for name in ("expert_planner", "dream"))
+    assert len(one) == K * (n_one > 0) and len(three) == K * (n_one < 4)
+    if n_one:
+        torch.testing.assert_close(torch.stack([logs[k] for k in one]), per[:n_one].mean((0, 2)).detach())
+        assert not torch.allclose(per[:n_one], by_hand(tr, batch, 0)[:n_one])  # the two forms do differ
+    if s == 0:  # bit for bit what it was before the key existed
+        z, a = tr.notes(batch)
+        old = (dream(tr.model, z, a, H, K) - z[:, H:H + K]).pow(2).mean(dim=(0, 2))
+        if share:
+            own = own.mean(dim=(0, 2))
+            assert torch.equal(loss, (4 * old.mean() + 4 * own.mean()) / 8)
+        else:
+            assert torch.equal(loss, old.mean())
+    loss.backward()
+    assert all(q.grad is None for m in tr.frozen() for q in m.parameters())
+    assert sum(q.grad.abs().sum() for q in tr.model.predictor.parameters() if q.grad is not None) > 0
+
+
+@pytest.mark.parametrize("s", [0.0, 0.5])
+def test_the_control_trains_and_logs_the_one_note_error(s, source, fake, tmp_path):
+    tr = trainer(source, fake, tmp_path / "c", (), "sleep.practice.share=0", f"sleep.practice.expert_planner_share={s}",
+                 "sleep.practice.steps=4", "sleep.practice.check_every=2")
+    before = {k: v.clone() for k, v in tr.model.state_dict().items()}
+    tr.fit()
+    after = tr.model.state_dict()
+    assert all(torch.equal(after[k], v) for k, v in before.items() if k.startswith(("encoder.", "projector.")))
+    assert any(not torch.equal(after[k], v) for k, v in before.items() if k.startswith("predictor."))
+    assert ("expert_planner_mse_k1" in pd.read_csv(tr.run_dir / "train.csv")) == (s > 0)
+    ev = pd.read_csv(tr.run_dir / "practice_events.csv")
+    assert ev["step"].tolist() == [2, 4]
+    err = real = 0  # the last check, by hand on the held-out clips
+    tr.model.eval()
+    notes = []
+    with torch.no_grad():
+        for batch in tr.data.val:
+            batch = tr.to_device(batch)
+            err, real = err + by_hand(tr, batch, len(batch["action"])).sum((0, 2)), real + len(batch["action"])
+            notes.append(tr.notes(batch)[0][:, H:H + K].reshape(-1, 192))
+    z = torch.cat(notes).double()
+    want = err.double() / real / (z - z.mean(0)).pow(2).sum(1).mean()
+    got = ev[[f"dream_one_note_k{j + 1}" for j in range(K)]].iloc[-1].to_numpy()
+    np.testing.assert_allclose(got, want.numpy(), rtol=1e-4)
+    assert ev["dream_one_note_mean"].iloc[-1] == pytest.approx(got.mean())
+    assert not np.allclose(got, ev[[f"dream_k{j + 1}" for j in range(K)]].iloc[-1])
+    for f in ("val.csv", "dream_before.json"):  # nowhere else
+        assert "one_note" not in (tr.run_dir / f).read_text()
+
+
+def test_expert_planner_share_is_part_of_the_run(source, fake, tmp_path):
+    ov = ("sleep.practice.share=0", "sleep.practice.steps=2")
+    run = tmp_path / "c"
+    trainer(source, fake, run, (), *ov).fit()
+    cfg = OmegaConf.load(run / "config.yaml")
+    assert cfg.sleep.practice.pop("expert_planner_share") == 0.0  # as a folder written before the key existed
+    for old in (False, True):
+        if old:
+            OmegaConf.save(cfg, run / "config.yaml")
+        with pytest.raises(ValueError, match="expert_planner_share was 0.0, now 0.5"):
+            trainer(source, fake, run, (), *ov, "sleep.practice.expert_planner_share=0.5").fit()
+    trainer(source, fake, run, (), *ov).fit()
 
 
 def test_planner_dream_is_the_rollout_without_gradients():
