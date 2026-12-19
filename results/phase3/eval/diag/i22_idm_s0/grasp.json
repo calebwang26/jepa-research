@@ -1,0 +1,119 @@
+{
+ "reader": {
+  "n_test": 6150,
+  "cube_err_cm_median": 0.9289918151661118,
+  "gripper_err_cm_median": 0.5342619946335929,
+  "contact_auc": 0.9989240583535988,
+  "contact_acc": 0.9856910569105691,
+  "contact_base_rate": 0.40520325203252033
+ },
+ "groups": {
+  "plan 1 arrives, contact at start": {
+   "n": 137,
+   "imagined": {
+    "cube_moved_cm": 13.911690407136463,
+    "cube_to_goal_cm": 1.878371989555175,
+    "gripper_cube_dist_end_cm": 2.7336147075867903,
+    "min_gripper_cube_dist_cm": 0.6212803565618247,
+    "share_contact_any_block": 0.8978102189781022,
+    "share_contact_end": 0.40875912408759124,
+    "share_cube_moved_over_2cm": 0.948905109489051
+   },
+   "real": {
+    "cube_moved_cm": 14.215793625586386,
+    "cube_to_goal_cm": 1.6735465756245957,
+    "gripper_cube_dist_end_cm": 4.692544349359214,
+    "min_gripper_cube_dist_cm": 0.539934033847078,
+    "share_contact_any_block": 0.8759124087591241,
+    "share_contact_end": 0.45255474452554745,
+    "share_cube_moved_over_2cm": 0.9343065693430657
+   }
+  },
+  "plan 1 arrives, no contact at start": {
+   "n": 152,
+   "imagined": {
+    "cube_moved_cm": 2.345331957529779,
+    "cube_to_goal_cm": 1.5290976481469936,
+    "gripper_cube_dist_end_cm": 2.5822248995084394,
+    "min_gripper_cube_dist_cm": 1.0907608752127889,
+    "share_contact_any_block": 0.4473684210526316,
+    "share_contact_end": 0.3157894736842105,
+    "share_cube_moved_over_2cm": 0.5789473684210527
+   },
+   "real": {
+    "cube_moved_cm": 1.9578163940517088,
+    "cube_to_goal_cm": 1.188756137296879,
+    "gripper_cube_dist_end_cm": 3.4212929745780345,
+    "min_gripper_cube_dist_cm": 1.3301806824354327,
+    "share_contact_any_block": 0.47368421052631576,
+    "share_contact_end": 0.3026315789473684,
+    "share_cube_moved_over_2cm": 0.4868421052631579
+   }
+  },
+  "plan 1 fails, contact at start": {
+   "n": 33,
+   "imagined": {
+    "cube_moved_cm": 25.962393244276658,
+    "cube_to_goal_cm": 3.3327913343662314,
+    "gripper_cube_dist_end_cm": 2.094664356152577,
+    "min_gripper_cube_dist_cm": 0.5578200957944743,
+    "share_contact_any_block": 0.9393939393939394,
+    "share_contact_end": 0.42424242424242425,
+    "share_cube_moved_over_2cm": 1.0
+   },
+   "real": {
+    "cube_moved_cm": 19.213206414294337,
+    "cube_to_goal_cm": 26.009683751792522,
+    "gripper_cube_dist_end_cm": 9.423486769923201,
+    "min_gripper_cube_dist_cm": 0.5020733863272161,
+    "share_contact_any_block": 0.9090909090909091,
+    "share_contact_end": 0.45454545454545453,
+    "share_cube_moved_over_2cm": 1.0
+   }
+  },
+  "plan 1 fails, no contact at start": {
+   "n": 72,
+   "imagined": {
+    "cube_moved_cm": 17.421019500788372,
+    "cube_to_goal_cm": 1.5533650694856858,
+    "gripper_cube_dist_end_cm": 1.0631807863500322,
+    "min_gripper_cube_dist_cm": 0.8413912489764855,
+    "share_contact_any_block": 1.0,
+    "share_contact_end": 1.0,
+    "share_cube_moved_over_2cm": 1.0
+   },
+   "real": {
+    "cube_moved_cm": 2.1331816260924663,
+    "cube_to_goal_cm": 13.57866203703627,
+    "gripper_cube_dist_end_cm": 13.705627721845675,
+    "min_gripper_cube_dist_cm": 1.4355348815341111,
+    "share_contact_any_block": 0.8055555555555556,
+    "share_contact_end": 0.2222222222222222,
+    "share_cube_moved_over_2cm": 0.5972222222222222
+   }
+  },
+  "plan 2, still not there": {
+   "n": 92,
+   "imagined": {
+    "cube_moved_cm": 14.598874276440792,
+    "cube_to_goal_cm": 1.7214459453014608,
+    "gripper_cube_dist_end_cm": 1.167121717011793,
+    "min_gripper_cube_dist_cm": 1.0507747186324268,
+    "share_contact_any_block": 0.9130434782608695,
+    "share_contact_end": 0.8152173913043478,
+    "share_cube_moved_over_2cm": 0.9782608695652174
+   },
+   "real": {
+    "cube_moved_cm": 0.7826956212593108,
+    "cube_to_goal_cm": 15.128645795104934,
+    "gripper_cube_dist_end_cm": 14.121105496867344,
+    "min_gripper_cube_dist_cm": 4.223067043382111,
+    "share_contact_any_block": 0.5652173913043478,
+    "share_contact_end": 0.21739130434782608,
+    "share_cube_moved_over_2cm": 0.22826086956521738
+   }
+  }
+ },
+ "start_contact_reader_auc_on_plan1_z0": 0.9988970588235294,
+ "auc_no_contact_note_for_failure_all": 0.6191464821222606
+}
