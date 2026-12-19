@@ -1016,3 +1016,41 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
     Position lower in all three pairs and the interval excludes zero: **SUPPORTED**. Yaw worse in all three, as predicted. Against each model's own reading of the real frame the position difference is the same (−0.73 ± 0.13), so it is not only a better reader. Each model is measured on its own plans, so the movements differ between arms (the square-trained models' plans move the cube 0.4 cm more). The new evidence is seeds 1 and 2 (−0.74, −0.61).
   - **What it adds to the trade.** On expert clips, position drift was level and yaw drift worse. On the models' own plans, position is better and yaw worse. Success checks position only, so this fits the better planning; it does not show that it is the cause. Both arms' imagined end position is off by 5 to 6 cm on their own plans, more than the 4 cm that counts as success, against about 2.5 cm on expert clips.
   - **Dev-row check of confirmed practice: on.** The eval chat confirmed the dev rows are clean for the practised models and controls (the training step is chosen by error on held-out practice plans, no planning score; no shared episode with the test rows or the practice records) and committed the rule before any score (6ed241a, 17:41 UTC). Footnote kept beside the rule: the empty-hand mistake was first seen on these dev rows on `idm-s0`, so they are clean for the models and not for the idea; seeds 1 and 2 are the cleaner part. Six runs on `eval-e`, about $4.
+- **2026-12-19** **Practice on the three square-trained `idm-ddrift` models: CONFIRMED over its own control (7.3 ± 2.9 points). The practised square-trained models score 90.0 / 89.0 / 90.0 against plain `idm` at 75.5 / 77.0 / 75.0, with position drift below the baseline's and yaw drift level with it. The plain-arm seed (`none-s0`) splits the prediction.**
+
+  | 200 test rows, A10G | practised | own control | paired | no-contact starts | contact and turn | unpractised |
+  |---|---|---|---|---|---|---|
+  | `idm-ddrift-s0` | 90.0 | 82.0 | +18 / −2, p 0.0004 | +14 / −0 | +2 / −1 | 83.5 |
+  | `idm-ddrift-s1` | 89.0 | 83.0 | +19 / −7, p 0.03 | +15 / −3 | +2 / −2 | 81.0 |
+  | `idm-ddrift-s2` | 90.0 | 82.0 | +21 / −5, p 0.003 | +16 / −1 | +2 / −3 | 83.5 |
+
+  - **A** (seeds 1 and 2, pooled): +40 / −12, p 0.0001, both ahead: met. **B**: 8.0, 6.0, 8.0, mean 7.3 ± 2.9: met. Rule fixed before any of its recordings was made; re-run by the master chat from the committed rule (`pass_mark.py --practice repaired51 --family idm-ddrift`, results in 7d20298 on `p6/eval`). By rule 2 it is final: neither practice arm goes to seeds 3 and 4.
+  - **Predictions, all four met:** gain in no-contact starts (+45 / −4 over three seeds); "contact, turn" not behind its control (+6 / −6); far probe under 20% (0 / 0 / 0%; the controls of seeds 1 and 2 hold the belief at 64 and 52%); true near grasps from one note at least 80% (92 / 94 / 95%; controls 99 / 100 / 99%).
+  - **The four cells, mean of three seeds, 200 test rows:**
+
+    | | before | control (4,000 more steps, clean clips) | practised |
+    |---|---|---|---|
+    | `idm` | 75.8 | 79.0 | 83.7 |
+    | `idm-ddrift` | 82.7 | 82.3 | 89.7 |
+
+    The headline printed beside the mark: practised `idm-ddrift` against plain `idm`, 14.5 / 12.0 / 15.0, mean 13.8 ± 4.0. Clean-clip retraining alone does nothing for the square-trained models' planning (control against its own unpractised model +4 / −7, +10 / −6, +5 / −8).
+  - **Drift at 10 steps, clean frames, three notes.**
+
+    | | unpractised | control | practised | plain `idm`, for reference |
+    |---|---|---|---|---|
+    | yaw, s0 / s1 / s2 | 14.2 / 14.4 / 17.4° | pending / 7.4 / 8.9° | 8.3 / 8.2 / 10.5° | 9.0 / 7.1 / 10.5° |
+    | position | 2.58 / 2.59 / 2.50 cm | pending / 1.25 / 1.25 cm | 1.60 / 1.64 / 1.67 cm | 2.53 / 2.19 / 2.57 cm |
+
+    - **Against the baseline the drift rule is met:** position drift is below the plain `idm` seed of the same number on all three seeds; yaw is level (−0.7, +1.1, 0.0°), no seed above the highest plain `idm` seed. This is the first arm in the project that plans better than both baselines by a rule fixed in advance without drifting worse than `sigreg + idm`.
+    - **The yaw repair comes from the retraining on clean clips, not from practice:** the controls of seeds 1 and 2 have lower yaw than the practised models. And **at equal retraining the square still costs yaw:** the `idm` controls are at 4.4 and 4.7°, the practised `idm` models at 4.1 to 5.3°, against 8.2 to 10.5° here.
+  - **Limits that go with every quote of these numbers.**
+    - Against plain `idm` it is not like for like: 1,200 simulator episodes per seed and 4,000 extra training steps. The like-for-like figure is the 7.3 over its own control.
+    - The 200 test rows overstated the square's gain (2.8 points on the dev rows against 6.8), so 89.7 and 13.8 are not quoted without the dev-row figures. Those are running for all six models here (the dev-row rule applies now that this is confirmed), with the six `idm` ones.
+    - Same three base models as everything else; practice is a known technique; own plans are not separated from random ones.
+  - **Seen after the scores, no verdict.**
+    - **The two gains add up.** Practised `idm-ddrift` against practised `idm`: +53 / −17, 6.0 ± 5.0 a seed, about the square's gain before practice (6.8 on these rows). Practice gains 4.5, 0.5 and 3.0 points more on the square-trained models than on `idm`.
+    - **They help in different places:** the square in contact-and-turn starts (+25 / −3 in that comparison), practice in no-contact starts.
+    - **A candidate with no simulator data:** the square-trained controls (square, then 4,000 steps on clean clips) score 82.3 with yaw inside the plain `idm` range on seeds 1 and 2; against the `idm` controls +39 / −19 (p 0.01), with worse yaw than those.
+  - **`none-s0`, complete (one descriptive seed, prediction d0a9cde):** practised 67.0 against its own control 65.5, +17 / −14, p 0.72. **First half of the prediction met** (lead under 3.5 points). **Second half not met:** the lead that exists sits in no-contact starts (+9 / −2, 16 points, the size seen on the `idm` seeds) and is given back where the hand starts on the cube (+8 / −12). The reasoning behind the prediction was half wrong: the model did not hold imagined grasps of a far cube (13%) but did imagine contact (79%), and practice removed that (1%). This seed does not separate the explanations. Practice costs this model grip (true near grasps 70%, control 85%) and drift (1.85 cm and 6.5° against 1.58 cm and 6.2° unpractised; control 1.48 cm, 5.8°), unlike on `idm`.
+  - **Far probe, `idm` controls:** 72 / 48 / 79%. Extra expert training leaves the empty-hand belief in place on all three seeds; the practice plans remove it.
+  - **Correction to the entry above:** "imagined end position is off by 5 to 6 cm on their own plans, more than the 4 cm that counts as success" is true of the mean and not of the typical plan. Unpractised `idm`, first plans on the dev rows: median 2.8 / 2.7 / 2.8 cm; 34 / 31 / 33% of plans off by more than 4 cm. About a third of plans are imagined badly and pull the mean up. The own-plan measurement of the practised models reports the median and that share beside the mean.
