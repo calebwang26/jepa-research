@@ -33,8 +33,6 @@ cube-sigreg-idm-prog-s0
 cube-sigreg-none-prog-s0-cons
 cube-sigreg-none-prog-s0-conspred
 cube-sigreg-idm-body-cgate-s0
-cube-sigreg-none-ring-s0-cons
-cube-sigreg-none-ring-s0-conspred
 cube-sigreg-none-surleaky-s0
 cube-sigreg-none-surleaky-s1
 cube-sigreg-none-surleaky-s2
