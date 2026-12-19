@@ -152,7 +152,7 @@ class Precision:
     head      PrecisionHead or None; head_input 'real' (current real note) or 'pred'
     """
 
-    def __init__(self, var, U=None, head=None, head_input="real", settings=None, provenance=None):
+    def __init__(self, var, U=None, head=None, head_input="real", settings=None, provenance=None, change=None):
         self.var = torch.as_tensor(var, dtype=torch.float32)
         self.U = None if U is None else torch.as_tensor(U, dtype=torch.float32)
         self.head, self.head_input = head, head_input
@@ -160,6 +160,9 @@ class Precision:
         # what it was fitted on (fit episodes + their hash, excluded episodes, checkpoint and recording
         # identity); eval_run.py checks it before planning. None for an object built in code.
         self.provenance = None if provenance is None else dict(provenance)
+        # (H, D) mean squared REAL change from the start note at k = 1..H, same basis: 1 - var / change is
+        # I22's skill on expert clips (reality_fitness.py). Not used by I16's own weights.
+        self.change = None if change is None else torch.as_tensor(change, dtype=torch.float32)
 
     @property
     def horizon(self) -> int:
@@ -198,7 +201,8 @@ class Precision:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         blob = {"var": self.var.cpu(), "U": None if self.U is None else self.U.cpu(), "head_input": self.head_input,
-                "settings": self.settings, "head": None, "provenance": self.provenance}
+                "settings": self.settings, "head": None, "provenance": self.provenance,
+                "change": None if self.change is None else self.change.cpu()}
         if self.head is not None:
             blob["head"] = {"state": self.head.state_dict(), "dim": self.head.dim, "horizon": self.head.horizon,
                             "hidden": self.head.hidden}
@@ -217,7 +221,7 @@ class Precision:
             head.load_state_dict(h["state"])
             head.eval()
         return cls(blob["var"], blob.get("U"), head, blob.get("head_input", "real"), blob.get("settings"),
-                   blob.get("provenance"))
+                   blob.get("provenance"), blob.get("change"))
 
 
 # ----------------------------------------------------------------------------- weights and costs
@@ -329,8 +333,9 @@ def install_precision(model, prec: Precision | None, mode: str = "weighted", pen
 def fit_static(data: dict, basis: str = "raw") -> Precision:
     err = data["pred"] - data["real"]  # (N, H, D)
     U = pca_basis(err[:, -1]) if basis == "pca" else None
-    e = err if U is None else err @ U
-    return Precision(e.pow(2).mean(0), U)
+    moved = data["real"] - data["now"][:, None]
+    e, c = (err, moved) if U is None else (err @ U, moved @ U)
+    return Precision(e.pow(2).mean(0), U, change=c.pow(2).mean(0))
 
 
 def fit_head(data: dict, basis: str = "raw", head_input: str = "real", steps: int = 2000, batch: int = 512,
@@ -362,7 +367,7 @@ def fit_head(data: dict, basis: str = "raw", head_input: str = "real", steps: in
         if log and (step % max(1, steps // 10) == 0 or step == steps - 1):
             log(f"  head step {step}: NLL {loss.item():.4f}")
     head.eval()
-    return Precision(static.var, static.U, head, head_input), losses
+    return Precision(static.var, static.U, head, head_input, change=static.change), losses
 
 
 @torch.no_grad()
@@ -475,7 +480,7 @@ def same_recording(fitted: dict | None, current: dict) -> str | None:
     return None
 
 
-def fit_data(cfg, context: int, horizon: int, plan_episodes: int = 200, plan_seed: int = 42):
+def fit_data(cfg, context: int, horizon: int, plan_episodes: int = 200, plan_seed: int = 42, plan_extra: int = 0):
     """Training and held-out clips of history_size + num_preds >= context + horizon frames.
 
     No leakage: nothing the precision is fitted on is ever scored.
@@ -492,7 +497,7 @@ def fit_data(cfg, context: int, horizon: int, plan_episodes: int = 200, plan_see
     from .evaluation import val_episodes
 
     held_out = val_episodes(load_dataset(cfg), cfg)
-    plan_eps = planning_episodes(Path(str(cfg.data.dataset.name)).expanduser(), plan_episodes, plan_seed)
+    plan_eps = planning_episodes(Path(str(cfg.data.dataset.name)).expanduser(), plan_episodes, plan_seed, extra=plan_extra)
     dcfg = cfg.copy()
     dcfg.num_preds = max(1, context + horizon - int(cfg.history_size))
     for block in ("streams.prog", "surprise"):  # plain clips: no later frame, no clip weights
@@ -555,7 +560,7 @@ def check_provenance(prov: dict | None, scored_episodes, checkpoint: dict, recor
 def fit_precision(run, mode: str = "static", horizon: int = 5, basis: str = "raw", head_input: str = "real",
                   context: int = PLANNER_CONTEXT, window: int = PLANNER_WINDOW, max_clips: int = 20000,
                   val_clips: int = 4096, steps: int = 2000, device=None, data=None, out=None, log=print,
-                  plan_episodes: int = 200, plan_seed: int = 42) -> Path:
+                  plan_episodes: int = 200, plan_seed: int = 42, plan_extra: int = 0) -> Path:
     """Fit on a finished run and save <run>/precision/<name>.pt + .json. data: a Data with
     .train/.val loaders (tests); default: the run's own recording."""
     from omegaconf import OmegaConf
@@ -582,12 +587,12 @@ def fit_precision(run, mode: str = "static", horizon: int = 5, basis: str = "raw
     if data is None:
         if cfg.get("surprise"):
             cfg.surprise.enabled = False  # as scripts/eval_run.py: clip weights only matter for training
-        data, train_eps, held_out, plan_eps = fit_data(cfg, context, horizon, plan_episodes, plan_seed)
+        data, train_eps, held_out, plan_eps = fit_data(cfg, context, horizon, plan_episodes, plan_seed, plan_extra)
         if len(train_eps) == 0:
             raise RuntimeError("no training episodes left to fit on after keeping out the held-out and planning ones")
         prov.update({"train_episodes": [int(e) for e in train_eps], "train_episodes_sha256": episode_hash(train_eps),
                      "heldout_episodes": [int(e) for e in held_out],
-                     "excluded_planning": {"plan_episodes": plan_episodes, "plan_seed": plan_seed,
+                     "excluded_planning": {"plan_episodes": plan_episodes, "plan_seed": plan_seed, "plan_extra": plan_extra,
                                            "episodes": [int(e) for e in plan_eps], "sha256": episode_hash(plan_eps)},
                      # the episode ids above are rows of THIS recording's ep_len/ep_offset
                      "recording": recording_identity(cfg.data.dataset.name)})

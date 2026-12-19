@@ -535,3 +535,40 @@ def test_precision_fit_cli_on_a_recording(smoke_cfg, tmp_path):
                             "--skip-drift", "--device", "cpu", "--out", str(tmp_path / "eval"), *extra],
                            capture_output=True, text=True, cwd=REPO_ROOT)
         assert r.returncode != 0 and msg in r.stderr, r.stderr[-500:]
+
+
+def test_fit_plan_extra_keeps_the_dev_rows_episodes_out(smoke_cfg, tmp_path):
+    """precision_fit.py --plan-extra: a fit without it can share episodes with the extra rows and is then
+    refused on a pass that scores them; a fit with it is accepted."""
+    import eval_run
+    from omegaconf import OmegaConf
+    from test_eval import make_cube_like_h5
+
+    from jepa_research.cube_planning import planning_episodes
+
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import precision_fit
+
+    h5 = make_cube_like_h5(tmp_path / "c.h5", n_eps=30)
+    cfg = smoke_cfg(f"data.dataset.name={h5}", "data.dataset.frameskip=3", "img_size=32",
+                    "data.dataset.keys_to_load=[pixels,action,observation]",
+                    "data.dataset.keys_to_cache=[action,observation]")
+    run = tmp_path / "run"
+    tr = Trainer(cfg, run_dir=run)
+    tr.epoch = 1
+    tr.save()
+    OmegaConf.save(cfg, run / "config.yaml")
+    base, both = set(planning_episodes(h5, 3, 42).tolist()), set(planning_episodes(h5, 3, 42, extra=6).tolist())
+    assert both > base
+    seen = {}
+    for extra in (0, 6):
+        out = tmp_path / f"x{extra}.pt"
+        precision_fit.main(["--run", str(run), "--max-clips", "400", "--val-clips", "8", "--device", "cpu",
+                            "--plan-episodes", "3", "--plan-extra", str(extra), "--out", str(out)])
+        seen[extra] = set(P.Precision.load(out).provenance["train_episodes"])
+    assert seen[0] & (both - base) and not seen[6] & both
+    ckpt = run / "checkpoints" / "weights_epoch_1.pt"
+    eval_run.check_precision_file(tmp_path / "x0.pt", h5, ckpt, 3, 42)  # fine when only the first rows are scored
+    with pytest.raises(SystemExit, match="episode"):
+        eval_run.check_precision_file(tmp_path / "x0.pt", h5, ckpt, 3, 42, 6)
+    eval_run.check_precision_file(tmp_path / "x6.pt", h5, ckpt, 3, 42, 6)
