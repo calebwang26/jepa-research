@@ -17,7 +17,17 @@
 A  seeds 1 and 2 alone (seed 0 picked the arm), each paired with the standard seed of the same number, pooled, exact two-sided sign test.
 B  all three seeds: per-seed difference, mean and 95% t-interval.
 Confirmed: A has both seeds ahead and p < 0.05, and B excludes zero. Not confirmed (the arm stops): A is net <= 0 or p >= 0.20.
-Open: anything between; no claim, seeds 3 and 4 of both arms."""
+Open: anything between; no claim, seeds 3 and 4 of both arms.
+
+FIVE SEEDS (--five), declared 2026-12-19 before seeds 3 and 4 of idm and idm-ddrift existed (they were in training; no score, no weights).
+    pass_mark.py idm idm-ddrift --five     the three-seed verdicts stand as logged. New, both reported whatever they show:
+        (a) replication on seeds 3 and 4 alone: paired, pooled, both ahead and p < 0.05;  (b) B over five seeds, on all rows and on the turn-needed rows.
+        If (b) on all rows includes zero the headline becomes "confirmed at three seeds, not held at five".
+        Yaw drift at 10 steps, three-note (the fixed rule) and one-note form. Prediction: both new idm-ddrift seeds above the highest of the five idm seeds.
+    ... --practice repaired51|repaired52 [--family idm-ddrift] --five     ONLY if the three-seed verdict printed above is OPEN ("confirmed" and "not
+        confirmed" are final). Same setting on seeds 3 and 4, one verdict at five seeds: A' = seeds 1 to 4 pooled, p < 0.05; B' = the five-seed interval
+        excludes zero. Confirmed if both, otherwise "not established at five seeds": final, no further extension. This is a second look, taken only after
+        an open first look; say so wherever the result is quoted."""
 import argparse
 from pathlib import Path
 
@@ -26,7 +36,7 @@ import pandas as pd
 from scipy.stats import binomtest, t as student
 
 E = Path(__file__).resolve().parents[2] / "results/phase3/eval"
-A10G_SCORED = {f"{a}-{m}-s{s}" for a in ("idm", "none") for m in ("ddrift",) for s in (1, 2)}  # scored by the queue on an A10G box
+A10G_SCORED = {f"{a}-{m}-s{s}" for a in ("idm", "none") for m in ("ddrift",) for s in (1, 2)} | {f"{a}-s{s}" for a in ("idm", "idm-ddrift") for s in (3, 4)}  # scored by the queue on an A10G box
 
 
 def load(run):
@@ -42,9 +52,43 @@ def groups(d):
             "no contact, turn": t & ~k, "no contact, no turn": m & ~t & ~k}
 
 
+def five(a, name):
+    """The declared five-seed rules: see FIVE SEEDS above. Prints no verdict until every seed is scored."""
+    P = [tuple(map(load, name(s))) for s in range(5)]
+    missing = [s for s, (b, x) in enumerate(P) if b is None or x is None]
+    if missing:
+        return print(f"seeds {missing} not scored yet: no five-seed verdict")
+    d, wl = {}, {}
+    for s, (b, x) in enumerate(P):
+        assert (b.row == x.row).all()
+        B, X = b.success.astype(bool), x.success.astype(bool)
+        for n, k in groups(b).items():
+            wl[n, s] = int((X & ~B & k).sum()), int((B & ~X & k).sum()); d[n, s] = 100 * (X[k].mean() - B[k].mean())  # noqa: E702
+
+    def pool(n, seeds):
+        w, l = (sum(wl[n, s][i] for s in seeds) for i in (0, 1))
+        return w, l, binomtest(w, w + l).pvalue if w + l else 1.0
+
+    def interval(n):
+        v = np.array([d[n, s] for s in range(5)]); h = student.ppf(.975, 4) * v.std(ddof=1) / 5 ** .5  # noqa: E702
+        print(f"B, five seeds, {n}: per seed {v.round(1).tolist()}, mean {v.mean():.1f} +- {h:.1f}"); return v.mean() - h > 0  # noqa: E702
+    new = (1, 2, 3, 4) if a.practice else (3, 4)
+    for n in groups(P[0][0]):
+        print("  {:20s} seeds {} pooled +{}/-{} p {:.2g}".format(n, "1-4" if a.practice else "3-4", *pool(n, new)))
+    w, l, p = pool("all", new)
+    if a.practice:
+        ok = interval("all")
+        print(f"A' +{w}/-{l} p {p:.3g}; second look, valid only after an OPEN three-seed verdict:", "CONFIRMED" if w > l and p < .05 and ok else "NOT ESTABLISHED AT FIVE SEEDS (final)")
+    else:
+        both = all(wl["all", s][0] > wl["all", s][1] for s in new)
+        print(f"(a) seeds 3 and 4 alone +{w}/-{l} p {p:.3g}:", "replicated" if both and p < .05 else "not replicated")
+        ok = interval("all"); interval("turn")  # noqa: E702
+        print("(b)", "held at five seeds" if ok else "confirmed at three seeds, not held at five")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("base", nargs="?"); ap.add_argument("arm", nargs="?"); ap.add_argument("--practice", nargs="?", const="control", choices=("control", "random", "repaired51", "repaired52")); ap.add_argument("--rows", default="all", choices=("all", "turn")); ap.add_argument("--family", default="idm", choices=("idm", "idm-ddrift"))  # noqa: E702
+    ap.add_argument("base", nargs="?"); ap.add_argument("arm", nargs="?"); ap.add_argument("--practice", nargs="?", const="control", choices=("control", "random", "repaired51", "repaired52")); ap.add_argument("--rows", default="all", choices=("all", "turn")); ap.add_argument("--family", default="idm", choices=("idm", "idm-ddrift")); ap.add_argument("--five", action="store_true")  # noqa: E702
     a = ap.parse_args()
     if bool(a.practice) == bool(a.base and a.arm):
         ap.error("give BASE and ARM, or --practice")
@@ -52,6 +96,10 @@ def main():
         print("Note: R practises the same random movements on every seed, so the interval in B covers training seed and episodes, not the random draw.")
     new = a.practice[8:] if (a.practice or "").startswith("repaired") else "1"; old = "41" if a.practice == "random" else new + "0"  # noqa: E702
     name = (lambda s: (f"{a.family}-s{s}-practice{old}", f"{a.family}-s{s}-practice{new}")) if a.practice else (lambda s: (f"{a.base}-s{s}", f"{a.arm}-s{s}"))
+    if a.five:
+        if not (a.practice or "repaired").startswith("repaired") or (not a.practice and (a.base, a.arm) != ("idm", "idm-ddrift")):
+            ap.error("--five was declared for idm against idm-ddrift and for --practice repaired51|repaired52 only")
+        return five(a, name)
     diff, wl, tot = {}, {}, {}
     for s in range(3):
         b, x = map(load, name(s))
