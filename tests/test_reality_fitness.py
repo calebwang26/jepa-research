@@ -252,6 +252,151 @@ def test_run_planning_refuses_to_record_what_it_cannot():
             run_planning("x.pt", record=True, **kw)
 
 
+# ----------------------------------------------------------------------------- actions and labels (format 2)
+
+ACT = 5
+FACT_DIMS = {"privileged_block_0_pos": 3, "privileged_block_0_yaw": 1, "proprio_effector_pos": 3,
+             "proprio_gripper_opening": 1, "proprio_gripper_contact": 1}
+
+
+def real_planner_record(tmp_path, facts_seed=0, touches=()):
+    """The real WorldModelPolicy, CEM and a tiny LeWM on a stand-in world whose frames depend on the actions
+    and whose simulator facts are random numbers. Returns (record, model, actions taken, facts per step)."""
+    from types import SimpleNamespace
+
+    import gymnasium as gym
+    import stable_worldmodel as swm
+    from conftest import SMOKE, fake_data
+    from sklearn.preprocessing import StandardScaler
+
+    from jepa_research.train import Trainer, load_config
+
+    n, budget = 2, 50
+    tr = Trainer(load_config([SMOKE]), data=fake_data(), run_dir=tmp_path / "run")
+    model = tr.model.eval()
+    g = torch.Generator().manual_seed(0)
+    with torch.no_grad():  # LeWM's action gates start at zero, so an untrained predictor ignores its actions
+        for p in model.predictor.parameters():
+            if not p.any():
+                p.normal_(0, 0.1, generator=g)
+    adim = next(m for m in model.action_encoder.modules() if isinstance(m, (torch.nn.Conv1d, torch.nn.Linear)))
+    adim = getattr(adim, "in_channels", None) or adim.in_features
+    act = adim // BLOCK
+    g = np.random.default_rng(facts_seed)
+    facts = [{c: g.uniform(0, 0.4, (n, d)) for c, d in FACT_DIMS.items()} for _ in range(budget + 1)]
+    for t, env in touches:
+        facts[t]["proprio_gripper_contact"][env] = 0.9
+    stale = {c: np.full((n, d), 99.0) for c, d in FACT_DIMS.items()}  # what the info dict holds at step 0
+    scaler = StandardScaler().fit(np.random.default_rng(1).normal(0.3, 2.0, (100, act)))
+    solver = swm.solver.CEMSolver(model=model, num_samples=8, n_steps=2, topk=3, device="cpu", seed=0)
+    rec = rf.PlanRecorder(model, n, H, BLOCK, budget, start_facts=facts[0])
+    rec.wrap_solver(solver)
+
+    class Policy(swm.policy.WorldModelPolicy):  # as run_planning's PaintedPolicy
+        def get_action(self, info, **kw):
+            rec.on_step(self, info)
+            a = super().get_action(info, **kw)
+            rec.on_action(a)
+            return a
+
+    pol = Policy(solver=solver, config=swm.PlanConfig(horizon=H, receding_horizon=H, action_block=BLOCK, warm_start=True),
+                 process={"action": scaler})
+    pol.set_env(SimpleNamespace(num_envs=n, action_space=gym.spaces.Box(-1, 1, (n, act), np.float32),
+                                single_action_space=gym.spaces.Box(-1, 1, (act,), np.float32)))
+    base = np.random.default_rng(2).normal(size=(n, 1, 3, 56, 56)).astype(np.float32)
+    x, taken = np.zeros(n), []
+
+    def info(t):
+        f = stale if t == 0 else facts[t]
+        return {"pixels": base + x[:, None, None, None, None].astype(np.float32), "goal": base[::-1].copy(),
+                "action": np.zeros((n, 1, act), np.float32), "success": np.zeros((n, 1), bool),
+                "terminated": np.zeros(n, bool), **{c.replace("_", "/", 1): v[:, None].copy() for c, v in f.items()}}
+
+    for t in range(budget):
+        a = pol.get_action(info(t))
+        taken.append(np.array(a))
+        x = x + np.asarray(a).sum(1) / 50
+    rec.finish(info(budget))
+    return rec.result(), model, np.stack(taken, 1), facts, scaler
+
+
+def test_saved_actions_replayed_from_z0_give_zhat(tmp_path):
+    r, model, taken, _, scaler = real_planner_record(tmp_path)
+    act = taken.shape[-1]
+    assert r["actions"].shape == (4, H, BLOCK * act) and r["actions"].dtype == np.float32
+    with torch.no_grad():
+        emb = model.action_encoder(torch.from_numpy(r["actions"]))
+        z = P.planner_dream(model, torch.from_numpy(r["z0"])[:, None], emb, context=1, k=H, window=3)
+        other = P.planner_dream(model, torch.from_numpy(r["z0"])[:, None], emb.flip(0), context=1, k=H, window=3)
+    np.testing.assert_allclose(z.numpy(), r["zhat"], atol=1e-4)
+    assert np.abs(other.numpy() - r["zhat"]).max() > 1e-3  # the check can fail: another plan's actions do not fit
+    # raw = exactly what the environment was handed, in order, and the same plan in the robot's own units
+    assert r["actions_raw"].shape == (4, H, BLOCK, act)
+    np.testing.assert_array_equal(r["actions_raw"].reshape(2, 50, act), taken)
+    back = scaler.inverse_transform(r["actions"].reshape(-1, act)).reshape(r["actions_raw"].shape)
+    np.testing.assert_allclose(back, r["actions_raw"], atol=1e-5)
+
+
+def test_labels_are_the_simulator_facts_at_the_block_boundaries(tmp_path):
+    # env 0 touches only between two boundaries (step 13); env 1 exactly at the end of its first plan (step 25)
+    r, _, _, facts, _ = real_planner_record(tmp_path, touches=[(13, 0), (25, 1)])
+    assert r["label_cube_pos"].shape == r["label_gripper_pos"].shape == (4, H + 1, 3)
+    for name, col in rf.LABEL_FACTS.items():
+        for row, (env, plan) in enumerate(zip(r["env"], r["plan"])):
+            want = np.stack([facts[plan * 25 + j * BLOCK][col][env] for j in range(H + 1)])
+            np.testing.assert_array_equal(r[name][row].reshape(H + 1, -1), want)  # the start included: not the stale 99s
+    assert r["label_contact_in_block"].tolist() == [[False, False, True, False, False], [False] * 5,
+                                                    [False] * 4 + [True], [False] * 5]
+    assert (r["label_gripper_contact"][0] < rf.TOUCH).all()  # the touch at step 13 is invisible at the boundaries
+
+
+def test_labels_do_not_reach_the_planner(tmp_path):
+    a, _, ta, _, _ = real_planner_record(tmp_path / "a", facts_seed=0)
+    b, _, tb, _, _ = real_planner_record(tmp_path / "b", facts_seed=1, touches=[(3, 0), (30, 1)])
+    np.testing.assert_array_equal(ta, tb)
+    for k in a:
+        assert np.array_equal(a[k], b[k]) != k.startswith("label_"), k
+
+
+def test_recorder_labels_need_every_fact():
+    with pytest.raises(ValueError, match="proprio_gripper_opening"):
+        rf.PlanRecorder(ToyModel(), 2, H, BLOCK, 50, start_facts={c: 0 for c in FACT_DIMS if "opening" not in c})
+    rec, _ = toy_record()  # without start_facts: a record without labels
+    assert not [k for k in rec.result() if k.startswith("label_")]
+
+
+def test_spectrum_and_fit_never_see_labels_and_read_old_records(cube, tmp_path, monkeypatch):
+    """The same plans as a format-1 file, with labels, and with garbage labels: identical results, and no
+    label_ array is even read from the file."""
+    import reality_fitness as cli
+
+    ckpt, h5 = cube
+    old = make_record(tmp_path / "old" / "record_g1.npz", ckpt, h5)
+    arrays, meta = rf.load_record(old)
+    assert "format" not in meta and "actions" not in arrays
+    n = len(arrays["plan"])
+    paths = [old]
+    for name, fill in (("new", 0.0), ("garbage", np.nan)):
+        lab = {k: np.full((n, H + 1), fill) for k in (*rf.LABEL_FACTS, "label_contact_in_block")}
+        paths.append(tmp_path / name / "record_g1.npz")
+        rf.save_record(paths[-1], {**arrays, "actions": np.zeros((n, H, 25), "f4"), **lab}, {**meta, "format": 2})
+    assert not [k for k in rf.load_record(paths[1])[0] if k.startswith("label_")]
+    assert {"label_cube_pos", "label_contact_in_block"} <= set(rf.load_record(paths[1], labels=True)[0])
+    read = []
+    get = np.lib.npyio.NpzFile.__getitem__
+    monkeypatch.setattr(np.lib.npyio.NpzFile, "__getitem__", lambda self, k: (read.append(k), get(self, k))[1])
+    out = []
+    for p in paths:
+        r = cli.main(["spectrum", "--record", str(p), "--boot", "20", "--splits", "3"])
+        fits = [rf.load_fit(f)[0] for f in cli.main(["fit", "--record", str(p)])]
+        out.append((json.dumps(r["bases"], default=str), [{k: v for k, v in f.items() if v is not None} for f in fits]))
+    assert "zhat" in read and not [k for k in read if k.startswith("label_")]
+    for js, fits in out[1:]:
+        assert js == out[0][0]
+        for f, f0 in zip(fits, out[0][1]):
+            assert f.keys() == f0.keys() and all(np.array_equal(f[k], f0[k]) for k in f)
+
+
 # ----------------------------------------------------------------------------- the commands
 
 
@@ -427,7 +572,8 @@ def make_record(path, ckpt, h5, n_bad=20, gen=1, weights=None, episodes=None):
     z = z0[:, None] + dz
     tr = sorted(set(eps[d["positions"]].tolist())) if episodes is None else episodes
     rf.save_record(path, {"z0": z0.astype("f4"), "z": z.astype("f4"), "zhat": (z + bad * g.normal(size=z.shape)).astype("f4"),
-                          "episode": eps[pos], "plan": np.tile([0, 1], len(pos) // 2)},
+                          "episode": eps[pos], "plan": np.tile([0, 1], len(pos) // 2),
+                          "success_step": np.repeat(np.where(np.arange(len(pos) // 2) % 2, 7, -1), 2)},
                    {"generation": gen, "cost_weights": weights, "policy": str(ckpt), "limit": 0, "test_rows": 6, "plan_seed": 42,
                     "checkpoint_identity": P.checkpoint_identity(ckpt), "recording": P.recording_identity(h5),
                     "train_episodes": tr, "train_episodes_sha256": P.episode_hash(tr)})

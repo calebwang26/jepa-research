@@ -17,6 +17,10 @@ used in the fit. The simulator's success flag is saved beside each plan as a lab
 spectrum with and without plans made after the cube had already arrived); it is never an input to the
 planner or to the skill.
 
+Since format 2 a record also holds the committed actions (normalised as the model receives them, and
+raw as sent to the environment) and simulator facts under names starting with `label_`. The facts are
+labels for later analysis: load_record leaves them out unless asked, so spectrum and fit cannot use them.
+
 Episodes are the unit of every split and resample: two plans of one episode are not independent.
 """
 
@@ -30,6 +34,12 @@ import numpy as np
 import torch
 
 HALVES_SEED = 0  # the one fixed split of the episodes that the hard rule uses
+RECORD_FORMAT = 2  # 2: + actions, actions_raw and label_* arrays. A file without meta["format"] is 1
+LABEL = "label_"
+LABEL_FACTS = {"label_cube_pos": "privileged_block_0_pos", "label_cube_yaw": "privileged_block_0_yaw",
+               "label_gripper_pos": "proprio_effector_pos", "label_gripper_opening": "proprio_gripper_opening",
+               "label_gripper_contact": "proprio_gripper_contact"}  # record name -> the dataset's column
+TOUCH = 0.5  # gripper contact (0..1) above this counts as touching, as in ReachTracker
 
 
 # ----------------------------------------------------------------------------- recording
@@ -42,9 +52,14 @@ class PlanRecorder:
     Needs envs that are not stopped at success (run_planning(record=True) builds the world with the
     environment's own terminate_at_goal=False), so every env commits budget / (horizon * block) plans
     and runs each to its end. In ordinary planning an env freezes when it succeeds, and the plans that
-    worked would be missing from the record."""
+    worked would be missing from the record.
 
-    def __init__(self, model, n: int, horizon: int, block: int, budget: int, edits=()):
+    start_facts: {dataset column: (n, ...)} simulator facts of the recorded rows the episodes start from;
+    given, the record also gets the label_* arrays. They have to come from the dataset: at env step 0 the
+    world's info dict still describes the random reset, because the dataset writes privileged_block_0_pos and
+    the environment privileged/block_0_pos, so evaluate() does not overwrite them."""
+
+    def __init__(self, model, n: int, horizon: int, block: int, budget: int, edits=(), start_facts=None):
         self.h, self.block, self.n = int(horizon), int(block), int(n)
         self.span = self.h * self.block
         if budget % self.span:
@@ -55,6 +70,11 @@ class PlanRecorder:
         self.notes = [None] * (self.budget // self.block + 1)  # real notes every `block` env steps
         self.zhat, self.zg = [None] * self.plans, [None] * self.plans
         self.success_step = np.full(self.n, -1)  # first env step after which the task counted as solved
+        self.actions, self.raw = [None] * self.plans, [None] * self.budget
+        self.start_facts = start_facts
+        if start_facts is not None and (lost := [c for c in LABEL_FACTS.values() if c not in start_facts]):
+            raise ValueError(f"start_facts lacks {', '.join(lost)}")
+        self.facts = []  # per env step 0..budget: {label name: (n, d)}
 
     @torch.no_grad()
     def _encode(self, info: dict) -> torch.Tensor:
@@ -74,8 +94,28 @@ class PlanRecorder:
             self.success_step[(self.success_step < 0) & s] = self.t
         if np.asarray(info.get("terminated", False), bool).any():
             raise RuntimeError("an env stopped while recording: the world must be built with terminate_at_goal=False")
+        if self.start_facts is not None:
+            self.facts.append(self._facts(info))
         if self.t % self.block == 0:
             self.notes[self.t // self.block] = self._encode(info)
+
+    def _facts(self, info: dict) -> dict:
+        from .cube_planning import ReachTracker
+
+        out = {}
+        for name, col in LABEL_FACTS.items():
+            if self.t == 0:
+                v = self.start_facts[col]
+            elif (k := ReachTracker._key(info, col)) is not None:
+                v = ReachTracker._last(info, k)
+            else:
+                raise RuntimeError(f"the environment's info has no {col}: cannot save {name}")
+            out[name] = np.array(v, np.float64).reshape(self.n, -1)
+        return out
+
+    def on_action(self, action) -> None:
+        """What the policy hands the environment for this env step (a copy)."""
+        self.raw[self.t - 1] = np.array(action).reshape(self.n, -1)
 
     def on_step(self, policy, info: dict) -> None:
         self.policy = policy
@@ -115,6 +155,7 @@ class PlanRecorder:
             hats.append(infos["predicted_emb"][0, 0, -self.h:].float().cpu())
             goals.append(infos["goal_emb"].reshape(-1, infos["goal_emb"].shape[-1])[-1].float().cpu())
         self.zhat[p], self.zg[p] = torch.stack(hats), torch.stack(goals)
+        self.actions[p] = plan.float().cpu().numpy().copy()
         self.solves += 1
 
     def finish(self, final_info: dict) -> None:
@@ -127,15 +168,34 @@ class PlanRecorder:
 
     def result(self) -> dict:
         """One row per (env, plan): env (index in the batch), plan, z0, zg (N, D), zhat, z (N, H, D)
-        at 1..H blocks, success_step (of the episode, -1 = never)."""
+        at 1..H blocks, success_step (of the episode, -1 = never), and
+          actions      (N, H, block * action_dim) normalised, as the model receives them
+          actions_raw  (N, H, block, action_dim) as handed to the environment, if on_action was called
+          label_*      simulator facts at the H + 1 block boundaries, the plan's start first: cube_pos and
+                       gripper_pos (N, H + 1, 3) in metres, cube_yaw in radians, gripper_opening and
+                       gripper_contact in 0..1 (N, H + 1)
+          label_contact_in_block (N, H) touched after any env step of the block (its start not included)"""
         rows = [(i, p) for i in range(self.n) for p in range(self.plans)]
         real = torch.stack(self.notes, 1).numpy()  # (n, plans * H + 1, D)
-        return {"env": np.array([i for i, _ in rows]), "plan": np.array([p for _, p in rows]),
+        out = {"env": np.array([i for i, _ in rows]), "plan": np.array([p for _, p in rows]),
                 "z0": np.stack([real[i, p * self.h] for i, p in rows]).astype(np.float32),
                 "zg": np.stack([self.zg[p][i].numpy() for i, p in rows]).astype(np.float32),
                 "zhat": np.stack([self.zhat[p][i].numpy() for i, p in rows]).astype(np.float32),
                 "z": np.stack([real[i, p * self.h + 1:(p + 1) * self.h + 1] for i, p in rows]).astype(np.float32),
-                "success_step": np.array([self.success_step[i] for i, _ in rows])}
+                "success_step": np.array([self.success_step[i] for i, _ in rows]),
+                "actions": np.stack([self.actions[p][i] for i, p in rows])}
+        if any(a is not None for a in self.raw):
+            raw = np.stack(self.raw, 1).reshape(self.n, self.plans, self.h, self.block, -1)
+            out["actions_raw"] = np.stack([raw[i, p] for i, p in rows])
+        if self.facts:
+            for name in LABEL_FACTS:
+                v = np.stack([f[name] for f in self.facts], 1)  # (n, budget + 1, d)
+                v = np.stack([v[i, p * self.span:(p + 1) * self.span + 1:self.block] for i, p in rows])
+                out[name] = v[..., 0] if v.shape[-1] == 1 else v
+            c = np.stack([f["label_gripper_contact"][:, 0] for f in self.facts], 1)[:, 1:] > TOUCH
+            c = c.reshape(self.n, self.plans, self.h, self.block).any(-1)
+            out["label_contact_in_block"] = np.stack([c[i, p] for i, p in rows])
+        return out
 
 
 def arrival_flags(success_step, plan, span: int = 25) -> dict:
@@ -154,9 +214,11 @@ def save_record(path, arrays: dict, meta: dict) -> None:
     os.replace(tmp, path)
 
 
-def load_record(path) -> tuple[dict, dict]:
+def load_record(path, labels: bool = False) -> tuple[dict, dict]:
+    """(arrays, meta). The simulator facts (label_*) are left out unless labels=True: nothing that fits or
+    plans may see them. Format-1 files have neither them nor the actions."""
     with np.load(path, allow_pickle=False) as f:
-        arrays = {k: f[k] for k in f.files if k != "meta"}
+        arrays = {k: f[k] for k in f.files if k != "meta" and (labels or not k.startswith(LABEL))}
         return arrays, json.loads(str(f["meta"]))
 
 

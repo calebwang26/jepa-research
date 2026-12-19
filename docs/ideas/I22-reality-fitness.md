@@ -20,6 +20,8 @@ Most planning failures at seed 0 are "dream wrong": the model predicted that its
 
 No simulator state is used: the planner and the fit see only notes of camera frames.
 
+A record also holds each plan's actions, so it can later be used to retrain the predictor, and simulator facts (cube pose, gripper position, opening and contact) for analysis only. The facts are named `label_*`, and the loader leaves them out unless `labels=True`, so `spectrum` and `fit` never see them.
+
 ## Conditions
 
 The weights average 1 in every condition.

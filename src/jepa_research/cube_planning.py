@@ -711,8 +711,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         changes. The audit (expert vs CEM, end of episode) then uses the same weighted cost.
     cost_basis: (D, D), with cost_dim_weights: the weights are for these directions (columns), not raw dims.
     record: I22, practice rows only: let every episode run its plans to the end (the environment's own
-        terminate_at_goal=False) and return res["record"], the imagined and real notes of every committed
-        plan (reality_fitness.PlanRecorder). success is then "solved at some step within the budget", the
+        terminate_at_goal=False) and return res["record"], the imagined and real notes and the actions of
+        every committed plan, plus simulator facts as label_* arrays (reality_fitness.PlanRecorder). success is then "solved at some step within the budget", the
         same as ordinary planning's; the final pose is not (episodes go on after solving), so it is left out.
     oracle_init: NOT A SCORE. CEM starts each episode from the expert's recorded plan (OracleInit): an
     upper bound for better search on the same model.
@@ -806,7 +806,10 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                 self.recorder.on_step(self, info_dict)
             for edit in self.edits:
                 info_dict = edit(info_dict)
-            return super().get_action(info_dict, **kw)
+            action = super().get_action(info_dict, **kw)
+            if self.recorder is not None:
+                self.recorder.on_action(action)
+            return action
 
     def make_policy(painter=None, tracker=None, audit=None, oracle=None, recorder=None):
         # A fresh planner per batch: the policy keeps internal state (planned-action
@@ -874,10 +877,11 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                                                    cfg.plan_config.action_block))
         recorder = None
         if record:
-            from .reality_fitness import PlanRecorder
+            from .reality_fitness import LABEL_FACTS, PlanRecorder
 
             recorder = PlanRecorder(model, len(sl), cfg.plan_config.horizon, cfg.plan_config.action_block,
-                                    cfg.eval.eval_budget, edits=[PlanningFovea(fovea)] if fovea is not None else ())
+                                    cfg.eval.eval_budget, edits=[PlanningFovea(fovea)] if fovea is not None else (),
+                                    start_facts={c: np.asarray(start[c])[sl] for c in LABEL_FACTS.values()})
         world.set_policy(make_policy(painter, tracker, auditor, oracle, recorder))
         metrics = world.evaluate(
             dataset=dataset, start_steps=start["step_idx"][sl].tolist(), goal_offset=cfg.eval.goal_offset_steps,
