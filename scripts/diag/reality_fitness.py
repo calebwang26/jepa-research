@@ -72,7 +72,8 @@ def record(a) -> Path:
             why = "it was planned with another fit's weights"
         if why:
             sys.exit(f"{out} exists and is not this run's: {why}. Use another --out")
-        say(f"[record] {out} already done, skipped")
+        say(f"[record] {out} already done, skipped" + ("" if meta.get("format", 1) >= rf.RECORD_FORMAT else
+            " (an older format, without actions and labels: use another --out to record those)"))
         return out
     dev = rf.dev_positions(a.h5, a.test_rows, a.dev_rows, a.seed)
     if a.fit:
@@ -90,7 +91,7 @@ def record(a) -> Path:
     eps = np.unique(r["episode"])
     if np.intersect1d(eps, dev["test_episodes"]).size:
         raise RuntimeError("recorded episodes overlap the test rows' episodes")  # cannot happen: dev_positions drops them
-    meta = {"generation": gen, "cost_weights": weights, "policy": str(a.policy), "checkpoint_identity": ckpt, "recording": h5id,
+    meta = {"format": rf.RECORD_FORMAT, "generation": gen, "cost_weights": weights, "policy": str(a.policy), "checkpoint_identity": ckpt, "recording": h5id,
             "train_episodes": [int(e) for e in eps], "train_episodes_sha256": episode_hash(eps),  # what a fit on this saw
             "test_rows": a.test_rows, "dev_rows": a.dev_rows, "plan_seed": a.seed, "cem_seed": a.seed, "seeding": "episode",
             "dropped_positions": [int(p) for p in dev["dropped"]], "limit": a.limit, "seconds": res["seconds"],
