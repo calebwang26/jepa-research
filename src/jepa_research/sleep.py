@@ -22,6 +22,9 @@ own outputs with the recorded actions, and compare every step with the real note
          clips (practice_events.csv), and the run's final weights are those with the lowest held-out
          PRACTICE error (chosen_step in practice.json). Give that step to the control as stop_at: it
          then follows the same learning-rate curve for the same number of steps.
+         expert_planner_share (I23b): this part of the expert clips is dreamed from ONE real note too, as
+         the planner and the practice plans are. At 0 a one-note start occurs only in the model's own
+         plans, so the predictor can learn "short context = a plan that misses the cube".
 
   python -m jepa_research.sleep outputs/<run> sleep.mode=practice sleep.practice.records=[r1.npz,r2.npz]
 
@@ -59,7 +62,7 @@ from .data import build_data, load_dataset
 from .evaluation import DriftAccumulator, val_episodes
 from .lewm import build_model
 from .practice import Practice
-from .precision import file_sha256
+from .precision import PLANNER_CONTEXT, PLANNER_WINDOW, file_sha256, planner_rollout
 from .train import BASE_CONFIG, Trainer, lr_factor, pick_device, seed_everything
 
 DEFAULTS = {
@@ -73,6 +76,7 @@ DEFAULTS = {
 PRACTICE = {           # sleep.practice, present only with sleep.mode=practice
     "records": [],     # record files of the model's own plans (reality_fitness, format 2)
     "share": 0.5,      # of each batch; 0 = expert clips only: exactly sleep mode (the control)
+    "expert_planner_share": 0.0,  # of the EXPERT clips: dreamed the planner's way, from one real note (I23b)
     "val_frac": 0.2,   # of the practice EPISODES, never trained on
     "steps": 4000,     # at most this many optimizer steps (replaces sleep.epochs / sleep.max_steps)
     "check_every": 500,  # save and score every this many steps; the best held-out practice error is kept
@@ -93,6 +97,12 @@ def dream(model, z: torch.Tensor, act_emb: torch.Tensor, history: int, k: int) -
         notes = torch.cat([notes, pred], dim=1)
         out.append(pred)
     return torch.cat(out, dim=1)
+
+
+def planner_form(model, z: torch.Tensor, act_emb: torch.Tensor, history: int, k: int) -> torch.Tensor:
+    """The same k frames as `dream`, imagined as the planner does: from the one real note before them."""
+    return planner_rollout(model, z[:, history - 1:], act_emb[:, history - 1:], context=PLANNER_CONTEXT, k=k,
+                           window=PLANNER_WINDOW)
 
 
 def source_weights(run: Path) -> Path:
@@ -124,6 +134,10 @@ def sleep_config(run: Path, overrides: list[str] = ()) -> DictConfig:
         p = s.practice
         if not 0 <= p.share < 1:
             raise ValueError(f"sleep.practice.share must be in [0, 1), got {p.share}")
+        if not 0 <= p.expert_planner_share <= 1:
+            raise ValueError(f"sleep.practice.expert_planner_share must be in [0, 1], got {p.expert_planner_share}")
+        if p.expert_planner_share > 0 and not planner_clips(cfg, cfg.loader.batch_size - practice_plans(cfg)):
+            raise ValueError(f"sleep.practice.expert_planner_share={p.expert_planner_share} rounds to no clip of a batch")
         if p.share > 0 and not p.records:
             raise ValueError("sleep.mode=practice needs sleep.practice.records (or share=0, the control)")
         if any(OmegaConf.select(given, f"sleep.{key}") is not None for key in ("epochs", "max_steps")):
@@ -172,10 +186,16 @@ def practice_plans(cfg: DictConfig) -> int:
     return n
 
 
+def planner_clips(cfg: DictConfig, n: int) -> int:
+    """How many of a batch's n expert clips are dreamed the planner's way (the first ones; clips come shuffled)."""
+    return int(round(cfg.sleep.practice.expert_planner_share * n)) if cfg.sleep.get("mode") == "practice" else 0
+
+
 # what makes two practice runs the same run (the records are compared by content, in practice.json)
 SAME_RUN = ("seed", "data_seed", "optimizer.lr", "loader.batch_size", "sleep.mode", "sleep.source_run", "sleep.source_weights",
             "sleep.source_sha256", "sleep.k", "sleep.lr_frac", "sleep.practice.share", "sleep.practice.val_frac",
-            "sleep.practice.steps", "sleep.practice.check_every", "sleep.practice.stop_at")
+            "sleep.practice.steps", "sleep.practice.check_every", "sleep.practice.stop_at", "sleep.practice.expert_planner_share")
+BEFORE_THE_KEY = {"sleep.practice.expert_planner_share": 0.0}  # what a folder written before the key existed did
 
 
 class SleepTrainer(Trainer):
@@ -258,17 +278,23 @@ class SleepTrainer(Trainer):
         if z.size(1) < H + k:
             raise ValueError(f"sleep needs clips of history_size + k = {H + k} frames, got {z.size(1)}")
         if self.mode in ("sleep", "practice"):
-            pred = dream(self.model, z, a, H, k)  # (B, k, D): each step fed the previous guesses
-            per = (pred - z[:, H:H + k]).pow(2).mean(dim=(0, 2))
-            logs = {f"dream_mse_k{j + 1}": per[j].detach() for j in range(k)}
+            n, p = z.size(0), planner_clips(self.cfg, z.size(0))  # the first p clips start from one note
+            logs, expert = {}, []
+            for name, roll, part in (("expert_planner", planner_form, slice(0, p)), ("dream", dream, slice(p, n))):
+                if part.start < part.stop:
+                    pred = roll(self.model, z[part], a[part], H, k)  # (B, k, D): each step fed the previous guesses
+                    per = (pred - z[part, H:H + k]).pow(2).mean(dim=(0, 2))
+                    logs.update({f"{name}_mse_k{j + 1}": per[j].detach() for j in range(k)})
+                    expert.append(per.mean())
+            expert = expert[0] if len(expert) == 1 else (p * expert[0] + (n - p) * expert[1]) / n
             if not self.n_practice:
-                return per.mean(), logs
+                return expert, logs
             idx = self.practice.draw(self.n_practice, self.step, self.cfg.seed)
             own = (self.practice.imagine(self.model, idx) - self.practice.z[idx]).pow(2).mean(dim=(0, 2))
             logs.update({f"practice_mse_k{j + 1}": own[j].detach() for j in range(k)})
-            logs.update(expert_loss=per.mean().detach(), practice_loss=own.mean().detach())
-            n, m = z.size(0), self.n_practice  # every example, clip or plan, counts the same
-            return (n * per.mean() + m * own.mean()) / (n + m), logs
+            logs.update(expert_loss=expert.detach(), practice_loss=own.mean().detach())
+            m = self.n_practice  # every example, clip (in either form) or plan, counts the same
+            return (n * expert + m * own.mean()) / (n + m), logs
         # nap: the ordinary teacher-forced loss on each of the k windows of H + 1 frames
         win = [(self.model.predict(z[:, w:w + H], a[:, w:w + H]) - z[:, w + 1:w + H + 1]).pow(2).mean()
                for w in range(k)]
@@ -301,6 +327,9 @@ class SleepTrainer(Trainer):
         """Score the current weights on held-out data, and save them if they are a candidate."""
         with torch.random.fork_rng(devices=[]):  # a data loader draws a seed: training must not notice
             row = {k: v for k, v in self.dream_error(reuse=True).items() if k.startswith("dream")}
+            # the same clips from one note, as the planner starts. Only a measurement: it does not choose the step
+            one = self.dream_error(reuse=True, roll=planner_form)
+            row.update({k.replace("dream", "dream_one_note"): v for k, v in one.items() if k.startswith("dream")})
         if self.practice is not None:
             row.update(self.practice_skill(("val",)), practice_val_error=self.practice.error(self.model, self.practice.val))
         self.events.append(("practice", row))
@@ -340,16 +369,17 @@ class SleepTrainer(Trainer):
 
     # -- held-out dream error, before and after --------------------------------------------
     @torch.no_grad()
-    def dream_error(self, reuse: bool = False) -> dict:
+    def dream_error(self, reuse: bool = False, roll=dream) -> dict:
         """Normalised dream error at steps 1..k on the held-out clips (the eval's drift
         measure: 0 = perfect, 1 = no better than the average note), all in eval mode.
+        roll: dream (from history_size real notes) or planner_form (from one).
         reuse: take the clips' notes from the last pass (the encoder is frozen, so they are the same)."""
         self.model.eval()
         acc = DriftAccumulator(self.k)
         notes = self.val_notes if reuse and self.val_notes is not None else self.encoded_val()
         for z, act in notes:
             with self.autocast():
-                pred = dream(self.model, z, self.model.action_encoder(act), self.H, self.k)
+                pred = roll(self.model, z, self.model.action_encoder(act), self.H, self.k)
             acc.add(pred.float(), z[:, self.H:self.H + self.k].float(), z[:, self.H - 1].float())
         r = acc.result()
         out = {f"dream_k{j + 1}": float(r["model"][j]) for j in range(self.k)}
@@ -391,9 +421,11 @@ class SleepTrainer(Trainer):
             old = OmegaConf.load(path)
             for key in SAME_RUN:
                 parent, _, leaf = key.rpartition(".")
-                was = OmegaConf.select(old, parent) if parent else old
-                if was is not None and leaf in was and was[leaf] != OmegaConf.select(self.cfg, key):  # absent: an older run
-                    differ.append(f"{key} was {was[leaf]}, now {OmegaConf.select(self.cfg, key)}")
+                was, now = OmegaConf.select(old, parent) if parent else old, OmegaConf.select(self.cfg, key)
+                if was is None or (leaf not in was and key not in BEFORE_THE_KEY):
+                    continue  # an older run
+                if (before := was.get(leaf, BEFORE_THE_KEY.get(key))) != now:
+                    differ.append(f"{key} was {before}, now {now}")
         elif (self.ckpt_dir / "resume.pt").exists():
             differ.append("it has a checkpoint but no config.yaml to compare with")
         elif not (self.run_dir / "practice.json").exists():
