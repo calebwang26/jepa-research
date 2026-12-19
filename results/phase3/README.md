@@ -170,6 +170,49 @@ These numbers are now computed for every scored run (`plan/audit/*` in metrics.j
 - `plan/audit/expert_rank`: the share of episodes where the expert's plan beats CEM's on the model's own cost. Higher means the model ranks the true plan better.
 - `plan/audit/gap_k1_over_onestep_failure`: how far reality leaves the dream after the first block on failed episodes.
 
+## What fools the model (idm-s0, 2026-12-19)
+
+This goes a step further than the "no contact" diagnosis above. One trained model (idm-s0), so treat it as a strong lead, not a general result.
+
+**How we looked.** The planner made 788 plans on 394 practice episodes, and every plan ran to its end. Simple readers then turned the model's imagined notes, and the notes of the real frames, into cube and hand positions. On failed episodes the readers' cube-to-goal distance is typically 1.1 cm off the simulator's (one in ten is off by 6 cm or more).
+
+**1. The error sits in particular plans, not in particular parts of the note.**
+- We asked whether some of the note's 192 numbers are so unreliable that the planner should ignore them. None is: each predicts better than assuming nothing changes.
+- A quarter of the plans hold 75% of the error. So switching off parts of the note has nothing to switch off, and that test was stopped.
+
+**2. In most failed first plans, the hand goes where the model expects and the cube doesn't.** 95 of 394 first plans fail. 62 of them start without touching the cube:
+
+| median, at the end of the plan | imagined | real |
+|---|---|---|
+| hand to goal | 1.4 cm | 1.9 cm |
+| cube to goal | 1.5 cm | 15.2 cm |
+
+The other 33 start in contact, and there the hand itself is usually imagined wrongly too. A second plan rescues only 4 of the 95.
+
+**3. Closing the hand is enough to fool it.** We gave the model 200 scenes with an open hand far from the cube (about 21 cm) and made it imagine simple moves. In reality the cube would stay put in all of them.
+
+| move | imagined cube ends in the hand |
+|---|---|
+| stay, hand open | 0% |
+| stay, close the hand | 77% |
+| move away, hand open | 0% |
+| move away, closing the hand | 64% |
+
+- A likely reason: in the expert recordings a closed hand almost always holds the cube. Only 183 of about 909,000 closed-hand frames have the hand more than 5 cm from it.
+- *Not settled:* the cube reader learned from the same recordings and may share part of this shortcut. And we haven't yet seen that the planner's failed plans close the hand too early, because that recording didn't save the actions. The next one will.
+
+**4. The model can't warn us.** Before acting, no signal we tried flags the bad plans well: how unusual the actions are, the predicted cost, or how far the imagination travels (AUC 0.42 to 0.60 on must-move episodes, where 0.5 is a coin flip).
+
+**What it points to:** letting the predictor learn from its own practice attempts, including closing the hand on nothing. The practice episodes used here are extra data the baselines don't get, so any result built on them must say so.
+
+Scripts: `scripts/diag/i22_*.py`. Numbers: `eval/diag/i22_idm_s0/`.
+
+## What imitation already solves (I21)
+
+Goal-conditioned imitation from SIGReg notes solves the position task at ceiling on held-out episodes, and even from a random frozen encoder it reaches 84.5%. So blind-CEM scores measure how well CEM on the model's cost recovers what imitation already has, and the note's quality shows in orientation (turn pose15: random 23, plain 47, IDM 87–93 over three seeds).
+
+Numbers: `eval/diag/i21_*/`.
+
 ## Slow block (seed 0): IDM + slow vs IDM, plain + slow vs plain (scored 2026-12-18)
 
 - **IDM + slow (idm-slow-s0)** is better than idm-s0 on every row at n = 1: planning 79.0 / 66.4 / 62.5 vs 75.5 / 60.8 / 54.2, turn pose15 60% vs 48%, and drift pos_self 2.01 vs 2.53 cm, below all three IDM seeds.
