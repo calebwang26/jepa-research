@@ -1,6 +1,8 @@
 """The pass mark for square-trained against standard models, fixed on 2026-12-19 before seeds 1 and 2 were scored (A10G, the 200 test rows).
     pass_mark.py idm idm-ddrift            judged on all 200 rows
     pass_mark.py none none-ddrift --rows turn      the plain arm's question is the turn-needed rows only
+    pass_mark.py --practice            I23, one round of practice: each idm seed's M1 against its own control 1 (fixed before
+                                       idm-s1 and idm-s2 were recorded; seed 0 is the one that suggested the result)
 A  seeds 1 and 2 alone (seed 0 picked the arm), each paired with the standard seed of the same number, pooled, exact two-sided sign test.
 B  all three seeds: per-seed difference, mean and 95% t-interval.
 Confirmed: A has both seeds ahead and p < 0.05, and B excludes zero. Not confirmed (the arm stops): A is net <= 0 or p >= 0.20.
@@ -25,22 +27,25 @@ def load(run):
 
 def groups(d):
     m = d.move_cm > 4; t = m & (d.goal_yaw_change_deg.abs() > 5); k = d.contact_at_start == 1  # noqa: E702
-    return {"all": m | True, "must": m, "turn": t, "contact, turn": t & k, "contact, no turn": m & ~t & k,
+    return {"all": m | True, "must": m, "turn": t, "contact, turn": t & k, "contact, no turn": m & ~t & k, "no contact, both": m & ~k,
             "no contact, turn": t & ~k, "no contact, no turn": m & ~t & ~k}
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("base"); ap.add_argument("arm"); ap.add_argument("--rows", default="all", choices=("all", "turn"))  # noqa: E702
+    ap.add_argument("base", nargs="?"); ap.add_argument("arm", nargs="?"); ap.add_argument("--practice", action="store_true"); ap.add_argument("--rows", default="all", choices=("all", "turn"))  # noqa: E702
     a = ap.parse_args()
+    if a.practice == bool(a.base and a.arm):
+        ap.error("give BASE and ARM, or --practice")
+    name = (lambda s: (f"idm-s{s}-practice10", f"idm-s{s}-practice1")) if a.practice else (lambda s: (f"{a.base}-s{s}", f"{a.arm}-s{s}"))
     diff, wl, tot = {}, {}, {}
     for s in range(3):
-        b, x = load(f"{a.base}-s{s}"), load(f"{a.arm}-s{s}")
+        b, x = map(load, name(s))
         if b is None or x is None:
             print(f"seed {s}: not scored yet"); continue  # noqa: E702
         assert (b.row == x.row).all()
         B, X = b.success.astype(bool), x.success.astype(bool)
-        print(f"{a.arm}-s{s} against {a.base}-s{s}")
+        print("{1} against {0}".format(*name(s)))
         for n, k in groups(b).items():
             w, l = int((X & ~B & k).sum()), int((B & ~X & k).sum())
             if n == a.rows:
@@ -58,11 +63,11 @@ def main():
     h = student.ppf(.975, len(v) - 1) * v.std(ddof=1) / len(v) ** .5
     print(f"B ({a.rows} rows): per seed {v.round(1).tolist()}, mean {v.mean():.1f} +- {h:.1f}")
     if w <= l or p >= .20:
-        print("NOT CONFIRMED: the arm stops")
+        print("NOT CONFIRMED" + ("" if a.practice else ": the arm stops"))
     elif all(wl[s][0] > wl[s][1] for s in (1, 2)) and p < .05 and v.mean() - h > 0 and len(v) == 3:
         print("CONFIRMED")
     else:
-        print("OPEN: no claim, seeds 3 and 4 of both arms")
+        print("OPEN: " + ("goes to Caleb" if a.practice else "no claim, seeds 3 and 4 of both arms"))
 
 
 if __name__ == "__main__":
