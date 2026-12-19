@@ -10,6 +10,8 @@ See src/jepa_research/reality_fitness.py (what is measured) and docs/worker-brie
     python scripts/diag/reality_fitness.py fit --record DIR/record_g1.npz --expert ... --expert-pca ...
     # 4. GPU: plan the test rows (positions 0-199) once per condition; done ones are skipped
     python scripts/diag/reality_fitness.py replan --policy ... --fit DIR/fit_g1_raw.npz --out DIR
+    # practice rounds (I23): N start rows of their own per round, never from a protocol or validation episode
+    python scripts/diag/reality_fitness.py record --policy ... --out DIR --practice-round 1 --practice-rows 1200
     # 5. generation 2: practise again with the hard weights, refit (cuts add up), plan the test rows again
     python scripts/diag/reality_fitness.py record --policy ... --out DIR --fit DIR/fit_g1_raw.npz
     python scripts/diag/reality_fitness.py fit --record DIR/record_g2_raw.npz --previous DIR/fit_g1_raw.npz --expert ...
@@ -20,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -48,14 +51,19 @@ def check_fit(meta: dict, ckpt: dict, h5id: dict, test_episodes, what: str) -> N
 
 
 def record(a) -> Path:
+    from omegaconf import OmegaConf
+
     from jepa_research import reality_fitness as rf
-    from jepa_research.cube_planning import planner_cache_dir, run_planning, write_episodes_csv
+    from jepa_research.cube_planning import episode_and_step, planner_cache_dir, run_planning, write_episodes_csv
     from jepa_research.precision import (checkpoint_identity, episode_hash, file_sha256, recording_identity, same_checkpoint,
                                          same_recording)
+    from jepa_research.proposal import encoder_fingerprint
 
     a.policy = str(Path(a.policy).expanduser().resolve())  # stable-worldmodel reads a relative path under its own cache
     ckpt, h5id = checkpoint_identity(a.policy), recording_identity(a.h5)
-    kw, gen, tag, weights = {}, 1, "g1", None
+    kw, gen, tag, weights = {}, 1, f"p{a.practice_round}" if a.practice_round else "g1", None
+    if bool(a.practice_round) != bool(a.practice_rows) or (a.practice_round and a.fit):
+        sys.exit("--practice-round and --practice-rows go together, and not with --fit")
     if a.fit:  # generation 2: the planner practises with the hard weights of generation 1
         fit, fm = rf.load_fit(a.fit)
         if fm["generation"] != 1:
@@ -70,39 +78,97 @@ def record(a) -> Path:
         why = same_checkpoint(meta["checkpoint_identity"], ckpt) or same_recording(meta["recording"], h5id)
         if not why and (meta["cost_weights"] or {}).get("fit_sha256") != (weights or {}).get("fit_sha256"):
             why = "it was planned with another fit's weights"
+        if not why and (meta.get("practice_rows", 0), meta["plan_seed"]) != (a.practice_rows, a.seed):
+            why = "it has another number of practice rows or another seed"
         if why:
             sys.exit(f"{out} exists and is not this run's: {why}. Use another --out")
         say(f"[record] {out} already done, skipped" + ("" if meta.get("format", 1) >= rf.RECORD_FORMAT else
             " (an older format, without actions and labels: use another --out to record those)"))
         return out
-    dev = rf.dev_positions(a.h5, a.test_rows, a.dev_rows, a.seed)
+    dev = None
+    if a.practice_round:
+        where, pos = practice_starts(a)
+        num, rows_meta = a.practice_rows, {"practice_round": a.practice_round, "practice_rows": a.practice_rows}
+        pos, total = pos[: a.limit or None], len(pos)
+        say(f"[record] practice round {a.practice_round}: {total} episodes, none with a protocol row or in the trainer's "
+            f"validation split; planning {len(pos)}" + (" (--limit: a smoke test)" if a.limit else ""))
+    else:
+        dev = rf.dev_positions(a.h5, a.test_rows, a.dev_rows, a.seed)
+        where, num = {"extra_eval": a.dev_rows}, a.test_rows
+        rows_meta = {"dropped_positions": [int(p) for p in dev["dropped"]]}
     if a.fit:
         check_fit(fm, ckpt, h5id, dev["test_episodes"], "the test rows")
-    pos = dev["positions"][: a.limit or None]
-    say(f"[record] practice rows {a.test_rows}-{a.test_rows + a.dev_rows - 1}: {len(dev['dropped'])} dropped because their "
-        f"episode also holds a test row; planning {len(pos)}" + (" (--limit: a smoke test)" if a.limit else ""))
-    res = run_planning(a.policy, a.test_rows, a.seed, a.batch, a.cache_dir or planner_cache_dir(a.h5),
-                       dataset_name=Path(a.h5).stem, log=say, only=pos, seeding="episode", extra_eval=a.dev_rows, record=True, **kw)
+    if dev is not None:
+        pos = dev["positions"][: a.limit or None]
+        say(f"[record] practice rows {a.test_rows}-{a.test_rows + a.dev_rows - 1}: {len(dev['dropped'])} dropped because their "
+            f"episode also holds a test row; planning {len(pos)}" + (" (--limit: a smoke test)" if a.limit else ""))
+    img, prints = json.loads(Path(a.policy).with_name("config.json").read_text()), []
+    img = int(OmegaConf.select(OmegaConf.create(img), "encoder.image_size") or 224)
+
+    def fingerprint(model):  # whose notes these are: training refuses a record of another encoder
+        prints.append(encoder_fingerprint(model, img))
+        return model
+
+    # every batch is kept as it is made: a box that is reclaimed loses minutes, and the same command picks up the rest
+    parts = out.with_suffix(".parts")
+    made_by = {"checkpoint": ckpt["sha256"], "recording": h5id["index_sha256"], "weights": weights, "seed": a.seed,
+               "positions": [int(p) for p in pos], "practice_round": a.practice_round, "practice_rows": a.practice_rows}
+    kept = [rf.load_record(p, labels=True) for p in sorted(parts.glob("[0-9]" * 5 + ".npz"))]  # not a .tmp.npz
+    if any(m != json.loads(json.dumps(made_by)) for _, m in kept):
+        sys.exit(f"{parts} holds batches of another recording: use another --out")
+    have = np.unique(np.concatenate([r["position"] for r, _ in kept])) if kept else np.zeros(0, int)
+    todo = np.setdiff1d(pos, have)
+    if len(have):
+        say(f"[record] {len(have)} rows were already recorded ({parts}), planning the other {len(todo)}")
+    if not len(todo):
+        todo = pos[-1:]  # everything was planned but not put together: plan one row again, for the encoder's fingerprint
+
+    def keep(r):
+        if not np.isin(r["position"], have).any():
+            rf.save_record(parts / f"{int(r['position'].min()):05d}.npz", r, made_by)
+
+    res = run_planning(a.policy, num, a.seed, a.batch, a.cache_dir or planner_cache_dir(a.h5), dataset_name=Path(a.h5).stem,
+                       log=say, only=todo, seeding="episode", record=True, model_hook=fingerprint, record_sink=keep, **where, **kw)
     r = res["record"]
-    of = {int(p): i for i, p in enumerate(res["position"])}
-    i = np.array([of[int(p)] for p in r["position"]])
-    r.update(row=res["row"][i], episode=res["episode"][i], start_step=res["start_step"][i])
+    if kept:
+        new = ~np.isin(r["position"], have)
+        r = {k: np.concatenate([*(x[k] for x, _ in kept), v[new]]) for k, v in r.items()}
+        o = np.lexsort((r["plan"], r["position"]))
+        r = {k: v[o] for k, v in r.items()}
+    ep, step = episode_and_step(a.h5)
+    row = (where["start_at"] if a.practice_round else dev["rows"])[r["position"]]
+    r.update(row=row, episode=ep[row], start_step=step[row])
     r.update(rf.arrival_flags(r["success_step"], r["plan"]))
     eps = np.unique(r["episode"])
-    if np.intersect1d(eps, dev["test_episodes"]).size:
+    if dev is not None and np.intersect1d(eps, dev["test_episodes"]).size:
         raise RuntimeError("recorded episodes overlap the test rows' episodes")  # cannot happen: dev_positions drops them
     meta = {"format": rf.RECORD_FORMAT, "generation": gen, "cost_weights": weights, "policy": str(a.policy), "checkpoint_identity": ckpt, "recording": h5id,
             "train_episodes": [int(e) for e in eps], "train_episodes_sha256": episode_hash(eps),  # what a fit on this saw
             "test_rows": a.test_rows, "dev_rows": a.dev_rows, "plan_seed": a.seed, "cem_seed": a.seed, "seeding": "episode",
-            "dropped_positions": [int(p) for p in dev["dropped"]], "limit": a.limit, "seconds": res["seconds"],
-            "success_rate": float(np.mean(res["success"]))}
-    write_episodes_csv(res, out.with_name(out.stem + "_episodes.csv"))
+            **rows_meta, "encoder_fingerprint": prints[0].tolist(), "img_size": img, "limit": a.limit, "seconds": res["seconds"],
+            "success_rate": float(np.mean(r["success_step"][r["plan"] == 0] > 0)), "rows_from_parts": len(have)}
+    write_episodes_csv(res, out.with_name(out.stem + "_episodes.csv"))  # after a resume: only the rows this call planned
     rf.save_record(out, r, meta)
+    shutil.rmtree(parts, ignore_errors=True)
     n = len(r["plan"])
-    say(f"[record] wrote {out}: {n} plans from {len(pos)} rows ({len(eps)} episodes); solved {np.mean(res['success']):.1%}; "
+    say(f"[record] wrote {out}: {n} plans from {len(pos)} rows ({len(eps)} episodes); solved {meta['success_rate']:.1%}; "
         f"{int(r['arrived_before'].sum())} plans made after the cube had arrived, {int(r['cut_short'].sum())} that ordinary "
         f"planning would not have finished; {res['seconds'] / 60:.0f} min")
     return out
+
+
+def practice_starts(a) -> tuple[dict, np.ndarray]:
+    """(how run_planning gets the round's rows, their positions). Needs the run's config.yaml for its validation split."""
+    from omegaconf import OmegaConf
+
+    from jepa_research import evaluation as ev
+    from jepa_research.data import load_dataset
+    from jepa_research.practice import practice_rows
+
+    cfg = OmegaConf.load(Path(a.policy).parent.parent / "config.yaml")
+    cfg.data.dataset.name = str(a.h5)
+    rows, _ = practice_rows(a.h5, a.practice_round, a.practice_rows, a.seed, held_out=ev.val_episodes(load_dataset(cfg), cfg))
+    return {"start_at": rows}, np.arange(len(rows))
 
 
 def load_expert(path, meta, basis: str):
@@ -339,6 +405,8 @@ def main(argv=None):
     p.add_argument("--dev-rows", type=int, default=400)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--limit", type=int, default=0, help="only the first N practice rows: a smoke test, own file name")
+    p.add_argument("--practice-round", type=int, default=0, help="I23: this round's own start rows instead of 200-599 (practice.py)")
+    p.add_argument("--practice-rows", type=int, default=0, help="how many episodes the round has (one start row each)")
     p.add_argument("--fit", help="generation 2: plan with this generation-1 fit's hard weights (fit_g1_<basis>.npz)")
     p.add_argument("--allow-odd-cut", action="store_true", help="with --fit: go on although it cuts < 5 or more than half")
     p.set_defaults(fn=record)
