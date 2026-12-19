@@ -5,6 +5,7 @@ import sys
 import numpy as np
 import pytest
 import torch
+from omegaconf import OmegaConf
 
 from jepa_research import precision as P
 from jepa_research import reality_fitness as rf
@@ -412,6 +413,7 @@ def cube(smoke_cfg, tmp_path):
                            "data.dataset.keys_to_cache=[action,observation]"), run_dir=tmp_path / "run")
     tr.epoch = 1
     tr.save()
+    OmegaConf.save(tr.cfg, tmp_path / "run" / "config.yaml")  # as train.main does
     return tmp_path / "run" / "checkpoints" / "weights_epoch_1.pt", h5
 
 
@@ -419,13 +421,18 @@ def test_record_then_spectrum_commands(cube, tmp_path, monkeypatch, capsys):
     import reality_fitness as cli
 
     from jepa_research import cube_planning
+    from jepa_research.data import load_dataset
+    from jepa_research.evaluation import load_model, val_episodes
 
     ckpt, h5 = cube
     calls = []
 
-    def fake(policy, num_eval, seed, batch, cache, only=None, extra_eval=0, **kw):
-        calls.append({"only": only, "extra": extra_eval, **kw})
+    def fake(policy, num_eval, seed, batch, cache, only=None, extra_eval=0, start_at=None, model_hook=None, **kw):
+        calls.append({"only": only, "extra": extra_eval, "start_at": start_at, **kw})
         rows, eps = cube_planning.planning_starts(h5, num_eval, seed, extra=extra_eval)
+        if start_at is not None:
+            rows, eps = start_at, cube_planning.episode_and_step(h5)[0][start_at]
+        model_hook(load_model(policy, "cpu")[0])
         n, g = len(only), np.random.default_rng(0)
         pos = np.repeat(only, 2)
         z0, dz = g.normal(size=(2 * n, 192)), g.normal(size=(2 * n, 5, 192)).cumsum(1)
@@ -451,6 +458,29 @@ def test_record_then_spectrum_commands(cube, tmp_path, monkeypatch, capsys):
     assert meta["checkpoint_identity"]["sha256"] == P.file_sha256(ckpt) and rec["cut_short"].sum() == 2 * rec["arrived_before"].sum()
     cli.main(args)
     assert len(calls) == 1 and "already done" in capsys.readouterr().out
+    # whose notes they are, in the form proposal.check_fingerprint reads
+    from jepa_research.proposal import check_fingerprint
+
+    check_fingerprint(meta, load_model(ckpt, "cpu")[0])
+    # a practice round (I23): its own rows, one per episode, clear of the protocol rows and of the validation split
+    pr = ["record", "--policy", str(ckpt), "--out", str(tmp_path / "o"), "--h5", str(h5), "--practice-round", "1"]
+    monkeypatch.setattr("jepa_research.practice.PROTOCOL", (6, 10))
+    path1 = cli.main([*pr, "--practice-rows", "3"])
+    rec1, meta1 = rf.load_record(path1)
+    assert path1.name == "record_p1.npz" and len(calls[-1]["start_at"]) == 3 and calls[-1]["extra"] == 0
+    assert (meta1["practice_round"], meta1["practice_rows"], meta1["format"]) == (1, 3, 2)
+    cfg = OmegaConf.load(ckpt.parent.parent / "config.yaml")
+    kept = set(cube_planning.planning_starts(h5, 6, 42, extra=10)[1].tolist()) | set(val_episodes(load_dataset(cfg), cfg).tolist())
+    assert len(rec1["episode"]) == 6 and sorted(set(rec1["episode"].tolist())) == meta1["train_episodes"]
+    assert len(meta1["train_episodes"]) == 3 and not set(meta1["train_episodes"]) & kept
+    check_fingerprint(meta1, load_model(ckpt, "cpu")[0])
+    smoke = cli.main([*pr, "--practice-rows", "3", "--limit", "2"])
+    assert smoke.name == "record_p1_smoke2.npz" and list(calls[-1]["only"]) == [0, 1] and len(calls[-1]["start_at"]) == 3
+    with pytest.raises(SystemExit, match="another number of practice rows"):
+        cli.main([*pr, "--practice-rows", "2"])
+    with pytest.raises(SystemExit, match="go together"):
+        cli.main(pr)
+    capsys.readouterr()
     # spectrum, with I16 fits on the same checkpoint for the expert comparison and the pca basis
     prov = {"checkpoint_identity": P.checkpoint_identity(ckpt), "recording": P.recording_identity(h5)}
     g = torch.Generator().manual_seed(0)
