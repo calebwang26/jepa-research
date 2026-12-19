@@ -183,18 +183,23 @@ class PlanningPainter:
 GOAL_OFFSET = 25  # third_party/le-wm/config/eval/cube.yaml eval.goal_offset_steps
 
 
+def valid_start_rows(rows_ep, step_idx, goal_offset: int = GOAL_OFFSET) -> np.ndarray:
+    """Every row that leaves goal_offset steps before its episode ends (eval.py's condition)."""
+    rows_ep, step_idx = np.asarray(rows_ep).reshape(-1), np.asarray(step_idx).reshape(-1)
+    ep_ids, inv = np.unique(rows_ep, return_inverse=True)
+    ep_len = np.full(len(ep_ids), -1, dtype=np.int64)
+    np.maximum.at(ep_len, inv, step_idx.astype(np.int64))  # = eval.get_episodes_length: max step + 1
+    max_start = ep_len + 1 - goal_offset - 1
+    return np.nonzero(step_idx <= max_start[inv])[0]
+
+
 def start_rows(rows_ep, step_idx, num_eval: int, seed: int, goal_offset: int = GOAL_OFFSET, extra: int = 0) -> np.ndarray:
     """The recording rows the planner starts from: LeWM's eval.py sampling (a start must leave
     goal_offset steps before its episode ends), as a pure function of the episode and step columns
     so other code can know the planning episodes without the simulator (I14 snap-back keeps them
     out of its fit). extra: that many more rows after the usual num_eval, which do not change: drawn
     by a separate generator from the same range minus the first rows (run_planning's extra_eval)."""
-    rows_ep, step_idx = np.asarray(rows_ep).reshape(-1), np.asarray(step_idx).reshape(-1)
-    ep_ids, inv = np.unique(rows_ep, return_inverse=True)
-    ep_len = np.full(len(ep_ids), -1, dtype=np.int64)
-    np.maximum.at(ep_len, inv, step_idx.astype(np.int64))  # = eval.get_episodes_length: max step + 1
-    max_start = ep_len + 1 - goal_offset - 1
-    valid = np.nonzero(step_idx <= max_start[inv])[0]
+    valid = valid_start_rows(rows_ep, step_idx, goal_offset)
     g = np.random.default_rng(seed)
     idx = np.sort(valid[g.choice(len(valid) - 1, size=num_eval, replace=False)])
     if extra:
@@ -204,10 +209,8 @@ def start_rows(rows_ep, step_idx, num_eval: int, seed: int, goal_offset: int = G
     return idx
 
 
-def planning_starts(h5_path, num_eval: int = 200, seed: int = 42, goal_offset: int = GOAL_OFFSET,
-                    extra: int = 0) -> tuple[np.ndarray, np.ndarray]:
-    """(rows, episode of each row) of the planner's start states, in run_planning's order, read from
-    the recording: positions 0..num_eval-1 are the usual list, num_eval.. the extra ones."""
+def episode_and_step(h5_path) -> tuple[np.ndarray, np.ndarray]:
+    """(episode, step in it) of every row of the recording."""
     import h5py
     import hdf5plugin  # noqa: F401
 
@@ -221,8 +224,16 @@ def planning_starts(h5_path, num_eval: int = 200, seed: int = 42, goal_offset: i
         else:  # a recording without the columns (tests): derive them
             rows_ep = np.repeat(np.arange(len(lens)), lens)
             step = np.concatenate([np.arange(n) for n in lens])
+    return np.asarray(rows_ep), np.asarray(step)
+
+
+def planning_starts(h5_path, num_eval: int = 200, seed: int = 42, goal_offset: int = GOAL_OFFSET,
+                    extra: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """(rows, episode of each row) of the planner's start states, in run_planning's order, read from
+    the recording: positions 0..num_eval-1 are the usual list, num_eval.. the extra ones."""
+    rows_ep, step = episode_and_step(h5_path)
     idx = start_rows(rows_ep, step, num_eval, seed, goal_offset, extra)
-    return idx, np.asarray(rows_ep)[idx]
+    return idx, rows_ep[idx]
 
 
 def planning_episodes(h5_path, num_eval: int = 200, seed: int = 42, goal_offset: int = GOAL_OFFSET,
@@ -724,7 +735,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                  seeding: str = "episode", cem_seed: int | None = None, solver_overrides: dict | None = None,
                  oracle_init: bool = False, extra_eval: int = 0, cost_dim_weights=None,
                  precision=None, precision_mode: str = "weighted", precision_penalty: float = 0.0,
-                 record: bool = False, cost_basis=None, model_hook=None, start_episodes=None, proposal=None,
+                 record: bool = False, cost_basis=None, model_hook=None, start_episodes=None, start_at=None, record_sink=None, proposal=None,
                  proposal_mode: str = "init") -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
@@ -752,6 +763,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         terminate_at_goal=False) and return res["record"], the imagined and real notes and the actions of
         every committed plan, plus simulator facts as label_* arrays (reality_fitness.PlanRecorder). success is then "solved at some step within the budget", the
         same as ordinary planning's; the final pose is not (episodes go on after solving), so it is left out.
+    record_sink: with record, a function called after every batch with that batch's record arrays (so a long
+        recording can be kept as it goes).
     oracle_init: NOT A SCORE. CEM starts each episode from the expert's recorded plan (OracleInit): an
     upper bound for better search on the same model.
     solver_overrides: e.g. {"num_samples": 600, "topk": 60} or {"n_steps": 60}: CEM budget checks.
@@ -763,6 +776,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     start_episodes: plan only from rows of these episodes (e.g. the trainer's validation episodes): num_eval
     rows from a separate seeded generator (sample_start_rows); every arm with the same episodes and seed gets
     the same rows.
+    start_at: exactly these rows of the recording (num_eval of them), e.g. reality_fitness.practice_rows (I23).
+    A model that practised in the simulator (I23) is refused if a planned row lies in an episode it practised on.
     proposal (I21): a proposal head (proposal.ProposalHead or a path to proposal_head.pt) that gives CEM its
     starting mean at EVERY solve from the current and goal notes (proposal.ProposalInit). proposal_mode:
     'init' = CEM starts at the head's plan; 'only' = execute the head's plan, no search (imitation control);
@@ -795,6 +810,10 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                              f"({n_plan} episodes in batches of {batch})")
     if start_episodes is not None and extra_eval:
         raise ValueError("extra_eval extends the default draw; with start_episodes ask for more num_eval instead")
+    if start_at is not None:
+        start_at = np.asarray(start_at, dtype=np.int64).reshape(-1)
+        if start_episodes is not None or extra_eval or len(start_at) != num_eval or len(np.unique(start_at)) != num_eval:
+            raise ValueError("start_at is the whole list: num_eval different rows, without start_episodes or extra_eval")
     if extra_eval and seeding != "episode":
         raise ValueError("extra_eval needs seeding='episode' (otherwise the first num_eval results change)")
     if seeding not in ("batch", "episode"):
@@ -933,9 +952,17 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         max_start = dict(zip(ep_ids, ep_len - cfg.eval.goal_offset_steps - 1))
         idx = sample_start_rows(dataset.get_col_data("step_idx"), rows_ep, max_start, cfg.eval.num_eval,
                                 cfg.seed, start_episodes=start_episodes)
+    elif start_at is not None:
+        idx = start_at
+        if not np.isin(idx, valid_start_rows(rows_ep, dataset.get_col_data("step_idx"), cfg.eval.goal_offset_steps)).all():
+            raise ValueError("start_at holds rows that leave no room for the goal, or are not in the recording")
     else:
         idx = start_rows(rows_ep, dataset.get_col_data("step_idx"), cfg.eval.num_eval, cfg.seed,
                          cfg.eval.goal_offset_steps, extra_eval)
+    if str(policy).endswith(".pt"):
+        from .practice import refuse_practised
+
+        refuse_practised(Path(policy).expanduser().parent.parent, np.asarray(rows_ep).reshape(-1)[idx], "planning")
     start = read_rows(dataset, idx)
     goal = read_rows(dataset, idx + cfg.eval.goal_offset_steps)
 
@@ -1000,6 +1027,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
             recorder.finish(world.infos)
             r = recorder.result()
             records.append({"position": sl[r.pop("env")], **r})
+            if record_sink is not None:
+                record_sink(records[-1])
             succ += list(recorder.success_step > 0)
         else:
             succ += list(np.asarray(metrics["episode_successes"]).astype(bool))

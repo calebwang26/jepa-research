@@ -387,6 +387,10 @@ def main():
             print(f"[eval] snap-back fitted on {len(fit_eps)} episodes, none of them scored here", flush=True)
             # known before any model time is spent: the checkpoint, and which starts the planner would take
             check_plain(args, out, result, None if args.skip_planning else start_rows.tolist())
+        if args.run:  # I23: a model that practised in the simulator is never probed on an episode it practised on
+            from jepa_research.practice import refuse_practised
+
+            refuse_practised(args.run, val_eps, "the probes and the drift")
         print(f"[eval] {len(val_eps)} held-out episodes ({time.time() - t0:.0f}s to index)", flush=True)
 
         if args.probe_from == "val":
