@@ -39,6 +39,8 @@ def main():
     a = ap.parse_args()
     if bool(a.practice) == bool(a.base and a.arm):
         ap.error("give BASE and ARM, or --practice")
+    if a.practice == "random":
+        print("Note: R practises the same random movements on every seed, so the interval in B covers training seed and episodes, not the random draw.")
     name = (lambda s: (f"idm-s{s}-practice{41 if a.practice == 'random' else 10}", f"idm-s{s}-practice1")) if a.practice else (lambda s: (f"{a.base}-s{s}", f"{a.arm}-s{s}"))
     diff, wl, tot = {}, {}, {}
     for s in range(3):
