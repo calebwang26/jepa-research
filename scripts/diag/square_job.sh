@@ -15,5 +15,5 @@ step notes $PY scripts/diag/ddrift_notes.py encode --runs $S --square-from $SQ -
 step swap $PY scripts/diag/ddrift_swap.py --runs $S --square-from $SQ --h5 $H5 --out $J/swap.json
 # dream_offset needs code that only main has (precision.py): repo-n = origin/main
 step dream bash -c "cd /scratch/repo-n && PYTHONPATH=src $PY /scratch/dream_offset_n.py dream --runs $S --h5 $H5 --out $J/dream"
-[ "$2" = matched ] && step matched $PY scripts/diag/ddrift_matched_square.py --run $S --square-from $SQ --h5 $H5 --cache-dir /scratch/_swm_cache --out /scratch/matched-$r
+[ "$2" = matched ] && step matched $PY scripts/diag/ddrift_matched_square.py --run $S --h5 $H5 --cache-dir /scratch/_swm_cache --out /scratch/matched-$r
 echo "$(date -u +%H:%M) I23-square $r ALL DONE" >> /scratch/square_jobs.log
