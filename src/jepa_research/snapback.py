@@ -35,7 +35,6 @@ unchanged; detach() restores the original method.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import time
@@ -44,6 +43,8 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch import nn
+
+from .precision import file_sha256, recording_identity  # noqa: F401  (recording_identity: used as sb.*)
 
 KINDS = ("knn", "dae", "resid")
 DEFAULT_ALPHA = {"knn": 0.3, "dae": 0.5, "resid": 1.0}
@@ -244,35 +245,6 @@ def tag(snap: Snap, every: int = 1) -> str:
 # ----------------------------------------------------------------------------- what a score may be trusted with
 
 
-def file_sha256(path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    return h.hexdigest()
-
-
-def recording_identity(h5_path) -> dict:
-    """Which recording episode ids refer to. index_sha256 hashes the episode table plus the actions at
-    64 evenly spaced rows: a copied or re-chunked file keeps it, another recording does not, even one
-    with the same number and length of episodes. path, size and mtime are recorded for people to read."""
-    import h5py
-    import hdf5plugin  # noqa: F401
-
-    p = Path(h5_path).expanduser().resolve()
-    h = hashlib.sha256()
-    with h5py.File(p, "r") as f:
-        lens, offs = f["ep_len"][:].astype(np.int64), f["ep_offset"][:].astype(np.int64)
-        h.update(lens.tobytes())
-        h.update(offs.tobytes())
-        if "action" in f:
-            for i in np.unique(np.linspace(0, len(f["action"]) - 1, 64).astype(int)):
-                h.update(np.asarray(f["action"][int(i)], dtype=np.float32).tobytes())
-    st = p.stat()
-    return {"path": str(p), "size": st.st_size, "mtime": st.st_mtime, "episodes": len(lens),
-            "index_sha256": h.hexdigest()}
-
-
 def read_fit_record(pt_path) -> dict:
     """The .json next to a clean-up's .pt. Without it nobody can tell which episodes, checkpoint or
     recording the clean-up was fitted on, so a missing or incomplete one is an error, not a warning."""
@@ -281,7 +253,7 @@ def read_fit_record(pt_path) -> dict:
         raise ValueError(f"no fit record {js} beside the clean-up: without it the leak and checkpoint checks cannot "
                          "run. Copy it along with the .pt, or refit with scripts/snapback_fit.py")
     rec = json.loads(js.read_text())
-    missing = [k for k in ("checkpoint", "fit_episodes", "recording", "pt_sha256") if not rec.get(k)]
+    missing = [k for k in ("checkpoint", "checkpoint_sha256", "fit_episodes", "recording", "pt_sha256") if not rec.get(k)]
     if missing:
         raise ValueError(f"the fit record {js} lacks {', '.join(missing)}: the leak and checkpoint checks cannot run. "
                          "Refit with scripts/snapback_fit.py")
@@ -291,7 +263,8 @@ def read_fit_record(pt_path) -> dict:
 
 
 def check_recording(fitted: dict, here: dict) -> None:
-    """Episode ids mean nothing in another recording: the leak check would compare unrelated numbers."""
+    """Episode ids mean nothing in another recording: the leak check would compare unrelated numbers.
+    Compared by content (episode table and sampled actions): a re-chunked copy is the same recording."""
     there = fitted["recording"]
     if there.get("index_sha256") != here["index_sha256"]:
         raise ValueError(f"the clean-up was fitted on another recording ({there.get('path')}) than this eval reads "
@@ -320,7 +293,11 @@ def check_folder(prev: dict, new: dict, folder) -> None:
 
 def _dict_diff(what: str, a: dict, b: dict) -> list[str]:
     plain = lambda v: None if v == {} else v  # no overrides = not recorded  # noqa: E731
-    return [f"{what}: {k} {a.get(k)} vs {b.get(k)}" for k in sorted(set(a) | set(b)) if plain(a.get(k)) != plain(b.get(k))]
+    skip = {"checkpoint", "recording", "recording_size"}  # where copies live; their content hashes are compared
+    if a.get("seeding") == b.get("seeding") == "episode":
+        skip.add("batch")  # then results do not depend on it
+    return [f"{what}: {k} {a.get(k)} vs {b.get(k)}" for k in sorted((set(a) | set(b)) - skip)
+            if plain(a.get(k)) != plain(b.get(k))]
 
 
 def comparison_problems(plain: dict, snap: dict, plain_rows=None, snap_rows=None) -> list[str]:
@@ -331,7 +308,8 @@ def comparison_problems(plain: dict, snap: dict, plain_rows=None, snap_rows=None
     out = []
     if "snapback" in plain:
         out.append("the 'plain' eval itself used snap-back")
-    if plain.get("checkpoint") != snap.get("checkpoint"):
+    weights = [(r.get("plan_settings") or {}).get("checkpoint_sha256") for r in (plain, snap)]
+    if not all(weights) and plain.get("checkpoint") != snap.get("checkpoint"):  # with both hashes: compared below
         out.append(f"checkpoint: {plain.get('checkpoint')} vs {snap.get('checkpoint')}")
     a, b = plain.get("metrics", {}), snap.get("metrics", {})
     horizons = lambda m: {k for k in m if k.startswith("drift/k") and k.endswith("/model")}  # noqa: E731

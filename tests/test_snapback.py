@@ -149,7 +149,7 @@ def test_resid_pairs_start_from_one_note_like_the_planner(smoke_cfg, fake):
 
 def good_record(tmp_path):
     return sb.save(sb.KnnSnap(torch.zeros(3, D), 0.3), tmp_path / "fit" / "knn.pt",
-                   {"checkpoint": "/c.pt", "fit_episodes": [1, 2], "recording": {"path": "/a.h5", "index_sha256": "x"}})
+                   {"checkpoint": "/c.pt", "checkpoint_sha256": "w", "fit_episodes": [1, 2], "recording": {"path": "/a.h5", "index_sha256": "x"}})
 
 
 def test_fit_record_is_required_complete_and_the_fits_own(tmp_path):
@@ -157,7 +157,7 @@ def test_fit_record_is_required_complete_and_the_fits_own(tmp_path):
     rec = sb.read_fit_record(path)
     assert rec["fit_episodes"] == [1, 2]
     js = path.with_suffix(".json")
-    for key in ("checkpoint", "fit_episodes", "recording", "pt_sha256"):
+    for key in ("checkpoint", "checkpoint_sha256", "fit_episodes", "recording", "pt_sha256"):
         for broken in ({k: v for k, v in rec.items() if k != key}, {**rec, key: type(rec[key])()}):  # missing, empty
             js.write_text(json.dumps(broken))
             with pytest.raises(ValueError, match=f"lacks {key}"):
@@ -180,7 +180,7 @@ def test_recording_identity_survives_copies_and_tells_recordings_apart(tmp_path)
     shutil.copy(a, tmp_path / "copy.h5")
     ia, ic, ib = (sb.recording_identity(p) for p in (a, tmp_path / "copy.h5", other))
     assert ia["index_sha256"] == ic["index_sha256"] != ib["index_sha256"]
-    assert ia["size"] == a.stat().st_size and ia["path"] == str(a.resolve()) and ia["episodes"] == 12
+    assert ia["size"] == a.stat().st_size and ia["path"] == str(a.resolve()) and ia["n_episodes"] == 12
     sb.check_recording({"recording": ia}, ic)
     with pytest.raises(ValueError, match="another recording"):
         sb.check_recording({"recording": ia}, ib)
@@ -212,6 +212,13 @@ def test_comparison_refuses_anything_but_like_with_like():
     assert "seeding episode vs batch" in bad(eval_result(**seeding("batch")), src=eval_result(**seeding("episode")))
     no_overrides = {"plan_seeding": {"seeding": "episode", "cem_seed": None}}
     assert bad(eval_result(**seeding("episode")), src=eval_result(**no_overrides)) == ""
+    # planning settings as eval_run records them: content decides, not where copies live or the batch size
+    ps = lambda **o: {"plan_settings": {"seeding": "episode", "batch": 25, "checkpoint": "/a", "recording": "/r",  # noqa: E731
+                                        "checkpoint_sha256": "w", "num_eval": 200, **o}}
+    moved = eval_result(checkpoint="/copy/c.pt", **ps(batch=50, checkpoint="/b", recording="/q"))
+    assert bad(moved, src=eval_result(**ps())) == ""
+    for k, v in (("checkpoint_sha256", "x"), ("num_eval", 100), ("start_episodes_sha256", "y"), ("seeding", "batch")):
+        assert f"plan_settings: {k}" in bad(eval_result(**ps(**{k: v})), src=eval_result(**ps()))
     for part in sb.SETTINGS:
         assert part in bad(eval_result(**{part: {"clips": 8}}), src=eval_result(**{part: {"clips": 16}}))
     assert "itself used snap-back" in bad(eval_result(), src=eval_result(snapback={}))
@@ -412,6 +419,11 @@ def test_fit_and_eval_end_to_end(smoke_cfg, tmp_path):
     ev_fails("--snapback", "knn", "--snap-every", "0", match="--snap-every must be")
     ev_fails("--snapback", "knn", "--skip-drift", match="nothing to measure")
     ev_fails("--snapback", "pca", match="must be one of")
+    ev_fails("--snapback", "knn", "--precision", "static", match="score them separately", plans=True)
+    refit = json.loads((run / "snapback" / "knn.json").read_text())
+    (tmp_path / "w.json").write_text(json.dumps({**refit, "checkpoint_sha256": "0" * 64}))
+    (tmp_path / "w.pt").write_bytes((run / "snapback" / "knn.pt").read_bytes())
+    ev_fails("--snapback", str(tmp_path / "w.pt"), match="but this eval scores")
     import shutil
 
     # a .pt without its .json: nothing says what it was fitted on, so no score is written

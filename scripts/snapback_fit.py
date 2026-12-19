@@ -129,7 +129,8 @@ def main(argv=None):
         z = z[np.sort(np.random.default_rng(a.seed).choice(len(z), a.bank_size, replace=False))]
     print(f"[snapback] bank: {len(z)} real notes from {len(bank_eps)} training episodes ({time.time() - t0:.0f}s)",
           flush=True)
-    meta = {"run": str(run.resolve()), "checkpoint": str(Path(info["checkpoint"]).resolve()), "bank_episodes": len(bank_eps),
+    meta = {"run": str(run.resolve()), "checkpoint": str(Path(info["checkpoint"]).resolve()),
+            "checkpoint_sha256": sb.file_sha256(info["checkpoint"]), "bank_episodes": len(bank_eps),
             "train_episodes": len(train_eps), "stride": a.stride, "seed": a.seed,
             "recording": sb.recording_identity(h5), "excluded_planning": {"episodes": a.plan_episodes, "seed": a.plan_seed, "extra": a.plan_extra}}
     fit_eps = set(int(e) for e in bank_eps)

@@ -55,6 +55,8 @@ The clean-ups never see an episode the eval scores:
 - The fit saves the list of episodes it used in `<kind>.json`. `eval_run.py` refuses to score if any of them is a held-out or planning episode (also in a call that skips planning), and checks the planner's actual episodes again after planning.
 - **No record, no score.** If the `.json` is missing, incomplete, or belongs to another `.pt` (it stores the `.pt`'s hash), the eval stops with an error and writes nothing. Always copy the two files together.
 - **Same recording.** An episode number only means something within one recording. The fit stores which recording its numbers came from (path, size, date, and a hash of the episode table plus a sample of actions), and the eval refuses another one. A copied or re-chunked file keeps the same hash and is accepted.
+- **Same weights.** The fit stores the checkpoint's hash, so a copied run folder is fine and a checkpoint that trained on is refused.
+- `--snapback` cannot be combined with `--precision` (I16): that precision was fitted on imagination without snap-back.
 
 ## Choosing settings: the dev split
 

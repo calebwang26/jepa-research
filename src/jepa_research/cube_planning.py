@@ -186,7 +186,8 @@ def start_rows(rows_ep, step_idx, num_eval: int, seed: int, goal_offset: int = G
     """The recording rows the planner starts from: LeWM's eval.py sampling (a start must leave
     goal_offset steps before its episode ends), as a pure function of the episode and step columns
     so other code can know the planning episodes without the simulator (I14 snap-back keeps them
-    out of its fit). extra: that many more, after the first num_eval (run_planning's extra_eval)."""
+    out of its fit). extra: that many more rows after the usual num_eval, which do not change: drawn
+    by a separate generator from the same range minus the first rows (run_planning's extra_eval)."""
     rows_ep, step_idx = np.asarray(rows_ep).reshape(-1), np.asarray(step_idx).reshape(-1)
     ep_ids, inv = np.unique(rows_ep, return_inverse=True)
     ep_len = np.full(len(ep_ids), -1, dtype=np.int64)
@@ -202,9 +203,10 @@ def start_rows(rows_ep, step_idx, num_eval: int, seed: int, goal_offset: int = G
     return idx
 
 
-def planning_starts(h5_path, num_eval: int = 200, seed: int = 42, goal_offset: int = GOAL_OFFSET, extra: int = 0) -> tuple:
-    """(recording rows, episode ids) of the planner's start states, read from the recording; episode ids
-    are rows of ep_len/ep_offset."""
+def planning_starts(h5_path, num_eval: int = 200, seed: int = 42, goal_offset: int = GOAL_OFFSET,
+                    extra: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """(rows, episode of each row) of the planner's start states, in run_planning's order, read from
+    the recording: positions 0..num_eval-1 are the usual list, num_eval.. the extra ones."""
     import h5py
     import hdf5plugin  # noqa: F401
 
@@ -218,13 +220,13 @@ def planning_starts(h5_path, num_eval: int = 200, seed: int = 42, goal_offset: i
         else:  # a recording without the columns (tests): derive them
             rows_ep = np.repeat(np.arange(len(lens)), lens)
             step = np.concatenate([np.arange(n) for n in lens])
-    rows = start_rows(rows_ep, step, num_eval, seed, goal_offset, extra)
-    return rows, rows_ep[rows]
+    idx = start_rows(rows_ep, step, num_eval, seed, goal_offset, extra)
+    return idx, np.asarray(rows_ep)[idx]
 
 
 def planning_episodes(h5_path, num_eval: int = 200, seed: int = 42, goal_offset: int = GOAL_OFFSET,
                       extra: int = 0) -> np.ndarray:
-    """The distinct episodes the planner starts from."""
+    """Episode ids (rows of ep_len/ep_offset) of the planner's start states, read from the recording."""
     return np.unique(planning_starts(h5_path, num_eval, seed, goal_offset, extra)[1])
 
 
@@ -670,6 +672,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                  budget: int | None = None, track: bool = False, audit: bool = False,
                  seeding: str = "episode", cem_seed: int | None = None, solver_overrides: dict | None = None,
                  oracle_init: bool = False, extra_eval: int = 0, cost_dim_weights=None,
+                 precision=None, precision_mode: str = "weighted", precision_penalty: float = 0.0,
                  model_hook=None) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
@@ -704,8 +707,6 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         raise ValueError(f"seeding must be 'batch' (LeWM's: one generator per batch) or 'episode', got {seeding!r}")
     if cem_seed is not None and seeding != "episode":
         raise ValueError("cem_seed only applies with seeding='episode'")
-    if extra_eval and seeding != "episode":
-        raise ValueError("extra_eval needs seeding='episode' (otherwise the first num_eval results change)")
     if audit and distractor is not None:
         raise ValueError("audit=True is for clean planning; the distractor run would encode painted frames")
     os.environ.setdefault("MUJOCO_GL", "egl")
@@ -752,6 +753,14 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         model = swm.wm.utils.load_pretrained(policy).to("cuda").eval()
         model.requires_grad_(False)
         model.interpolate_pos_encoding = True
+        if cost_dim_weights is not None and precision is not None:
+            raise ValueError("cost_dim_weights and precision both replace the goal cost: use one")
+        if precision is not None:
+            from .precision import Precision, install_precision
+
+            prec = precision if isinstance(precision, Precision) else Precision.load(precision)
+            install_precision(model, prec, precision_mode, precision_penalty)
+            log(f"  planning cost: precision-weighted ({prec.mode}, {precision_mode}, penalty {precision_penalty})")
         if cost_dim_weights is not None:
             weighted_criterion(model, cost_dim_weights)
         if model_hook is not None:
@@ -795,6 +804,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
 
     # Same start-state sampling as eval.py.
     ep_col = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
+    if extra_eval and seeding != "episode":
+        raise ValueError("extra_eval needs seeding='episode' (otherwise the first num_eval results change)")
     idx = start_rows(dataset.get_col_data(ep_col), dataset.get_col_data("step_idx"), cfg.eval.num_eval, cfg.seed,
                      cfg.eval.goal_offset_steps, extra_eval)
     start = read_rows(dataset, idx)

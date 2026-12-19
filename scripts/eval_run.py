@@ -6,6 +6,11 @@ for what is measured and why.
 
 Our run (latest finished epoch, else resume.pt):
     python scripts/eval_run.py --run /scratch/outputs/cube-sigreg-none-s0
+I16, the same checkpoint planned a second time with a precision-weighted goal cost
+(fit it first with scripts/precision_fit.py; --precision-only skips the clean planning
+when its results are already in metrics.json, on the same episodes, seeding and batch):
+    python scripts/eval_run.py --run /scratch/outputs/cube-sigreg-idm-s0 --skip-probes --skip-drift \
+        --precision static --precision-only
 Published model, Phase 1 episodes (to check the pipeline reproduces Phase 1):
     python scripts/eval_run.py --hf quentinll/lewm-cube --config configs/cube.yaml \
         --h5 /scratch/cube_single_expert.h5 --probe-from phase1
@@ -35,6 +40,7 @@ from omegaconf import OmegaConf  # noqa: E402
 from jepa_research import evaluation as ev  # noqa: E402
 from jepa_research.distractor import Distractor  # noqa: E402
 from jepa_research.fovea import Fovea  # noqa: E402
+from jepa_research.precision import PRECISION_PROTOCOL  # noqa: E402
 
 
 def parse():
@@ -77,6 +83,12 @@ def parse():
                     help="plan this many more episodes after the usual --plan-episodes (first ones unchanged); "
                          "plan/* then covers all, plan/first<N>/* the usual N")
     ap.add_argument("--plan-batch", type=int, default=25)
+    ap.add_argument("--precision", help="I16: also plan with a precision-weighted cost: a .pt from "
+                    "scripts/precision_fit.py, or its name in <run>/precision/ (e.g. static, head, static-pca)")
+    ap.add_argument("--precision-mode", choices=["weighted", "nll"], default="weighted")
+    ap.add_argument("--precision-penalty", type=float, default=0.0, help="nll mode with an input=pred head only")
+    ap.add_argument("--precision-only", action="store_true",
+                    help="with --precision: skip the clean planning (keeps plan/* from an earlier call)")
     ap.add_argument("--plan-fovea-goal-current", action="store_true",
                     help="fovea runs (I07): also plan with the goal crop centred on the CURRENT hand instead of "
                          "the goal row's recorded hand (the fairness control); metrics under plan/fovea_goal_current/")
@@ -98,6 +110,9 @@ def parse():
     else:
         if args.hf and not args.snapback.endswith(".pt"):
             ap.error("--hf with --snapback needs the clean-up's .pt path (there is no run folder to find it in)")
+        if args.precision:
+            ap.error("--snapback with --precision changes two things in the planner at once, and the precision was "
+                     "fitted on imagination without snap-back: score them separately")
         if args.skip_drift and args.skip_planning:
             ap.error("--snapback changes only imagined steps (drift and planning); both are skipped, nothing to measure")
         args.snap_every = 1 if args.snap_every is None else args.snap_every
@@ -129,20 +144,11 @@ def load_cfg(args):
     return cfg
 
 
-def part_settings(args, cfg, solver: dict) -> dict:
-    """What decides which clips and starts this call scores, kept in metrics.json so that two evals
-    (or two calls into one folder) can be checked for comparing like with like."""
-    out = {}
-    if not args.skip_drift:
-        out["drift_settings"] = {"k": args.drift_k, "clips": args.drift_clips, "data_seed": int(cfg.data_seed),
-                                 "probe_episodes": args.probe_episodes, "probe_from": args.probe_from,
-                                 "probe_stride": args.probe_stride}
-    if not args.skip_planning:
-        out["plan_settings"] = {"episodes": args.plan_episodes, "seed": args.plan_seed,
-                                **({"batch": args.plan_batch} if args.plan_seeding == "batch" else {})}
-        out["plan_seeding"] = {"seeding": args.plan_seeding, "cem_seed": args.cem_seed, "extra": args.plan_extra,
-                               "solver_overrides": solver}
-    return out
+def drift_settings(args, cfg) -> dict:
+    """What decides which clips the drift part scores, kept in metrics.json (as planning_settings for
+    planning) so that two evals, or two calls into one folder, can be checked for comparing like with like."""
+    return {"k": args.drift_k, "clips": args.drift_clips, "data_seed": int(cfg.data_seed),
+            "probe_episodes": args.probe_episodes, "probe_from": args.probe_from, "probe_stride": args.probe_stride}
 
 
 def plain_folder(args, out: Path) -> Path:
@@ -172,8 +178,108 @@ def check_plain(args, out: Path, result: dict, rows: list | None = None) -> dict
     return p
 
 
+def resolve_precision(args):
+    """--precision as a file, or a name in <run>/precision/ (static -> static.pt). None if unset."""
+    if not args.precision:
+        return None
+    p = Path(args.precision)
+    if not p.exists() and args.run:
+        p = Path(args.run) / "precision" / (args.precision if args.precision.endswith(".pt") else f"{args.precision}.pt")
+    if not p.exists():
+        sys.exit(f"--precision {args.precision}: no such file (fit it with scripts/precision_fit.py)")
+    return p.resolve()
+
+
+def check_precision_file(precision: Path, h5: Path, ckpt, plan_episodes: int, plan_seed: int,
+                         plan_extra: int = 0) -> None:
+    """Exit unless the precision file was fitted on THIS checkpoint (same weights file), its episode
+    ids come from THIS recording (--h5), its fit episodes are listed, non-empty and match the hash
+    recorded at fit time, and none of them is an episode this eval's planning scores."""
+    from jepa_research.cube_planning import planning_episodes
+    from jepa_research.precision import (Precision, check_provenance, checkpoint_identity, episode_hash,
+                                         recording_identity)
+
+    prov = Precision.load(precision).provenance  # the .pt's copy is the one trusted
+    js = precision.with_suffix(".json")
+    if prov and js.exists():  # the human-readable report must describe the same fit
+        listed = json.loads(js.read_text()).get("train_episodes")
+        if listed is None or episode_hash(listed) != prov.get("train_episodes_sha256"):
+            sys.exit(f"{js.name} and {precision.name} disagree on the fit episodes: refit it")
+    scored = planning_episodes(h5, plan_episodes, plan_seed, extra=plan_extra)
+    try:
+        check_provenance(prov, scored, checkpoint_identity(ckpt), recording_identity(h5),
+                         f"planning ({plan_episodes} + {plan_extra} starts, seed {plan_seed})")
+    except RuntimeError as e:
+        sys.exit(str(e))
+    print(f"[eval] precision {precision.name}: fitted on this checkpoint ({Path(ckpt).name}) and recording, on none "
+          f"of the {len(scored)} planning episodes", flush=True)
+
+
+PLAN_MATCH = ("num_eval", "extra", "solver", "seed", "seeding", "cem_seed", "batch", "start_episodes_sha256", "checkpoint_sha256",
+              "recording_sha256", "recording_size")
+
+
+def planning_settings(args, h5: Path, ckpt, solver: dict | None = None) -> dict:
+    """What a planning pass is scored on: episodes (count, seed, a hash of the start episodes), CEM
+    seeding, batch (LeWM's batch seeding makes results depend on it), checkpoint and recording."""
+    from jepa_research.cube_planning import planning_episodes
+    from jepa_research.precision import episode_hash, file_sha256, recording_identity
+
+    s = {"num_eval": args.plan_episodes, "extra": args.plan_extra, "solver": dict(solver or {}), "seed": args.plan_seed, "seeding": args.plan_seeding,
+         "cem_seed": args.cem_seed, "batch": args.plan_batch, "checkpoint": str(ckpt),
+         "checkpoint_sha256": file_sha256(ckpt) if ckpt and Path(str(ckpt)).is_file() else None}
+    try:
+        rec = recording_identity(h5)
+        s.update(recording=rec["path"], recording_size=rec["size"], recording_sha256=rec["index_sha256"])
+        s["start_episodes_sha256"] = episode_hash(planning_episodes(h5, args.plan_episodes, args.plan_seed, extra=args.plan_extra))
+    except Exception as e:  # noqa: BLE001  a plain eval must not fail on bookkeeping; --precision-only then refuses
+        s["unavailable"] = f"{type(e).__name__}: {e}"
+    return s
+
+
+def check_plan_settings(stored: dict | None, current: dict) -> None:
+    """--precision-only: exit unless the clean plan/* in metrics.json was scored on exactly the
+    episodes, seeding, batch, checkpoint and recording this precision pass will use."""
+    if not stored:
+        sys.exit("--precision-only: metrics.json has no clean planning for this checkpoint, or none that records its "
+                 "settings (episodes, seed, seeding, batch): drop --precision-only to plan both in this call")
+    if "unavailable" in current or "unavailable" in stored:
+        sys.exit(f"--precision-only: cannot confirm the clean planning's episodes "
+                 f"({current.get('unavailable') or stored.get('unavailable')}): drop --precision-only")
+    diff = [f"{k} {stored.get(k)!r} -> {current.get(k)!r}" for k in PLAN_MATCH if stored.get(k) != current.get(k)]
+    if diff:
+        sys.exit("--precision-only: the clean plan/* in metrics.json was scored on other settings than this call ("
+                 + "; ".join(diff) + "): rerun with the same --plan-episodes/--plan-seed/--plan-seeding/--cem-seed/"
+                 "--plan-batch/--h5, or drop --precision-only")
+
+
+def precision_keys(plan: dict) -> dict:
+    """plan/<x> -> plan/precision/<x> (the same summary, stored next to the clean one)."""
+    return {"plan/precision/" + k[len("plan/"):]: v for k, v in plan.items()}
+
+
+def check_precision_args(args):
+    """Clear errors for combinations that make no sense."""
+    if not args.precision:
+        bad = [f for f, on in (("--precision-only", args.precision_only),
+                               ("--precision-mode nll", args.precision_mode != "weighted"),
+                               ("--precision-penalty", args.precision_penalty != 0.0)) if on]
+        if bad:
+            sys.exit(f"{', '.join(bad)} need --precision")
+        return
+    if args.skip_planning:
+        sys.exit("--precision plans with a precision-weighted cost: it cannot be combined with --skip-planning")
+    if args.hf:
+        sys.exit("--precision is fitted on a run's own checkpoint (scripts/precision_fit.py --run): use --run, not --hf")
+    if args.precision_penalty and args.precision_mode != "nll":
+        sys.exit("--precision-penalty needs --precision-mode nll and a head fitted with --head-input pred")
+    if args.precision_penalty < 0:
+        sys.exit("--precision-penalty must be >= 0")
+
+
 def main():
     args = parse()
+    check_precision_args(args)
     solver = {}
     if args.cem_samples is not None:
         if args.cem_samples < 10:
@@ -220,19 +326,28 @@ def main():
     if snap is not None:  # derived from the run, not another seed of its arm: its own arm (as sleep/nap)
         arm, seed = name, None
     result = {"name": name, "arm": arm, "seed": seed, **info, "metrics": {}, "seconds": {}}
+    h5 = Path(str(cfg.data.dataset.name)).expanduser()
+    plan_settings = None
+    if not args.skip_planning:
+        plan_settings = planning_settings(args, h5, source if args.run else None, solver)
     hook = None
     if snap is not None:
         result["snapback"] = {"path": str(snap_path.resolve()), **snap.params(), "kind": snap.kind,
                               "every": args.snap_every, "fitted_on": fitted["checkpoint"],
                               "settings": {"kind": snap.kind, "alpha": snap.alpha, "k": snap.k, "metric": snap.metric,
                                            "every": args.snap_every, "fit_sha256": fitted["pt_sha256"]}}
-        if Path(fitted["checkpoint"]).resolve() != Path(info["checkpoint"]).resolve():
+        if fitted["checkpoint_sha256"] != sb.file_sha256(info["checkpoint"]):  # the weights, wherever the run was copied
             sys.exit(f"the clean-up was fitted on {fitted['checkpoint']} but this eval scores {info['checkpoint']}: "
                      "its notes come from another encoder/predictor. Refit it, or pass --ckpt to match.")
         fit_eps = set(int(e) for e in fitted["fit_episodes"])
+        now = {} if args.skip_drift else {"drift_settings": drift_settings(args, cfg)}
+        if not args.skip_planning:
+            now.update(plan_settings=plan_settings,
+                       plan_seeding={"seeding": args.plan_seeding, "cem_seed": args.cem_seed, "extra": args.plan_extra,
+                                     "solver_overrides": solver})
         if prev is not None:
             try:
-                sb.check_folder(prev, {**result, **part_settings(args, cfg, solver)}, out)
+                sb.check_folder(prev, {**result, **now}, out)
             except ValueError as e:
                 sys.exit(str(e))
         hook = sb.attach(model, snap, args.snap_every)  # predictor steps only: encoder, probes untouched
@@ -241,14 +356,21 @@ def main():
     # parts run in separate calls (planning needs its own process's memory): merge
     if prev is not None and prev.get("checkpoint") == info["checkpoint"]:
         result = {**prev, **result, "metrics": prev.get("metrics", {}), "seconds": prev.get("seconds", {})}
-    result.update(part_settings(args, cfg, solver))
+    if snap is not None:
+        result.update(now)  # what this call will score: compared with the plain eval before any of it runs
+    elif not args.skip_drift:
+        result["drift_settings"] = drift_settings(args, cfg)
     if info.get("partial"):
         print(f"[eval] NOTE: {source} is a mid-epoch checkpoint (epoch {info['epoch']}, step {info['step']})", flush=True)
     m = result["metrics"]
 
     from jepa_research.data import load_dataset
 
-    h5 = Path(str(cfg.data.dataset.name)).expanduser()
+    precision = resolve_precision(args)
+    if precision:  # before anything slow: refuse a precision fitted on another checkpoint/recording or scored episodes
+        check_precision_file(precision, h5, source, args.plan_episodes, args.plan_seed, args.plan_extra)
+        if args.precision_only:  # the clean plan/* it will be compared with must be on the same episodes
+            check_plan_settings(result.get("plan_settings"), plan_settings)
     need_data = not (args.skip_probes and args.skip_drift) or snap is not None
     if need_data:
         t0 = time.time()
@@ -418,53 +540,77 @@ def main():
                 stats.append(sb.PlanStats(wm, sb.attach(wm, snap, args.snap_every), args.snap_ref_every,
                                          topk=solver.get("topk", 30)))
                 return wm
-        res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
-                           args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
-                           log=lambda s: print(s, flush=True), fovea=fovea, audit=not args.no_audit,
-                           seeding=args.plan_seeding, cem_seed=args.cem_seed, solver_overrides=solver, extra_eval=args.plan_extra,
-                           model_hook=model_hook)
-        write_episodes_csv(res, out / "planning_episodes.csv")
-        m.update(summarize(res["success"], res))
-        m.update(summarize_audit(res))
-        if args.plan_extra:
-            first = subset_result(res, res["position"] < args.plan_episodes)
-            pre = f"plan/first{args.plan_episodes}/"
-            m.update({pre + k[len("plan/"):]: v for k, v in summarize(first["success"], first).items()})
-            m.update({pre + k[len("plan/"):]: v for k, v in summarize_audit(first).items()})
-        # held-out split: planning start rows come from the whole recording (LeWM's protocol), so most
-        # episodes were seen in training; plan/heldout/* = start in one of the trainer's validation episodes
-        if "val_eps" not in locals():
-            val_eps = ev.val_episodes(load_dataset(cfg), cfg)
-        held = np.isin(res["episode"], val_eps)
-        for part, mask in (("heldout", held), ("train_ep", ~held)):
-            if mask.any():
-                sub = subset_result(res, mask)
-                m.update({f"plan/{part}/" + k[len("plan/"):]: v for k, v in summarize(sub["success"], sub).items()})
-        if "plan/audit/expert_rank" in m:
-            print(f"[eval] audit: expert plan beats CEM's in {m['plan/audit/expert_rank']:.0%} of episodes; "
-                  f"expert cost = {m['plan/audit/cost_expert_over_onestep']:.1f}x one-step error; CEM plan's "
-                  f"dream-vs-reality gap after 1 block {m['plan/audit/gap_k1_over_onestep_success']:.1f}x "
-                  f"(successes) vs {m['plan/audit/gap_k1_over_onestep_failure']:.1f}x (failures)", flush=True)
-        if "plan/audit/end_q90/failures" in m:
-            e = "plan/audit/end_q90/"
-            print(f"[eval] end of episode, {m[e + 'failures']} failures: aliasing (note says goal reached) "
-                  f"{m[e + 'aliasing']}, dream wrong {m[e + 'dream_wrong']}, both far {m[e + 'both_far']}"
-                  f" (yardstick = successes' q90 real cost {m[e + 'yardstick']:.3g})", flush=True)
-        if stats:
-            if fit_eps & set(int(e) for e in res["episode"]):
-                sys.exit("the planner started from an episode the clean-up was fitted on: refit with this eval's "
-                         "--plan-episodes/--plan-seed/--plan-extra")
-            m.update(stats[-1].result("snapdiag/plan/"))
-            m["snapdiag/plan/s_per_episode"] = res["seconds"] / max(1, len(res["success"]))
-            sp = "snapdiag/plan/"
-            print(f"[eval] snap-back in the planner: {m.get(sp + 'ms_per_cost_call', float('nan')):.1f} ms per CEM cost call, "
-                  f"{m[sp + 's_per_episode']:.1f} s per episode; candidates' final-note spread snapped/plain "
-                  f"{m.get(sp + 'cand_spread_ratio', float('nan')):.2f}, elite overlap {m.get(sp + 'elite_overlap', float('nan')):.2f}",
-                  flush=True)
-        result["seconds"]["planning"] = res["seconds"]
-        print("[eval] planning: " + "  ".join(f"{s} {m[f'plan/{s}/success']:.1%} (n={m[f'plan/{s}/n']})"
-                                              for s in ("all", "must_move", "turn_needed")), flush=True)
-        if distractor is not None:
+        plan_kw = dict(num_eval=args.plan_episodes, seed=args.plan_seed, batch=args.plan_batch,
+                       cache_dir=args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
+                       log=lambda s: print(s, flush=True), fovea=fovea, seeding=args.plan_seeding,
+                       cem_seed=args.cem_seed, solver_overrides=solver, extra_eval=args.plan_extra, model_hook=model_hook)
+        if not (precision and args.precision_only):
+            res = run_planning(policy, audit=not args.no_audit, **plan_kw)
+            write_episodes_csv(res, out / "planning_episodes.csv")
+            m.update(summarize(res["success"], res))
+            m.update(summarize_audit(res))
+            result["plan_seeding"] = {"seeding": args.plan_seeding, "cem_seed": args.cem_seed, "extra": args.plan_extra,
+                                      "solver_overrides": solver}
+            if args.plan_extra:
+                first = subset_result(res, res["position"] < args.plan_episodes)
+                pre = f"plan/first{args.plan_episodes}/"
+                m.update({pre + k[len("plan/"):]: v for k, v in summarize(first["success"], first).items()})
+                m.update({pre + k[len("plan/"):]: v for k, v in summarize_audit(first).items()})
+            # held-out split: planning start rows come from the whole recording (LeWM's protocol), so most
+            # episodes were seen in training; plan/heldout/* = start in one of the trainer's validation episodes
+            if "val_eps" not in locals():
+                val_eps = ev.val_episodes(load_dataset(cfg), cfg)
+            held = np.isin(res["episode"], val_eps)
+            for part, mask in (("heldout", held), ("train_ep", ~held)):
+                if mask.any():
+                    sub = subset_result(res, mask)
+                    m.update({f"plan/{part}/" + k[len("plan/"):]: v for k, v in summarize(sub["success"], sub).items()})
+            if "plan/audit/expert_rank" in m:
+                print(f"[eval] audit: expert plan beats CEM's in {m['plan/audit/expert_rank']:.0%} of episodes; "
+                      f"expert cost = {m['plan/audit/cost_expert_over_onestep']:.1f}x one-step error; CEM plan's "
+                      f"dream-vs-reality gap after 1 block {m['plan/audit/gap_k1_over_onestep_success']:.1f}x "
+                      f"(successes) vs {m['plan/audit/gap_k1_over_onestep_failure']:.1f}x (failures)", flush=True)
+            if "plan/audit/end_q90/failures" in m:
+                e = "plan/audit/end_q90/"
+                print(f"[eval] end of episode, {m[e + 'failures']} failures: aliasing (note says goal reached) "
+                      f"{m[e + 'aliasing']}, dream wrong {m[e + 'dream_wrong']}, both far {m[e + 'both_far']}"
+                      f" (yardstick = successes' q90 real cost {m[e + 'yardstick']:.3g})", flush=True)
+            if stats:
+                if fit_eps & set(int(e) for e in res["episode"]):
+                    sys.exit("the planner started from an episode the clean-up was fitted on: refit with this eval's "
+                             "--plan-episodes/--plan-seed/--plan-extra")
+                m.update(stats[-1].result("snapdiag/plan/"))
+                m["snapdiag/plan/s_per_episode"] = res["seconds"] / max(1, len(res["success"]))
+                sp = "snapdiag/plan/"
+                print(f"[eval] snap-back in the planner: {m.get(sp + 'ms_per_cost_call', float('nan')):.1f} ms per CEM cost call, "
+                      f"{m[sp + 's_per_episode']:.1f} s per episode; candidates' final-note spread snapped/plain "
+                      f"{m.get(sp + 'cand_spread_ratio', float('nan')):.2f}, elite overlap {m.get(sp + 'elite_overlap', float('nan')):.2f}",
+                      flush=True)
+            result["seconds"]["planning"] = res["seconds"]
+            result["plan_settings"] = plan_settings  # what plan/* was scored on (--precision-only checks it)
+            old_prec = result.get("precision")
+            if not precision and old_prec and old_prec.get("plan_settings") != plan_settings:
+                # plan/precision/* from an earlier call no longer sits on the same episodes as plan/*
+                result.pop("precision")
+                for k in [k for k in m if k.startswith("plan/precision/")]:
+                    del m[k]
+                print("[eval] dropped plan/precision/* from an earlier call (other planning settings)", flush=True)
+            print("[eval] planning: " + "  ".join(f"{s} {m[f'plan/{s}/success']:.1%} (n={m[f'plan/{s}/n']})"
+                                                  for s in ("all", "must_move", "turn_needed")), flush=True)
+        if precision:
+            # I16: the same checkpoint, episodes and CEM seeding, the goal cost weighted by the imagination's precision
+            res = run_planning(policy, precision=precision, precision_mode=args.precision_mode,
+                               precision_penalty=args.precision_penalty, **plan_kw)
+            write_episodes_csv(res, out / "planning_episodes_precision.csv")
+            m.update(precision_keys(summarize(res["success"], res)))
+            result["seconds"]["planning_precision"] = res["seconds"]
+            result["precision"] = {"file": str(precision), "mode": args.precision_mode,
+                                   "penalty": args.precision_penalty, "plan_settings": plan_settings,
+                                   "protocol": PRECISION_PROTOCOL}
+            print("[eval] planning with precision weights: " + "  ".join(
+                f"{s} {m[f'plan/precision/{s}/success']:.1%} (clean {m.get(f'plan/{s}/success', float('nan')):.1%})"
+                for s in ("all", "must_move", "turn_needed")), flush=True)
+        if distractor is not None and not (precision and args.precision_only):
             # the same checkpoint and episodes with the run's square painted on the planner's
             # observation (following the episode as in training) and an independent one on the goal
             res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
@@ -480,7 +626,7 @@ def main():
                 f"{s} {m[f'plan/distractor/{s}/success']:.1%} (clean {m[f'plan/{s}/success']:.1%})"
                 for s in ("all", "must_move", "turn_needed")), flush=True)
 
-        if fovea is not None and args.plan_fovea_goal_current:
+        if fovea is not None and args.plan_fovea_goal_current and not (precision and args.precision_only):
             import copy
 
             ctl = copy.copy(fovea)
