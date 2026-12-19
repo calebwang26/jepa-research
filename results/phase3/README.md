@@ -15,7 +15,7 @@ Every run is scored the same way (`scripts/eval_run.py`) on episodes the model n
 
 - **Rotation-aware planning**: OGBench's success ignores which way the cube faces. So we also report `pose<d>`: within 4 cm AND the cube's final yaw within d degrees of the goal's (folded to the cube's 90° symmetry, so the error runs 0–45° and a random guess averages 22.5°). On the turn episodes we also report the final yaw error next to what doing nothing would leave (13.6° median).
 
-- **Same-card rule (2026-12-19)**: the planner's score depends slightly on the graphics card. The same model on the same 200 episodes changes the outcome of 5 to 8 of them when the card changes: idm-s0 went from 77.0% (g6e) to 75.5% (A10G), idm-s1 from 78.0% (g6e) to 77.0% (A10G), idm-ddrift-s0 from 83.0% (L4) to 83.5% (A10G). So a verdict only compares runs scored on the same card, and a gap of a few episodes between cards means nothing. Scores from before per-episode random seeds (2026-12-18) differ more: idm-s2's old score changed on 23 episodes when rescored (79.5% to 75.0%), which mixes a new card with new planner seeds.
+- **Same-card rule (2026-12-19)**: the planner's score depends slightly on the graphics card. The same model on the same 200 episodes usually changes the outcome of 5 to 8 of them when the card changes (none-s2 13, none-ddrift-s0 18): idm-s0 went from 77.0% (g6e) to 75.5% (A10G), idm-s1 from 78.0% (g6e) to 77.0% (A10G), idm-ddrift-s0 from 83.0% (L4) to 83.5% (A10G). So a verdict only compares runs scored on the same card, and a gap of a few episodes between cards means nothing. Scores from before per-episode random seeds (2026-12-18) differ more: idm-s2's old score changed on 23 episodes when rescored (79.5% to 75.0%), which mixes a new card with new planner seeds.
 - **† marks a planning score from before per-episode random seeds**, here and in `eval/summary.md`. Don't compare a † number with one without it. The final table will use only scores without †.
 
 ## First result: plain SIGReg vs SIGReg + IDM (3 seeds each, scored 2026-12-18)
@@ -34,13 +34,13 @@ The two baselines SUR must beat. Mean ± 95% CI over seeds 0–2.
 | how precisely position can be read (`reader`) | 2.43 cm | 1.06 cm |
 | imagined cube position vs truth after 10 steps (`pos_cm`) | 2.46 cm | 2.52 cm |
 
-Rescored with per-episode seeds, the planning rows say the same thing. The two arms are on different cards (plain on g6e, +IDM on the A10G), but the gap is far larger than a card change makes:
+Rescored with per-episode seeds, all six models on the same card (A10G), the planning rows say the same thing:
 
 | | plain | + IDM |
 |---|---|---|
-| all episodes | 65.8 ± 4.4% | 75.8 ± 2.6% |
-| cube must move | 45.3 ± 7.0% | 61.3 ± 4.1% |
-| cube must also turn | 22.2 ± 3.0% | 56.2 ± 9.0% |
+| all episodes | 66.0 ± 4.5% | 75.8 ± 2.6% |
+| cube must move | 45.6 ± 7.2% | 61.3 ± 4.1% |
+| cube must also turn | 24.3 ± 6.0% | 56.2 ± 9.0% |
 
 In plain words:
 - **Plain SIGReg cannot turn the cube.** Its notes barely record which way the cube faces (R² below 0), so the planner can't tell a turned cube from an unturned one. On turn episodes it ends no closer in angle than doing nothing.
@@ -220,7 +220,9 @@ Scripts: `scripts/diag/i22_*.py`. Numbers: `eval/diag/i22_idm_s0/`.
 
 ## What imitation already solves (I21)
 
-Goal-conditioned imitation from SIGReg notes solves the position task at ceiling on held-out episodes, and even from a random frozen encoder it reaches 84.5%. So blind-CEM scores measure how well CEM on the model's cost recovers what imitation already has, and the note's quality shows in orientation (turn pose15: random 23, plain 43–47 over two seeds, IDM 87–93 over three seeds).
+Goal-conditioned imitation from SIGReg notes solves the position task at ceiling on held-out episodes, and even from a random frozen encoder it reaches 84.5%. So blind-CEM scores measure how well CEM on the model's cost recovers what imitation already has, and the note's quality shows in orientation (turn pose15: random 23, plain 43–57 over three seeds, IDM 87–93 over three seeds).
+
+The square-trained IDM model (next section) scores 93 on clean frames, inside the IDM range: this test finds no extra turn information in its note.
 
 Numbers: `eval/diag/i21_*/`.
 
@@ -241,7 +243,7 @@ Numbers: `eval/diag/i21_*/`.
 - The clearest gain is in turning a cube the hand already touches.
 - The lead holds against all three standard IDM seeds on this card, whose mean is 75.8 ± 2.6% (all), 61.3 ± 4.1% (must move) and 56.2 ± 9.0% (must turn): +20 / −4 against idm-s0, +16 / −3 against idm-s1 (77.0%), +21 / −4 against idm-s2 (75.0%).
 - **It is still one training seed of the square-trained model, so it is a lead, not a result.** The p-values cover luck in the episodes, not luck in that model's training. Its training seeds 1 and 2 decide it.
-- The same change to the plain model (none-ddrift-s0, 70.0% vs 64.0%, +27 / −15, p 0.09) was scored on a different card from its baseline, so it is unconfirmed.
+- **Without IDM the square gives no overall gain.** none-ddrift-s0 on the same card: 69.0 / 50.4 / 50.0% (all / must move / must turn) against 65.5 / 44.8 / 27.1, 68.0 / 48.8 / 22.9 and 64.5 / 43.2 / 22.9% for the three plain models. It wins turn episodes against each (+14 / −3, +17 / −4, +17 / −4) and loses a few where the hand touches the cube and no turn is needed (+8 / −12, +6 / −14, +8 / −12).
 
 **Scenes with a square in view (idm-ddrift-s0):**
 
@@ -258,6 +260,48 @@ Numbers: `eval/diag/i21_*/`.
   - With a square in view, the square-trained model beats idm-s0 by 83.5% to 70.0% (+27 / −0). About 8 of those 13.5 points are its lead in clean scenes.
   - The squares here are the kind it trained on. Other distractions are untested.
   - **Pass mark for three seeds, fixed on 2026-12-19 before seeds 1 and 2 were scored:** the three standard IDM models must together lose 20 or more episodes net with the square in view, and the three square-trained models must stay within 10 either way. We will also report the pooled difference between the two losses with its sign test, and "contact at start, no turn" on its own, since idm-s0 lost most there (+1 / −8).
+
+### What the square does to the note
+
+**It makes the model memorise the square's colour.** The swap test: take a frame, change one thing, and see how much the note moves (share of the note's total variance; the shares overlap).
+
+| changed | plain + square | plain (3 models) | IDM + square | IDM (3 models) |
+|---|---|---|---|---|
+| only the square's colour | 79% | 3–4% | 34% | 7–8% |
+| only the square's place | 0% | 0–1% | 0% | 1% |
+| the scene behind it | 62% | 100% | 88% | 98% |
+
+The colour never changes within an episode, so it is easy to predict. The place moves, and the note ignores it.
+
+**Does that make the note more lossy?** Readable from the note with a square in view (linear R², 1 = perfect):
+
+| | plain + square | plain | IDM + square | IDM |
+|---|---|---|---|---|
+| cube height | 0.70 | 0.93–0.94 | 1.00 | 0.97 |
+| gripper opening | 0.38 | 0.73–0.79 | 0.99 | 0.90–0.91 |
+| gripper yaw (cos) | −0.52 | 0.59–0.65 | 0.99 | 0.97 |
+| cube yaw (cos / sin) | unreadable | unreadable | 0.54 / 0.50 | 0.56–0.58 / 0.54–0.60 |
+
+- **Without IDM, yes.** The colour pushes out the gripper and the cube's height.
+- **With IDM, not for the cube's position or the gripper.** Cube yaw reads slightly worse with a square in view, and the same as the baselines on clean frames.
+
+### Dream drift on clean frames
+
+Lower is better; 10 steps ahead.
+
+| | plain + square | plain | IDM + square | IDM |
+|---|---|---|---|---|
+| position, our usual reader (cm) | 8.81 | 1.32–1.58 | 2.58 | 2.19–2.58 |
+| position, reader fitted on frames with a square (cm) | 2.29 | 1.32–1.52 | 2.43 | 2.51–2.93 |
+| cube yaw, our usual reader (deg) | unreadable | unreadable | 14.2 | 7.1–10.5 |
+| cube yaw, reader fitted on frames with a square (deg) | unreadable | unreadable | 12.6 | 6.2–8.8 |
+
+- **Plain + square is not a win**: its drift is worse than all three plain models with either reader. The 8.81 is mostly the reader: on clean frames this model's note uses only about 19 directions (plain: 93), so the usual reader needs very large weights and blows up small errors. 2.29 is the fairer size.
+- **IDM + square drifts more in yaw** than all three IDM models with either reader, although it plans better.
+- **Rule fixed on 2026-12-19 before seeds 1 and 2 were scored:** an arm's drift is "worse" if all three of its seeds are above the highest baseline seed. An arm that plans better but drifts worse is reported as "plans better, dreams worse on expert clips: not a win under the project's rule", and goes to Caleb.
+- One training seed per square-trained model. Nothing here shows why IDM + square plans better.
+
+Numbers: `eval/diag/ddrift/` (swap, lossy, probes_both, offset, constant). Scripts: `scripts/diag/ddrift_*.py`, `dream_offset.py`.
 
 ## The progress block (3 seeds, 2026-12-19): the first seed's lead did not hold up
 

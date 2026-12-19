@@ -28,17 +28,45 @@ def encode(a):
     cfg.data.dataset.name = str(a.h5)
     val = ev.val_episodes(load_dataset(cfg), cfg)  # eval_run.py's probe episodes
     eps = np.sort(np.random.default_rng(cfg.data_seed + 3).choice(val, size=min(a.episodes, len(val)), replace=False))
+    # the frames are read once and kept (1.5 GB): unpacking them from the recording is the slow part
+    import h5py
+    import hdf5plugin  # noqa: F401
+    from jepa_research.data import prepare_pixels
+
+    with h5py.File(a.h5, "r") as f:
+        lens, offs = f["ep_len"][:], f["ep_offset"][:]
+        steps = [np.arange(0, lens[e], a.stride) for e in eps]
+        rows = np.concatenate([offs[e] + t for e, t in zip(eps, steps)])
+        episode = np.concatenate([np.full(len(t), e) for e, t in zip(eps, steps)])
+        step = np.concatenate(steps)
+        cols = {k: f[c][:][rows] for k, c in (("obs", "observation"), ("cube_pos", "privileged_block_0_pos"), ("cube_yaw", "privileged_block_0_yaw"))}
+        frames = np.empty((len(rows), *f["pixels"].shape[1:]), np.uint8)
+        for i in range(0, len(rows), 256):
+            frames[i:i + 256] = f["pixels"][rows[i:i + 256]]
+    print("[notes] frames read", frames.shape, flush=True)
+    xy, rgb = np.zeros((len(rows), 2), np.float32), np.zeros((len(rows), 3), np.float32)
+    painted = frames.copy()
+    for e in eps:
+        m = episode == e
+        painted[m], xy[m], rgb[m] = sq.apply(painted[m], int(e), step[m])
+
+    @torch.no_grad()
+    def notes(model, x, size):
+        out = []
+        for i in range(0, len(x), 256):
+            t = prepare_pixels(torch.from_numpy(x[i:i + 256]).to("cuda").permute(0, 3, 1, 2), size)
+            out.append(model.encode({"pixels": t[:, None]})["emb"][:, 0].float().cpu().numpy())
+        return np.concatenate(out)
+
     for run in a.runs:
         c = OmegaConf.load(run / "config.yaml")
         if c.data_seed != cfg.data_seed:
             sys.exit(f"{run.name}: another data_seed, its held-out episodes differ")
         model, _ = ev.load_model(str(ev.pick_checkpoint(run)), torch.device("cuda"))
-        clean = ev.encode_frames_h5(model, a.h5, eps, a.stride, c.img_size, "cuda")
-        square = ev.encode_frames_h5(model, a.h5, eps, a.stride, c.img_size, "cuda", distractor=sq)
-        np.savez_compressed(a.out / f"{run.name}.npz", clean=clean["z"], square=square["z"], episode=clean["episode"],
-                            obs=clean["observation"], cube_pos=clean["privileged_block_0_pos"],
-                            cube_yaw=clean["privileged_block_0_yaw"], xy=square["distractor_xy"], rgb=square["distractor_rgb"])
-        print("[notes]", run.name, clean["z"].shape, flush=True)
+        clean = notes(model, frames, c.img_size)
+        square = notes(model, painted, c.img_size)
+        np.savez_compressed(a.out / f"{run.name}.npz", clean=clean, square=square, episode=episode, xy=xy, rgb=rgb, **cols)
+        print("[notes]", run.name, clean.shape, flush=True)
 
 
 def spectrum(z):
@@ -58,6 +86,26 @@ def explained(x, z, ep, folds=5):
         res[te] = ((z[te] - LinearRegression().fit(x[tr], z[tr]).predict(x[te])) ** 2).sum(1)
         base[te] = ((z[te] - z[tr].mean(0)) ** 2).sum(1)
     return 1 - res.sum() / base.sum()
+
+
+def colour_curved(rgb, z, ep, folds=5):
+    """Share of the note's variance that ANY smooth map of the colour predicts (RBF kernel ridge, held out by episode). The
+    colour is constant within an episode, so the fit is on episode means; the rest of the variance it cannot explain."""
+    from sklearn.kernel_ridge import KernelRidge
+    from sklearn.model_selection import GridSearchCV, KFold
+
+    _, first, i, n = np.unique(ep, return_index=True, return_inverse=True, return_counts=True)
+    x = rgb[first]
+    x = (x - x.mean(0)) / x.std(0)
+    mean = np.stack([np.bincount(i, z[:, k]) for k in range(z.shape[1])], 1) / n[:, None]
+    res = base = 0.0
+    for tr, te in KFold(folds, shuffle=True, random_state=0).split(x):
+        mu = mean[tr].mean(0)
+        g = GridSearchCV(KernelRidge(kernel="rbf"), {"gamma": [.03, .1, .3, 1, 3], "alpha": [.01, .1, 1, 10]}, cv=4)
+        g.fit(x[tr], mean[tr] - mu)
+        res += (n[te, None] * (mean[te] - mu - g.predict(x[te])) ** 2).sum()
+        base += (n[te, None] * (mean[te] - mu) ** 2).sum()
+    return (1 - res / base) * between(z, ep)
 
 
 def between(z, ep):
@@ -84,11 +132,15 @@ def one(d):
         out[f"{name}/state_explains"] = explained(state, z, ep)
     out["square/colour_explains"] = explained(rgb, s, ep)
     out["square/place_explains"] = explained(xy, s, ep)
+    out["square/colour_explains, curved"] = colour_curved(rgb, s, ep)
+    out["clean/colour_explains, curved (chance level)"] = colour_curved(rgb, c, ep)
     out["clean/colour_explains (chance level)"] = explained(rgb, c, ep)
     # paired: what painting the square does to the note of the SAME frame, against the clean note's variance
     diff = s - c
     out["paired/shift_over_clean_var"] = (diff ** 2).sum(1).mean() / c.var(0).sum()
     out["paired/shift_varying_over_clean_var"] = diff.var(0).sum() / c.var(0).sum()
+    out["paired/shift_between_episode_share"] = between(diff, ep)
+    out["paired/shift_colour_explains, curved"] = colour_curved(rgb, diff, ep)
     out["paired/shift_colour_explains"] = explained(rgb, diff, ep)
     out["paired/shift_place_explains"] = explained(xy, diff, ep)
     # the 3 note directions that follow the colour on square frames: what do they hold on clean frames?

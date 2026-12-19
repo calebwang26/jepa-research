@@ -67,6 +67,19 @@ def one(d, notes):
     shift = (square - clean).mean(0)  # what painting a square adds to the note, on average
     shift = shift / max(np.linalg.norm(shift), 1e-12)
     out = {}
+    # does a reader fitted on one kind of frame still read the cube on clean frames? (held out by episode: fit on 4/5, read 1/5)
+    from sklearn.model_selection import GroupKFold
+
+    truth = np.asarray(notes["cube_pos"]).reshape(len(clean), -1)[:, :3]
+    for w, z in (("clean", clean), ("square", square)):
+        miss = np.zeros(len(z))
+        size = np.zeros(len(z))
+        for tr, te in GroupKFold(5).split(z, groups=notes["episode"]):
+            r = StateReader(z[tr], notes["cube_pos"][tr], notes["cube_yaw"][tr])
+            miss[te] = 100 * np.linalg.norm(r(clean[te])[0] - truth[te], axis=-1)
+            size[te] = np.linalg.norm(r.ridge.coef_[:3] / r.scaler.scale_) * 100
+        out[f"reader fitted on {w} frames: error on real clean notes, cm"] = miss.mean()
+        out[f"reader fitted on {w} frames: cm per unit of note (weight norm)"] = size.mean()
 
     def drift(read, pred, real):
         (p, y), (q, v) = read(pred), read(real)
