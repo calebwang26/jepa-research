@@ -48,4 +48,13 @@ for name, m in G.items():
     for tag in ("imagined", "real"): print(f"[grasp]    {tag:8s}", {k: round(v, 2) for k, v in r[tag].items()})
 res["start_contact_reader_auc_on_plan1_z0"] = float(roc_auc_score(c0[p1], C.decision_function(T(d["z0"][p1])))); print("[grasp] contact read from the start note, AUC vs truth:", round(res["start_contact_reader_auc_on_plan1_z0"], 3))
 x = C.decision_function(T(d["z0"][p1])); y = ~cut[p1]; print("[grasp] AUC of 'start note says no contact' for plan-1 failure, all:", round(roc_auc_score(y, -x), 3))
+# a second, non-linear reader: where the two disagree, neither can be trusted
+from sklearn.neural_network import MLPRegressor
+Y = np.c_[cube, ee]; ym, ys = Y[~test].mean(0), Y[~test].std(0)
+M = MLPRegressor(hidden_layer_sizes=(256,), alpha=1e-2, early_stopping=True, max_iter=200, random_state=0).fit(T(X[~test]), (Y[~test] - ym) / ys)
+rd = lambda m, Z: (m.predict(T(Z.reshape(-1, Z.shape[-1]))) * (ys if m is M else 1) + (ym if m is M else 0)).reshape(*Z.shape[:-1], 6)
+PM = rd(M, X[test]); acc["mlp_cube_err_cm_median"], acc["mlp_gripper_err_cm_median"] = (float(np.median(np.linalg.norm(PM[:, i:i + 3] - Y[test][:, i:i + 3], axis=1))) for i in (0, 3))
+np.savez(OUT.replace(".json", "_readings.npz"), row=rows, plan1=p1, arrives=cut, arrived_before=arr, contact_start=c0,
+         real=rd(R, Zr), imag=rd(R, Zi), goal=rd(R, d["zg"]), real_mlp=rd(M, Zr), imag_mlp=rd(M, Zi), goal_mlp=rd(M, d["zg"]))
+print("[grasp] mlp reader:", round(acc["mlp_cube_err_cm_median"], 2), round(acc["mlp_gripper_err_cm_median"], 2))
 res["auc_no_contact_note_for_failure_all"] = float(roc_auc_score(y, -x)); json.dump(res, open(OUT, "w"), indent=1)

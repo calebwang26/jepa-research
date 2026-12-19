@@ -5,7 +5,9 @@
   "gripper_err_cm_median": 0.5342619946335929,
   "contact_auc": 0.9989240583535988,
   "contact_acc": 0.9856910569105691,
-  "contact_base_rate": 0.40520325203252033
+  "contact_base_rate": 0.40520325203252033,
+  "mlp_cube_err_cm_median": 0.7586712543919438,
+  "mlp_gripper_err_cm_median": 0.6448404448091261
  },
  "groups": {
   "plan 1 arrives, contact at start": {
