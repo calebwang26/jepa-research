@@ -195,8 +195,9 @@ def start_rows(rows_ep, step_idx, num_eval: int, seed: int, goal_offset: int = G
     return np.sort(valid[g.choice(len(valid) - 1, size=num_eval, replace=False)])
 
 
-def planning_episodes(h5_path, num_eval: int = 200, seed: int = 42, goal_offset: int = GOAL_OFFSET) -> np.ndarray:
-    """Episode ids (rows of ep_len/ep_offset) of the planner's start states, read from the recording."""
+def planning_starts(h5_path, num_eval: int = 200, seed: int = 42, goal_offset: int = GOAL_OFFSET) -> tuple:
+    """(recording rows, episode ids) of the planner's start states, read from the recording; episode ids
+    are rows of ep_len/ep_offset."""
     import h5py
     import hdf5plugin  # noqa: F401
 
@@ -210,7 +211,13 @@ def planning_episodes(h5_path, num_eval: int = 200, seed: int = 42, goal_offset:
         else:  # a recording without the columns (tests): derive them
             rows_ep = np.repeat(np.arange(len(lens)), lens)
             step = np.concatenate([np.arange(n) for n in lens])
-    return np.unique(rows_ep[start_rows(rows_ep, step, num_eval, seed, goal_offset)])
+    rows = start_rows(rows_ep, step, num_eval, seed, goal_offset)
+    return rows, rows_ep[rows]
+
+
+def planning_episodes(h5_path, num_eval: int = 200, seed: int = 42, goal_offset: int = GOAL_OFFSET) -> np.ndarray:
+    """The distinct episodes the planner starts from."""
+    return np.unique(planning_starts(h5_path, num_eval, seed, goal_offset)[1])
 
 
 def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 25,

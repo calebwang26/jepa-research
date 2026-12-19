@@ -42,7 +42,7 @@ Plain-language intuition for each:
 - **Distance for knn: L2 on the raw notes** (cosine available with `--metric cosine`). SIGReg makes the notes roughly an isotropic Gaussian, so the length of a note carries information that cosine would throw away; and the drift measure and the planner's cost are both L2.
 - **Default strengths:** knn α = 0.3 (small on purpose, see pitfalls), dae α = 0.5, resid α = 1.0 (it was trained to predict the exact error, so its natural scale is 1). All can be changed at eval time with `--snap-alpha`.
 - **Bank:** 50k notes, every 5th frame (one model step) of random training episodes.
-- **resid is trained in two rounds.** Round 1 learns from the plain predictor's rollouts. Round 2 rolls out again *with* the round-1 corrector feeding corrected notes back, so it also learns from the situations it will actually be in at eval time (the idea behind DAgger). Rollouts are 5 steps long, the planner's horizon.
+- **resid is trained in two rounds.** Round 1 learns from the plain predictor's rollouts. Round 2 rolls out again *with* the round-1 corrector feeding corrected notes back, so it also learns from the situations it will actually be in at eval time (the idea behind DAgger). Rollouts are 5 steps long, the planner's horizon. Each clip is rolled out twice: **from 1 real note**, because the planner only sees the current frame, and **from 3 real notes** (the model's history), because that is how our drift measure starts. The predictor makes different mistakes in the two cases, and the corrector is used in both.
 - **Only the last time position of a prediction is cleaned.** Every imagined step (our drift measure `evaluation.open_loop`, LeWM's planner `JEPA.rollout` called by the CEM solver through `get_cost`) goes through `model.predict` and keeps only its last position. Wrapping `predict` is therefore the one place every imagined step passes. The wrapper lives on the model instance, not as a submodule, so `state_dict` and saved weights are unchanged.
 - **`--snap-every m`** cleans only every m-th imagined step (a new rollout is detected automatically), in case cleaning every step is too strong.
 - **Untrained = identity:** the networks' last layers start at zero, and α = 0 returns the note unchanged. The tests check α = 0 reproduces the plain eval number for number.
@@ -52,12 +52,26 @@ Plain-language intuition for each:
 The clean-ups never see an episode the eval scores:
 - **Held-out episodes** (probes, both drift measures) come from the run's validation split. The fit uses the training split of the same split logic (same `data_seed`).
 - **Planning episodes** are sampled by LeWM's eval from *all* episodes. The fit recomputes those 200 start episodes (same seed, `cube_planning.planning_episodes`, a pure function shared with the planner and tested equal to the old code) and leaves them out too.
-- The fit saves the list of episodes it used in `<kind>.json`. `eval_run.py` refuses to score if any of them is a held-out or planning episode, and checks the planner's actual episodes again after planning.
+- The fit saves the list of episodes it used in `<kind>.json`. `eval_run.py` refuses to score if any of them is a held-out or planning episode (also in a call that skips planning), and checks the planner's actual episodes again after planning.
+- **No record, no score.** If the `.json` is missing, incomplete, or belongs to another `.pt` (it stores the `.pt`'s hash), the eval stops with an error and writes nothing. Always copy the two files together.
+- **Same recording.** An episode number only means something within one recording. The fit stores which recording its numbers came from (path, size, date, and a hash of the episode table plus a sample of actions), and the eval refuses another one. A copied or re-chunked file keeps the same hash and is accepted.
+
+## Choosing settings: the dev split
+
+α, k, `--snap-every` and the kind of clean-up can all be changed at scoring time. Trying several and keeping the one that plans best on the 200 episodes we report would be tuning on the test: with enough tries something looks good by luck. So:
+
+1. **Choose on the dev split:** the 400 extra starts of a 600-start planning pass (positions 200-599 of the pass, `eval_run.py --plan-extra 400`). Compare settings there only.
+2. **Report on the first 200 starts,** with the one setting chosen in step 1, for every seed. Do not go back and change it after seeing these numbers.
+3. **Write down both** in the Result section: the settings tried, the dev scores, and the setting chosen.
+
+The default settings (listed above under "Choices made") were fixed before any score existed, so reporting them on the first 200 needs no dev pass. Dream drift has no dev split: it is measured on the held-out clips for every setting, so do not choose a setting by its reported drift either.
+
+**This needs PR #68.** `--plan-extra` is on `p6/eval` and not on main yet, so until #68 merges only the default settings may be reported. When it merges, the fit and the leak check here must also leave out the 400 extra starts: they are drawn separately from the first 200 (`run_planning(extra_eval=400)`), so `snapback_fit.py --plan-episodes 600` does not cover them. Until that is added, a 600-start eval stops at the check after planning if the fit used one of those episodes. A clean-up fitted before then has to be refitted.
 
 ## How it is measured
 
-Run the eval twice on the same checkpoint: plain, and with `--snapback`. The snap-back eval goes to its own folder, `<run>-snap<kind><α·100>` (e.g. `cube-sigreg-idm-s2-snapknn30`, `-snapdae50`, `-snapresid100`, `-snapknn30e2` for every 2nd step). Its metric names are the usual ones (`drift/`, `pdrift/`, `plan/`), so `summary.md` shows plain, knn, dae and resid side by side in the "Runs derived from ..." table, together with:
-- **The drift rule against the plain eval** (same checkpoint and same planning episodes, both checked): a clean-up that makes dreams drift further has not won, whatever it does to planning. `eval_run.py` also prints this and stores it in `metrics.json` under `snapback.vs_source`.
+Run the eval twice on the same checkpoint: plain, and with `--snapback`. The snap-back eval goes to its own folder, `<run>-snap<kind><α·100>` (e.g. `cube-sigreg-idm-s2-snapknn30`, `-snapdae50`, `-snapresid100`, `-snapknn30e2` for every 2nd step, `-snapknn30k1` for another k than 8, `-snapknn30cos` for cosine). One folder holds one set of settings: a later call with another α, k, metric, step count, fit, drift setting or planning setting is refused instead of merged in. Its metric names are the usual ones (`drift/`, `pdrift/`, `plan/`), so `summary.md` shows plain, knn, dae and resid side by side in the "Runs derived from ..." table, together with:
+- **The drift rule against the plain eval** (same checkpoint, same drift clips and settings, same planning episodes and settings: on any mismatch `eval_run.py` stops without writing a score, and the summary prints no verdict): a clean-up that makes dreams drift further has not won, whatever it does to planning. `eval_run.py` also prints this and stores it in `metrics.json` under `snapback.vs_source`.
 - **Diagnostics** (`snapdiag/...`):
   - `snapdiag/drift/k*/bank_dist_{real,raw,snap}`: how far notes sit from their nearest real notes, for real future notes, the plain imagination and the snapped imagination. Real notes give the floor.
   - `snapdiag/drift/k*/spread_{real,raw,snap}`: how spread out those notes are across clips. If snap-back collapsed every dream onto a few common states, the distance would drop but so would the spread.

@@ -17,7 +17,9 @@ frozen and never changed.
              --bank-size notes. knn uses it directly; dae trains a small denoiser on it.
   resid      the bank too (for diagnostics), plus --resid-clips training clips of
              history + --resid-k frames: the frozen predictor rolls --resid-k steps on its own
-             guesses and the corrector learns its error at each step. --resid-rounds 2 adds a
+             guesses and the corrector learns its error at each step. Each clip is rolled out
+             twice, from 1 real note (the planner sees only the current frame) and from
+             history real notes (our drift measure). --resid-rounds 2 adds a
              second round in which the rollouts are fed the corrected notes (what it sees at eval).
 """
 from __future__ import annotations
@@ -49,7 +51,7 @@ def parse(argv=None):
     ap.add_argument("--out", help="artifact path (default: <run>/snapback/<kind>.pt)")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--alpha", type=float, help=f"default strength (defaults {sb.DEFAULT_ALPHA}); eval can override")
-    ap.add_argument("--k", type=int, default=8, help="nearest neighbours (knn clean-up and diagnostics)")
+    ap.add_argument("--k", type=int, default=sb.DEFAULT_K, help="nearest neighbours (knn clean-up and diagnostics)")
     ap.add_argument("--metric", choices=["l2", "cosine"], default="l2")
     ap.add_argument("--bank-size", type=int, default=50_000)
     ap.add_argument("--stride", type=int, default=5, help="every Nth frame of an episode (5 = one model step)")
@@ -124,7 +126,7 @@ def main(argv=None):
           flush=True)
     meta = {"run": str(run.resolve()), "checkpoint": str(Path(info["checkpoint"]).resolve()), "bank_episodes": len(bank_eps),
             "train_episodes": len(train_eps), "stride": a.stride, "seed": a.seed,
-            "excluded_planning": {"episodes": a.plan_episodes, "seed": a.plan_seed}}
+            "recording": sb.recording_identity(h5), "excluded_planning": {"episodes": a.plan_episodes, "seed": a.plan_seed}}
     fit_eps = set(int(e) for e in bank_eps)
     kw = {"k": a.k, "metric": a.metric}
 
@@ -152,6 +154,7 @@ def main(argv=None):
                                              shuffle=False, **lkw)
         snap = None
         X, Y, reports = [], [], []
+        starts = sorted({1, int(H)})  # real notes a rollout starts from: the planner's 1, the drift measure's H
         for rnd in range(a.resid_rounds):
             t1 = time.time()
             for batch in loader:
@@ -160,9 +163,10 @@ def main(argv=None):
                 act = torch.nan_to_num(batch["action"].to(device).float(), 0.0)
                 with torch.no_grad():
                     e = model.encode({"pixels": px, "action": act})
-                x, y = sb.resid_pairs(model, e["emb"], e["act_emb"], H, a.resid_k, snap)
-                X.append(x.cpu())
-                Y.append(y.cpu())
+                for start in starts:
+                    x, y = sb.resid_pairs(model, e["emb"], e["act_emb"], H, a.resid_k, snap, start=start)
+                    X.append(x.cpu())
+                    Y.append(y.cpu())
             Xc, Yc = torch.cat(X), torch.cat(Y)
             if snap is None:
                 snap = sb.ResidSnap(z, alpha, hidden=a.hidden, act_dim=Xc.shape[1] - 2 * z.shape[1], **kw)
@@ -174,7 +178,7 @@ def main(argv=None):
                   f"{r['val_err_sq_after']:.4f}", flush=True)
             reports.append(r)
         report = {f"round{i + 1}/{k}": v for i, r in enumerate(reports) for k, v in r.items()}
-        meta.update(resid_k=a.resid_k, resid_clips=int(len(idx)), resid_rounds=a.resid_rounds, epochs=a.epochs, lr=a.lr)
+        meta.update(resid_starts=starts, resid_k=a.resid_k, resid_clips=int(len(idx)), resid_rounds=a.resid_rounds, epochs=a.epochs, lr=a.lr)
 
     leak = fit_eps & (set(int(e) for e in held_out) | set(int(e) for e in plan_eps))
     if leak:  # cannot happen by construction; checked anyway

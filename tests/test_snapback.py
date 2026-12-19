@@ -112,6 +112,120 @@ def test_names():
     assert derived_label("snapknn30") == "snap-back knn α=0.30"
     assert derived_label("snapresid100e2") == "snap-back resid α=1.00, every 2 steps"
     assert derived_label("sleep") == "idm + sleep"
+    k1 = sb.KnnSnap(torch.zeros(3, D), alpha=0.3, k=1, metric="cosine")
+    assert sb.tag(k1, every=2) == "snapknn30k1cose2"
+    assert derived_label("snapknn30k1cose2") == "snap-back knn α=0.30, k=1, cosine, every 2 steps"
+    assert derived_label("snapdae50k4") == "snap-back dae α=0.50, k=4"
+
+
+def test_resid_pairs_start_from_one_note_like_the_planner(smoke_cfg, fake):
+    """start=1: the rollout LeWM's planner does from the current frame only; start=history: our open loop."""
+    model = tiny_model(smoke_cfg, fake)
+    H, k, B = 3, 4, 2
+    g = torch.Generator().manual_seed(0)
+    pixels, actions = torch.randn(B, H + k, 3, 56, 56, generator=g), torch.randn(B, H + k, 10, generator=g)
+    with torch.no_grad():
+        for p in (*model.predictor.parameters(), *model.action_encoder.parameters()):
+            p.add_(0.05 * torch.randn(p.shape, generator=g))  # a fresh predictor ignores its context
+        info = model.encode({"pixels": pixels, "action": actions})
+        emb, act = info["emb"], info["act_emb"]
+        preds = lambda x: x[:, :D_NOTE].reshape(k, B, D_NOTE).transpose(0, 1)  # noqa: E731
+        D_NOTE = emb.shape[-1]
+        x3, y3 = sb.resid_pairs(model, emb, act, H, k)
+        torch.testing.assert_close(preds(x3), ev.open_loop(model, emb, act, H, k).float())
+        x1, y1 = sb.resid_pairs(model, emb, act, H, k, start=1)
+        first = H - 1  # the one real frame
+        plan = model.rollout({"pixels": pixels[:, None, first : first + 1].clone()},
+                             actions[:, None, first : first + k].clone(), history_size=H)["predicted_emb"][:, 0]
+        torch.testing.assert_close(preds(x1), plan[:, 1:].float(), rtol=1e-4, atol=1e-4)
+    assert not torch.allclose(x1[:, :D_NOTE], x3[:, :D_NOTE])
+    torch.testing.assert_close(x1[:, :D_NOTE] + y1, x3[:, :D_NOTE] + y3)  # same real frames as targets
+    with pytest.raises(ValueError, match="start must be"):
+        sb.resid_pairs(model, emb, act, H, k, start=0)
+
+
+# ----------------------------------------------------------------------------- what a score may be trusted with
+
+
+def good_record(tmp_path):
+    return sb.save(sb.KnnSnap(torch.zeros(3, D), 0.3), tmp_path / "fit" / "knn.pt",
+                   {"checkpoint": "/c.pt", "fit_episodes": [1, 2], "recording": {"path": "/a.h5", "index_sha256": "x"}})
+
+
+def test_fit_record_is_required_complete_and_the_fits_own(tmp_path):
+    path = good_record(tmp_path)
+    rec = sb.read_fit_record(path)
+    assert rec["fit_episodes"] == [1, 2]
+    js = path.with_suffix(".json")
+    for key in ("checkpoint", "fit_episodes", "recording", "pt_sha256"):
+        for broken in ({k: v for k, v in rec.items() if k != key}, {**rec, key: type(rec[key])()}):  # missing, empty
+            js.write_text(json.dumps(broken))
+            with pytest.raises(ValueError, match=f"lacks {key}"):
+                sb.read_fit_record(path)
+    js.write_text(json.dumps({**rec, "pt_sha256": "0" * 64}))
+    with pytest.raises(ValueError, match="belongs to another fit"):
+        sb.read_fit_record(path)
+    js.unlink()
+    with pytest.raises(ValueError, match="no fit record"):
+        sb.read_fit_record(path)
+
+
+def test_recording_identity_survives_copies_and_tells_recordings_apart(tmp_path):
+    import shutil
+
+    from test_eval import make_cube_like_h5
+
+    a = make_cube_like_h5(tmp_path / "a.h5")
+    other = make_cube_like_h5(tmp_path / "b.h5", seed=1)  # same number and length of episodes
+    shutil.copy(a, tmp_path / "copy.h5")
+    ia, ic, ib = (sb.recording_identity(p) for p in (a, tmp_path / "copy.h5", other))
+    assert ia["index_sha256"] == ic["index_sha256"] != ib["index_sha256"]
+    assert ia["size"] == a.stat().st_size and ia["path"] == str(a.resolve()) and ia["episodes"] == 12
+    sb.check_recording({"recording": ia}, ic)
+    with pytest.raises(ValueError, match="another recording"):
+        sb.check_recording({"recording": ia}, ib)
+
+
+def eval_result(**over):
+    r = {"checkpoint": "/c.pt", "drift_clips": 16, "state_drift_episodes": [3, 4],
+         "metrics": {"drift/k1/model": 0.2, "drift/k2/model": 0.3, "drift/k1/copy_last": 0.5,
+                     "pdrift/k1/pos_cm/reader": 1.0, "plan/all/success": 0.8}}
+    return {**r, **over}
+
+
+def test_comparison_refuses_anything_but_like_with_like():
+    plain = eval_result()
+    m = plain["metrics"]
+    assert sb.comparison_problems(plain, eval_result(), [1, 2], [1, 2]) == []
+    assert sb.comparison_problems(plain, eval_result(), None, [1, 2]) == []  # the plain eval has no planning
+    bad = lambda snap, *rows, src=plain: "; ".join(sb.comparison_problems(src, snap, *rows))  # noqa: E731
+    assert "checkpoint" in bad(eval_result(checkpoint="/d.pt"))
+    assert "planning episodes" in bad(eval_result(), [1, 2], [1, 3])
+    assert "drift horizons: 2 vs 1" in bad(eval_result(metrics={"drift/k1/model": 0.2}))
+    assert "drift_clips: 16 vs 8" in bad(eval_result(drift_clips=8))
+    assert "state_drift_episodes" in bad(eval_result(state_drift_episodes=[3, 5]))
+    # an old plain eval without recorded settings: numbers that cannot depend on the predictor give it away
+    assert "drift clips: drift/k1/copy_last" in bad(eval_result(metrics={**m, "drift/k1/copy_last": 0.52}))
+    assert "pos_cm/reader" in bad(eval_result(metrics={**m, "pdrift/k1/pos_cm/reader": 1.1}))
+    assert bad(eval_result(metrics={**m, "drift/k1/model": 0.1})) == ""  # this is what snap-back may change
+    for part in ("drift_settings", "plan_settings"):
+        assert part in bad(eval_result(**{part: {"clips": 8}}), src=eval_result(**{part: {"clips": 16}}))
+    assert "itself used snap-back" in bad(eval_result(), src=eval_result(snapback={}))
+
+
+def test_summary_gives_no_verdict_on_a_mismatch_and_leaves_sleep_tables_alone():
+    from eval_summary import derived_runs, snap_line
+
+    good = {**eval_result(), "metrics": {**eval_result()["metrics"], "pdrift/k1/pos_self_cm/model": 1.0}}
+    assert "ok by the drift rule" in snap_line(good, good)
+    line = snap_line(good, {**good, "drift_clips": 8})
+    assert "**CHECK FAILED**, no verdict" in line and "ok by" not in line
+    m = {"drift/k1/model": 0.1, "drift/k5/model": 0.2, "drift/k10/model": 0.3}
+    run = lambda name: {"name": name, "metrics": m, "checkpoint": "/c.pt"}  # noqa: E731
+    table = lambda *kids: "\n".join(derived_runs({n: [run(n)] for n in ("idm-s0", *kids)}))  # noqa: E731
+    sleep, snap = table("idm-s0-sleep", "idm-s0-nap"), table("idm-s0-sleep", "idm-s0-snapknn30")
+    assert "| drift/k10/model |" in sleep and "drift/k1/" not in sleep and "drift/k5/" not in sleep
+    assert "| drift/k1/model |" in snap and "| drift/k5/model |" in snap
 
 
 # ----------------------------------------------------------------------------- the hook
@@ -272,15 +386,17 @@ def test_fit_and_eval_end_to_end(smoke_cfg, tmp_path):
 
     out = tmp_path / "eval"
     base = [sys.executable, str(REPO_ROOT / "scripts/eval_run.py"), "--run", str(run), "--out", str(out),
-            "--skip-planning", "--probe-episodes", "4", "--probe-stride", "3", "--probe-readers", "none",
+            "--plan-episodes", "8", "--probe-episodes", "4", "--probe-stride", "3", "--probe-readers", "none",
             "--drift-clips", "16", "--drift-k", "3", "--drift-batch", "8", "--device", "cpu"]
 
     def ev_run(*extra):
-        res = subprocess.run([*base, *extra], capture_output=True, text=True, cwd=REPO_ROOT)
+        res = subprocess.run([*base, "--skip-planning", *extra], capture_output=True, text=True, cwd=REPO_ROOT)
         assert res.returncode == 0, res.stderr[-3000:]
 
-    def ev_fails(*extra, match):
-        res = subprocess.run([*base, *extra], capture_output=True, text=True, cwd=REPO_ROOT)
+    def ev_fails(*extra, match, plans=False):
+        """plans: this call would go on to plan (no simulator here: it must be refused before that)."""
+        res = subprocess.run([*base, *([] if plans else ["--skip-planning"]), *extra], capture_output=True, text=True,
+                             cwd=REPO_ROOT)
         assert res.returncode != 0 and match in res.stderr, res.stderr[-2000:]
 
     ev_fails("--snap-alpha", "0.3", match="need --snapback")
@@ -288,14 +404,25 @@ def test_fit_and_eval_end_to_end(smoke_cfg, tmp_path):
     ev_fails("--snapback", "knn", "--snap-every", "0", match="--snap-every must be")
     ev_fails("--snapback", "knn", "--skip-drift", match="nothing to measure")
     ev_fails("--snapback", "pca", match="must be one of")
-    # a clean-up fitted on episodes this eval scores is refused
-    leaky = json.loads((run / "snapback" / "knn.json").read_text())
-    leaky["fit_episodes"] = sorted(set(leaky["fit_episodes"]) | {int(sorted(val)[0])})
-    (tmp_path / "leaky.json").write_text(json.dumps(leaky))
     import shutil
 
+    # a .pt without its .json: nothing says what it was fitted on, so no score is written
     shutil.copy(run / "snapback" / "knn.pt", tmp_path / "leaky.pt")
-    ev_fails("--snapback", str(tmp_path / "leaky.pt"), "--name", "x-snapknn30", match="fitted on 1 episodes this eval scores")
+    leaky_args = ("--snapback", str(tmp_path / "leaky.pt"), "--name", "x-snapknn30")
+    ev_fails(*leaky_args, match="no fit record")
+    good = json.loads((run / "snapback" / "knn.json").read_text())
+    (tmp_path / "leaky.json").write_text(json.dumps({k: v for k, v in good.items() if k != "fit_episodes"}))
+    ev_fails(*leaky_args, match="lacks fit_episodes")
+    # a clean-up fitted on an episode this eval scores: held out (probes, drift), or a planning start,
+    # whether this call plans or leaves that to another one
+    for ep, plans in ((min(val - plan or val), False), (min(plan - val), True), (min(plan - val), False)):
+        (tmp_path / "leaky.json").write_text(json.dumps({**good, "fit_episodes": sorted({*good["fit_episodes"], ep})}))
+        ev_fails(*leaky_args, match="fitted on 1 episodes this eval scores", plans=plans)
+    assert not (out / "x-snapknn30" / "metrics.json").exists()
+    # fitted on another recording (same number and length of episodes, other content)
+    other = make_cube_like_h5(tmp_path / "other.h5", seed=1)
+    ev_fails("--snapback", "knn", "--h5", str(other), match="fitted on another recording")
+    assert good["recording"]["path"] == str(h5.resolve()) and good["recording"]["size"] == h5.stat().st_size
 
     ev_run()
     ev_run("--snapback", "knn", "--snap-alpha", "0")
@@ -331,6 +458,43 @@ def test_fit_and_eval_end_to_end(smoke_cfg, tmp_path):
     assert knn["snapback"]["vs_source"]["source"] == "cube-sigreg-idm-s2"
     assert knn["snapback"]["vs_source"]["same_checkpoint"] is True
     assert zero["snapback"]["vs_source"]["verdict"].startswith("ok by the drift rule")  # alpha 0: nothing changes
+
+    # one folder = one set of settings. Same settings: a later call merges and keeps the rest
+    knn_dir = out / "cube-sigreg-idm-s2-snapknn30"
+    ev_run("--snapback", "knn", "--skip-probes")
+    again = load(knn_dir.name)["metrics"]
+    assert "health/effective_rank" in again and again["drift/k3/model"] == pytest.approx(m["drift/k3/model"], rel=1e-6)
+    before = (knn_dir / "metrics.json").read_bytes()
+    ev_run("--snapback", "knn", "--snap-k", "1")  # other settings: their own folder
+    assert load("cube-sigreg-idm-s2-snapknn30k1")["snapback"]["settings"]["k"] == 1
+    same = ("--name", knn_dir.name)
+    ev_fails("--snapback", "knn", "--snap-k", "1", *same, match="k 8 there, 1 now")
+    ev_fails("--snapback", "knn", "--snap-alpha", "0.301", match="alpha 0.3 there, 0.301 now")  # same name, rounded
+    ev_fails("--snapback", "knn", "--drift-clips", "8", match="drift_settings: clips 16 vs 8")
+    ev_fails(*same, match="holds a snap-back eval")  # an eval without snap-back must not mix in either
+    ev_fails("--snapback", "knn", "--name", "cube-sigreg-idm-s2", match="where the eval without snap-back belongs")
+    snapback_fit.main([*common, "--kind", "knn", "--seed", "1", "--out", str(tmp_path / "refit.pt")])
+    ev_fails("--snapback", str(tmp_path / "refit.pt"), match="fit_sha256")  # another fit, same knobs
+    assert (knn_dir / "metrics.json").read_bytes() == before
+
+    # plain vs snap-back: refused, with nothing written, unless both score the same thing
+    new = ("--snapback", "knn", "--snap-alpha", "0.2")
+    gone = out / "cube-sigreg-idm-s2-snapknn20" / "metrics.json"
+    ev_fails(*new, "--drift-k", "2", match="drift_settings: k 3 vs 2")
+    ev_fails(*new, "--probe-stride", "4", match="drift_settings: probe_stride 3 vs 4")
+    pdir = out / "cube-sigreg-idm-s2"
+    saved = (pdir / "metrics.json").read_text()
+    old_plain = {k: v for k, v in json.loads(saved).items() if k != "drift_settings"}  # as evals made before this PR
+    (pdir / "metrics.json").write_text(json.dumps(old_plain))
+    ev_fails(*new, "--drift-k", "2", match="drift horizons: 3 vs 2")
+    (pdir / "metrics.json").write_text(json.dumps({**old_plain, "checkpoint": "/elsewhere/weights_epoch_9.pt"}))
+    ev_fails(*new, match="checkpoint: /elsewhere")
+    (pdir / "metrics.json").write_text(saved)
+    (pdir / "planning_episodes.csv").write_text("row,episode\n1,0\n2,0\n")
+    ev_fails(*new, match="not the same starts", plans=True)
+    assert not gone.exists()
+    ev_run(*new)  # without planning there is nothing to mismatch
+    assert gone.exists()
 
 
 def test_start_rows_is_lewms_sampling():

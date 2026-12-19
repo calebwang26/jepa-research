@@ -35,7 +35,9 @@ unchanged; detach() restores the original method.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import time
 from pathlib import Path
 
@@ -45,6 +47,7 @@ from torch import nn
 
 KINDS = ("knn", "dae", "resid")
 DEFAULT_ALPHA = {"knn": 0.3, "dae": 0.5, "resid": 1.0}
+DEFAULT_K = 8
 DAE_SIGMAS = (0.1, 0.2, 0.4, 0.8)  # noise sizes, as a fraction of each slot's spread
 
 
@@ -187,11 +190,13 @@ CLASSES = {"knn": KnnSnap, "dae": DaeSnap, "resid": ResidSnap}
 
 
 def save(snap: Snap, path: Path, meta: dict | None = None) -> Path:
-    """<path>.pt (weights + bank) and <path>.json (settings and fit report)."""
+    """<path>.pt (weights + bank) and <path>.json (settings, fit report, and the .pt's own hash: the
+    eval needs both files and checks they belong together)."""
     path = Path(path).with_suffix(".pt")
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"kind": snap.kind, "params": snap.params(), "state_dict": snap.state_dict()}, path)
-    info = {"kind": snap.kind, **snap.params(), "bank_size": int(len(snap.bank)), **(meta or {})}
+    info = {"kind": snap.kind, **snap.params(), "bank_size": int(len(snap.bank)), **(meta or {}),
+            "pt_sha256": file_sha256(path)}
     path.with_suffix(".json").write_text(json.dumps(info, indent=2, default=float))
     return path
 
@@ -227,10 +232,123 @@ def resolve(spec: str, run: str | Path | None) -> Path:
 
 
 def tag(snap: Snap, every: int = 1) -> str:
-    """Folder suffix for an eval with this clean-up, e.g. snapknn30 (alpha 0.30), snapdae50e2
-    (applied every 2nd step). Lower-case letters and digits only, so eval_summary.py's derived-run
-    table puts it next to its source run."""
-    return f"snap{snap.kind}{round(100 * snap.alpha)}" + (f"e{every}" if every > 1 else "")
+    """Folder suffix for an eval with this clean-up, e.g. snapknn30 (alpha 0.30), snapknn30k1 (1
+    neighbour; left out when it is the default 8), snapknn30cos (cosine), snapdae50e2 (applied every
+    2nd step). Lower-case letters and digits only, so eval_summary.py's derived-run table puts it
+    next to its source run. What the name cannot show (which fit, alpha beyond two decimals) is
+    caught by check_folder."""
+    return (f"snap{snap.kind}{round(100 * snap.alpha)}" + (f"k{snap.k}" if snap.k != DEFAULT_K else "")
+            + ("cos" if snap.metric == "cosine" else "") + (f"e{every}" if every > 1 else ""))
+
+
+# ----------------------------------------------------------------------------- what a score may be trusted with
+
+
+def file_sha256(path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def recording_identity(h5_path) -> dict:
+    """Which recording episode ids refer to. index_sha256 hashes the episode table plus the actions at
+    64 evenly spaced rows: a copied or re-chunked file keeps it, another recording does not, even one
+    with the same number and length of episodes. path, size and mtime are recorded for people to read."""
+    import h5py
+    import hdf5plugin  # noqa: F401
+
+    p = Path(h5_path).expanduser().resolve()
+    h = hashlib.sha256()
+    with h5py.File(p, "r") as f:
+        lens, offs = f["ep_len"][:].astype(np.int64), f["ep_offset"][:].astype(np.int64)
+        h.update(lens.tobytes())
+        h.update(offs.tobytes())
+        if "action" in f:
+            for i in np.unique(np.linspace(0, len(f["action"]) - 1, 64).astype(int)):
+                h.update(np.asarray(f["action"][int(i)], dtype=np.float32).tobytes())
+    st = p.stat()
+    return {"path": str(p), "size": st.st_size, "mtime": st.st_mtime, "episodes": len(lens),
+            "index_sha256": h.hexdigest()}
+
+
+def read_fit_record(pt_path) -> dict:
+    """The .json next to a clean-up's .pt. Without it nobody can tell which episodes, checkpoint or
+    recording the clean-up was fitted on, so a missing or incomplete one is an error, not a warning."""
+    pt, js = Path(pt_path), Path(pt_path).with_suffix(".json")
+    if not js.exists():
+        raise ValueError(f"no fit record {js} beside the clean-up: without it the leak and checkpoint checks cannot "
+                         "run. Copy it along with the .pt, or refit with scripts/snapback_fit.py")
+    rec = json.loads(js.read_text())
+    missing = [k for k in ("checkpoint", "fit_episodes", "recording", "pt_sha256") if not rec.get(k)]
+    if missing:
+        raise ValueError(f"the fit record {js} lacks {', '.join(missing)}: the leak and checkpoint checks cannot run. "
+                         "Refit with scripts/snapback_fit.py")
+    if rec["pt_sha256"] != file_sha256(pt):
+        raise ValueError(f"the fit record {js} belongs to another fit than {pt} (hashes differ): refit, or copy both")
+    return rec
+
+
+def check_recording(fitted: dict, here: dict) -> None:
+    """Episode ids mean nothing in another recording: the leak check would compare unrelated numbers."""
+    there = fitted["recording"]
+    if there.get("index_sha256") != here["index_sha256"]:
+        raise ValueError(f"the clean-up was fitted on another recording ({there.get('path')}) than this eval reads "
+                         f"({here['path']}): its episode ids do not match. Pass the same --h5, or refit on this one")
+
+
+def check_folder(prev: dict, new: dict, folder) -> None:
+    """Parts of an eval run in separate calls and merge into one metrics.json. Refuse when the numbers
+    already there (prev) were made with other settings than this call's (new), so that drift and
+    planning under one verdict always come from one clean-up. new holds only what this call measures."""
+    if "snapback" not in prev:
+        raise ValueError(f"{folder} holds an eval without snap-back: pick another --name or --out")
+    diff = [] if prev.get("checkpoint") == new.get("checkpoint") else ["checkpoint"]
+    a, b = prev["snapback"].get("settings") or {}, new["snapback"]["settings"]
+    diff += [f"{k} {a.get(k)} there, {b.get(k)} now" for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
+    for part in ("drift_settings", "plan_settings"):
+        if part in new and part in prev:
+            diff += _dict_diff(part, prev[part], new[part])
+    if diff:
+        raise ValueError(f"{folder} was scored with other settings ({'; '.join(diff)}): refusing to merge into it. "
+                         "Pick another --name or --out, or delete the folder")
+
+
+def _dict_diff(what: str, a: dict, b: dict) -> list[str]:
+    return [f"{what}: {k} {a.get(k)} vs {b.get(k)}" for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
+
+
+def comparison_problems(plain: dict, snap: dict, plain_rows=None, snap_rows=None) -> list[str]:
+    """Why a snap-back eval cannot be compared with this plain eval ([] = it can). Both are metrics.json
+    contents. A part only one of them has is not a problem (there is nothing to compare). Plain evals
+    made before settings were recorded are checked through what they did store: the horizons, the clip
+    counts and episodes, and numbers that do not depend on the predictor (copy-last, reader floor)."""
+    out = []
+    if "snapback" in plain:
+        out.append("the 'plain' eval itself used snap-back")
+    if plain.get("checkpoint") != snap.get("checkpoint"):
+        out.append(f"checkpoint: {plain.get('checkpoint')} vs {snap.get('checkpoint')}")
+    a, b = plain.get("metrics", {}), snap.get("metrics", {})
+    horizons = lambda m: {k for k in m if k.startswith("drift/k") and k.endswith("/model")}  # noqa: E731
+    for part in ("drift_settings", "plan_settings"):  # before any numbers exist: refuse early
+        if part in plain and part in snap:
+            out += _dict_diff(part, plain[part], snap[part])
+    if horizons(a) and horizons(b):
+        if horizons(a) != horizons(b):
+            out.append(f"drift horizons: {len(horizons(a))} vs {len(horizons(b))}")
+        for k in ("drift_clips", "state_drift_clips", "state_drift_episodes"):
+            if k in plain and k in snap and plain[k] != snap[k]:
+                out.append(f"{k}: " + (f"{plain[k]} vs {snap[k]}" if not isinstance(plain[k], list) else "different episodes"))
+        same = lambda k, tol: math.isclose(float(a[k]), float(b[k]), rel_tol=tol, abs_tol=1e-6)  # noqa: E731
+        moved = [k for k in sorted(set(a) & set(b))
+                 if (k.startswith("drift/") and k.endswith(("/copy_last", "/note_spread")) and not same(k, 1e-3))
+                 or (k.startswith("pdrift/") and k.endswith("/reader") and not same(k, 1e-2))]
+        if moved:
+            out.append(f"drift clips: {moved[0]} {a[moved[0]]:.4f} vs {b[moved[0]]:.4f} (does not depend on the predictor)")
+    if plain_rows is not None and snap_rows is not None and list(plain_rows) != list(snap_rows):
+        out.append(f"planning episodes: {len(plain_rows)} vs {len(snap_rows)} rows, not the same starts")
+    return out
 
 
 # ----------------------------------------------------------------------------- the generic hook
@@ -491,15 +609,21 @@ def fit_dae(bank: torch.Tensor, alpha: float, hidden=512, epochs=30, batch=1024,
 
 
 @torch.no_grad()
-def resid_pairs(model, emb: torch.Tensor, act_emb: torch.Tensor, history: int, k: int, snap: Snap | None = None):
+def resid_pairs(model, emb: torch.Tensor, act_emb: torch.Tensor, history: int, k: int, snap: Snap | None = None,
+                start: int | None = None):
     """Inputs (B*k, 2D+A) and targets (B*k, D) for the residual corrector from one batch of clips:
-    roll the frozen predictor k steps from `history` real notes (open loop, the planner's indexing),
-    each step's target = real next note - predicted note. With snap, the fed-back notes are the
+    roll the frozen predictor k steps from `start` real notes (default: `history`, as our drift measure;
+    1 = as the planner, which sees only the current frame) with a context of at most `history`; the
+    imagined frames are the same either way. Open loop, the planner's indexing: each step's target = real next note - predicted note. With snap, the fed-back notes are the
     corrected ones (what the corrector will see at eval time: a second, DAgger-style round)."""
-    notes, xs, ys = emb[:, :history], [], []
+    start = history if start is None else int(start)
+    if not 1 <= start <= history:
+        raise ValueError(f"start must be in 1..{history}, got {start}")
+    notes, xs, ys = emb[:, history - start : history], [], []
     for step in range(k):
         j = history + step
-        ctx, a = notes[:, -history:], act_emb[:, j - history : j]
+        ctx = notes[:, -history:]
+        a = act_emb[:, j - ctx.shape[1] : j]
         raw = model.predict(ctx, a)[:, -1]
         xs.append(ResidSnap.features(raw, ctx, a))
         ys.append(emb[:, j].float() - raw.float())

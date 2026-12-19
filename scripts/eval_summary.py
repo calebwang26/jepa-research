@@ -202,12 +202,14 @@ DERIVED_LABELS = {"sleep": "idm + sleep", "nap": "idm + nap"}
 
 
 def derived_label(kind: str) -> str:
-    """sleep -> 'idm + sleep'; snapknn30 -> 'snap-back knn α=0.30'; snapdae50e2 -> '... every 2nd step'."""
+    """sleep -> 'idm + sleep'; snapknn30 -> 'snap-back knn α=0.30'; snapknn30k1cose2 -> '... α=0.30, k=1,
+    cosine, every 2 steps'."""
     import re
-    m = re.match(r"^snap([a-z]+?)(\d+)(?:e(\d+))?$", kind)
+    m = re.match(r"^snap([a-z]+?)(\d+)(?:k(\d+))?(cos)?(?:e(\d+))?$", kind)
     if m:
-        every = f", every {m.group(3)} steps" if m.group(3) else ""
-        return f"snap-back {m.group(1)} α={int(m.group(2)) / 100:.2f}{every}"
+        more = (f", k={m.group(3)}" if m.group(3) else "") + (", cosine" if m.group(4) else "") \
+            + (f", every {m.group(5)} steps" if m.group(5) else "")
+        return f"snap-back {m.group(1)} α={int(m.group(2)) / 100:.2f}{more}"
     return DERIVED_LABELS.get(kind, kind)
 DERIVED_PLAN = [
     "plan/all/success", "plan/must_move/success", "plan/turn_needed/success",
@@ -237,12 +239,13 @@ def derived_runs(arms: dict) -> list[str]:
     for src, kids in groups.items():
         seed = kids[0][2]
         cols = [(src, f"{src} (source)")] + [(n, f"{derived_label(kind)} (seed {seed})") for n, kind, _ in kids]
-        how = ("predictor retrained (sleep/nap) or imagined notes cleaned up (snap-back)"
-               if any(kind.startswith("snap") for _, kind, _ in kids) else "predictor retrained")
+        snaps = any(kind.startswith("snap") for _, kind, _ in kids)
+        how = ("predictor retrained (sleep/nap) or imagined notes cleaned up (snap-back)" if snaps
+               else "predictor retrained")
         out += ["", f"## Runs derived from {src} (same encoder, {how})", "",
                 "| metric | " + " | ".join(label for _, label in cols) + " |", "|---|" + "---|" * len(cols)]
         rows = [k for k in DERIVED_PLAN] + [f"pdrift/k{k}/{q}/model" for q in ("pos_self_cm", "yaw_self_deg") for k in range(1, 11)] \
-            + ["pdrift/k10/pos_cm/model", "drift/k1/model", "drift/k5/model", "drift/k10/model"] \
+            + ["pdrift/k10/pos_cm/model", *(["drift/k1/model", "drift/k5/model"] if snaps else []), "drift/k10/model"] \
             + sorted({k for n, _ in cols for k in runs[n]["metrics"] if k.startswith("snapdiag/")
                       and ("/drift/" not in k or k.split("/")[2] in ("k1", "k5", "k10"))})
         for k in rows:
@@ -269,18 +272,17 @@ def derived_runs(arms: dict) -> list[str]:
 
 
 def snap_line(src: dict, kid: dict) -> str:
-    """I14 snap-back: the drift rule against the plain eval of the same checkpoint, on the same
-    planning episodes (both checked, since a mismatch makes the comparison meaningless)."""
-    from jepa_research.snapback import planning_rows, snap_verdict
+    """I14 snap-back: the drift rule against the plain eval of the same checkpoint, on the same drift
+    clips and planning episodes. All checked: a mismatch gets no verdict, as in eval_run.py (the plain
+    eval may have been made or redone after the snap-back one)."""
+    from jepa_research.snapback import comparison_problems, planning_rows, snap_verdict
 
+    a, b = (planning_rows(r["_dir"]) if "_dir" in r and "plan/all/success" in r["metrics"] else None for r in (src, kid))
+    bad = comparison_problems(src, kid, a, b)
+    if bad:
+        return f"drift rule vs the plain eval: **CHECK FAILED**, no verdict: {'; '.join(bad)}"
     v = snap_verdict(src["metrics"], kid["metrics"])
-    checks = []
-    if src.get("checkpoint") and kid.get("checkpoint") and src["checkpoint"] != kid["checkpoint"]:
-        checks.append("**CHECK FAILED**: different checkpoints")
-    if "_dir" in src and "_dir" in kid:
-        a, b = planning_rows(src["_dir"]), planning_rows(kid["_dir"])
-        if a is not None and b is not None:
-            checks.append("same planning episodes" if a == b else "**CHECK FAILED**: different planning episodes")
+    checks = ["same planning episodes"] if a is not None and b is not None else []
     deltas = ", ".join(f"{k} {x:+.3f}" for k, x in v.items() if isinstance(x, float))
     tag = v["verdict"] if v["verdict"].startswith("ok") or v["verdict"].startswith("no ") else f"**{v['verdict']}**"
     return f"drift rule vs the plain eval: {tag} ({deltas})" + (f"; {'; '.join(checks)}" if checks else "")
