@@ -5,7 +5,7 @@
                                        idm-s1 and idm-s2 were recorded; seed 0 is the one that suggested the result)
     pass_mark.py --practice random     I23, own plans against random ones: each idm seed's M1 against its own R (practice41).
                                        "Own plans matter" needs A and B (fixed before seeds 1 and 2 were recorded with random plans)
-    pass_mark.py --practice repaired51 (or repaired52)   I23b, the repaired form against its own control (510, 520). Fixed on 2026-12-19 14:45 UTC, before
+    pass_mark.py --practice repaired51 (or repaired52)   I23b, the repaired form against its own control (510, 520). Fixed on 2026-12-19 14:41 UTC, before
                                        M1b's 200 rows were known. Named in advance: "contact, turn" not behind the control (it was +3/-10 in the old form)
 A  seeds 1 and 2 alone (seed 0 picked the arm), each paired with the standard seed of the same number, pooled, exact two-sided sign test.
 B  all three seeds: per-seed difference, mean and 95% t-interval.
