@@ -343,3 +343,180 @@ def test_i16_fit_keeps_the_real_change_for_the_expert_skill(tmp_path):
         torch.testing.assert_close(p.change[4], ((c if p.U is None else c @ p.U) ** 2).mean(0))
         p.save(tmp_path / "p.pt")
         torch.testing.assert_close(P.Precision.load(tmp_path / "p.pt").change, p.change)
+
+
+# ----------------------------------------------------------------------------- selection and re-planning
+
+
+def toy_fit(D=40, n=8, **kw):
+    g = np.random.default_rng(0)
+    skill = np.linspace(-1, 1, D)
+    return {"U": None, "cut": np.arange(D) < n, "skill": skill, "err_mean": g.uniform(0.1, 5, D),
+            "expert_skill": g.permutation(skill), **kw}
+
+
+def test_every_condition_has_mean_weight_one_and_the_right_count():
+    f = toy_fit()
+    assert rf.condition_weights(f, "uniform") is None
+    for c in ("hard", "soft", "random", "anti", "expert", "expert_n"):
+        w = rf.condition_weights(f, c)
+        assert w.mean() == pytest.approx(1, abs=1e-5) and (w >= 0).all(), c
+    assert np.array_equal(rf.condition_weights(f, "hard") == 0, f["cut"])
+    assert np.array_equal(np.flatnonzero(rf.condition_weights(f, "anti") == 0), np.arange(32, 40))  # the fittest 8
+    r = [rf.condition_weights(f, "random", s) for s in (0, 0, 1)]
+    assert all((w == 0).sum() == 8 for w in r) and np.array_equal(r[0], r[1]) and not np.array_equal(r[0], r[2])
+    assert np.array_equal(rf.condition_weights(f, "expert") == 0, f["expert_skill"] <= 0)
+    assert (rf.condition_weights(f, "expert_n") == 0).sum() == 8
+    assert not (rf.random_cut(40, 5) & ~rf.random_cut(40, 9)).any()  # a larger count only adds
+    with pytest.raises(ValueError, match="needs I16's expert fit"):
+        rf.condition_weights({**f, "expert_skill": None}, "expert")
+    with pytest.raises(ValueError, match="nothing left"):
+        rf.mask_weights(np.ones(4, bool))
+
+
+def test_odd_cut_counts_need_a_look():
+    assert "fewer than 5" in rf.odd_cut(np.arange(40) < 4) and "more than half" in rf.odd_cut(np.arange(40) < 21)
+    assert rf.odd_cut(np.arange(40) < 5) is None and rf.odd_cut(np.arange(40) < 20) is None
+
+
+def test_generation_two_adds_to_the_cuts():
+    p = pairs()
+    rec = {**p, "zhat": p["zhat"][:, None], "z": p["z"][:, None]}
+    prev = np.arange(12) < 2
+    f = rf.fit_selection(rec, previous_cut=prev)
+    assert f["failing_now"].tolist() == [False] * 6 + [True] * 6 and np.array_equal(f["cut"], prev | f["failing_now"])
+
+
+def test_sign_test():
+    t = rf.sign_test([1, 1, 1, 1, 1, 1, 0], [0, 0, 0, 0, 0, 0, 0])
+    assert (t["won"], t["lost"]) == (6, 0) and t["p"] == pytest.approx(2 / 64)
+    assert rf.sign_test([1, 0], [1, 0])["p"] == 1.0
+    assert rf.sign_test([1, 1], [0, 0], [True, False])["won"] == 1
+
+
+def test_weighted_cost_in_a_basis():
+    from jepa_research.cube_planning import weighted_criterion
+
+    g = torch.Generator().manual_seed(0)
+    info = {"predicted_emb": torch.randn(1, 3, 4, 6, generator=g), "goal_emb": torch.randn(1, 3, 1, 6, generator=g)}
+    U = torch.linalg.qr(torch.randn(6, 6, generator=g))[0].numpy()
+    d = info["predicted_emb"][..., -1, :] - info["goal_emb"][..., -1, :]
+
+    def cost(*a):
+        m = torch.nn.Module()
+        weighted_criterion(m, *a)
+        return m.criterion(info)
+
+    w = np.array([0, 0, 1.5, 1.5, 1.5, 1.5], np.float32)
+    torch.testing.assert_close(cost(np.ones(6, np.float32), U), d.pow(2).sum(-1))  # a rotation alone changes nothing
+    torch.testing.assert_close(cost(w, U), ((d @ torch.from_numpy(U)) ** 2 * torch.from_numpy(w)).sum(-1))
+    torch.testing.assert_close(cost(w), (d ** 2 * torch.from_numpy(w)).sum(-1))
+    with pytest.raises(ValueError, match="cost_basis"):
+        cost(w, U[:3])
+
+
+def make_record(path, ckpt, h5, n_bad=20, gen=1, weights=None, episodes=None):
+    from jepa_research.cube_planning import planning_starts
+
+    d = rf.dev_positions(h5, 6, 40)
+    rows, eps = planning_starts(h5, 6, 42, extra=40)
+    pos = np.repeat(d["positions"], 2)
+    g = np.random.default_rng(gen)
+    z0, dz = g.normal(size=(len(pos), 192)), g.normal(size=(len(pos), 5, 192))
+    bad = np.where(np.arange(192) < n_bad, 3.0, 0.3)
+    z = z0[:, None] + dz
+    tr = sorted(set(eps[d["positions"]].tolist())) if episodes is None else episodes
+    rf.save_record(path, {"z0": z0.astype("f4"), "z": z.astype("f4"), "zhat": (z + bad * g.normal(size=z.shape)).astype("f4"),
+                          "episode": eps[pos], "plan": np.tile([0, 1], len(pos) // 2)},
+                   {"generation": gen, "cost_weights": weights, "policy": str(ckpt), "limit": 0, "test_rows": 6, "plan_seed": 42,
+                    "checkpoint_identity": P.checkpoint_identity(ckpt), "recording": P.recording_identity(h5),
+                    "train_episodes": tr, "train_episodes_sha256": P.episode_hash(tr)})
+    return path
+
+
+def test_fit_replan_and_generation_two_commands(cube, tmp_path, monkeypatch, capsys):
+    import reality_fitness as cli
+
+    from jepa_research import cube_planning
+
+    ckpt, h5 = cube
+    out, calls = tmp_path / "o", []
+    out.mkdir()
+
+    def fake(policy, num_eval, seed, batch, cache, only=None, **kw):
+        calls.append(kw)
+        rows, eps = cube_planning.planning_starts(h5, num_eval, seed)
+        n = num_eval
+        w = kw.get("cost_dim_weights")
+        ok = np.ones(n, bool) if w is not None and (w[:20] == 0).all() else np.arange(n) % 2 == 0
+        one = np.ones(n)
+        res = {"row": rows, "episode": eps, "start_step": one, "success": ok, "seconds": 1.0, "rel_yaw_deg": one,
+               "move_cm": 9 * one, "goal_yaw_change_deg": 60 * one, "final_yaw_err_deg": 5 * one, "final_dist_cm": one,
+               "pred_end_cost": one, "real_end_cost": 2 * one, "expert_rank": 0.5 * one,
+               "lifted_at_start": 0 * one, "contact_at_start": 0 * one}
+        return res if w is None else {**res, "pred_end_plain": 3 * one, "real_end_plain": 4 * one}
+
+    monkeypatch.setattr(cube_planning, "run_planning", fake)
+    monkeypatch.setattr(cube_planning, "summarize_audit", lambda res: {"plan/audit/expert_rank": 0.5})
+    prov = {"checkpoint_identity": P.checkpoint_identity(ckpt), "recording": P.recording_identity(h5),
+            "train_episodes": [0], "train_episodes_sha256": P.episode_hash([0])}
+    test_eps = set(cube_planning.planning_starts(h5, 6, 42)[1].tolist())
+    free = [e for e in range(40) if e not in test_eps][:3]
+    prov.update(train_episodes=free, train_episodes_sha256=P.episode_hash(free))
+    err = torch.full((5, 192), 0.5)
+    err[:, 100:110] = 2.0
+    P.Precision(err, provenance=prov, change=torch.ones(5, 192)).save(tmp_path / "static.pt")
+    rec = make_record(out / "record_g1.npz", ckpt, h5)
+    raw, pca = cli.main(["fit", "--record", str(rec), "--expert", str(tmp_path / "static.pt")])
+    assert "basis raw: the hard rule cuts 20 of 192" in capsys.readouterr().out
+    go = ["replan", "--policy", str(ckpt), "--h5", str(h5), "--out", str(out)]
+    d = cli.main([*go, "--fit", str(raw)])
+    assert [k.replace("g1_raw_", "") for k in d["runs"]] == ["uniform", "hard", "soft", "random0", "anti", "expert"]
+    # uniform goes through the planner with no weight argument at all: the protocol's own path
+    assert "cost_dim_weights" not in calls[0] and "cost_basis" not in calls[0] and calls[0]["seeding"] == "episode"
+    assert np.flatnonzero(calls[5]["cost_dim_weights"] == 0).tolist() == list(range(100, 110))
+    assert d["paired"]["g1_raw_hard vs uniform"]["all"]["won"] == 3 and "g1_raw_hard vs g1_raw_random0" in d["paired"]
+    assert (out / "planning_g1_raw_hard.csv").exists() and "end_plain/dream_wrong" in d["runs"]["g1_raw_hard"]["metrics"]
+    cli.main([*go, "--fit", str(raw)])
+    assert len(calls) == 6  # everything skipped
+    # the other basis shares uniform; a fit without an expert measurement cannot run `expert`
+    d = cli.main([*go, "--fit", str(pca), "--conditions", "uniform,hard,random", "--random-seeds", "2", "--allow-odd-cut"])
+    assert {"g1_pca_hard", "g1_pca_random0", "g1_pca_random1"} <= set(d["runs"]) and calls[-1]["cost_basis"].shape == (192, 192)
+    # generation 2: the record must have been planned with generation 1's hard weights
+    with pytest.raises(SystemExit, match="not planned with"):
+        cli.main(["fit", "--record", str(make_record(out / "bad.npz", ckpt, h5, gen=2, weights={"fit_sha256": "0"})),
+                  "--previous", str(raw)])
+    r2 = make_record(out / "record_g2_raw.npz", ckpt, h5, 25, gen=2, weights={"fit_sha256": P.file_sha256(raw)})
+    (f2,) = cli.main(["fit", "--record", str(r2), "--previous", str(raw)])
+    f, m = rf.load_fit(f2)
+    assert m["generation"] == 2 and f["cut"].sum() == 25 and f["expert_skill"] is not None
+    with pytest.raises(SystemExit, match="stops after generation 2"):
+        cli.main(["record", "--policy", str(ckpt), "--h5", str(h5), "--out", str(out), "--fit", str(f2)])
+
+
+def test_replan_refuses_leaks_other_checkpoints_and_odd_counts(cube, tmp_path, monkeypatch):
+    import reality_fitness as cli
+
+    from jepa_research import cube_planning
+
+    ckpt, h5 = cube
+    monkeypatch.setattr(cube_planning, "run_planning", lambda *a, **k: pytest.fail("planned anyway"))
+
+    def go(**kw):
+        raw = cli.main(["fit", "--record", str(make_record(tmp_path / "r.npz", ckpt, h5, **kw))])[0]
+        return ["replan", "--policy", str(ckpt), "--h5", str(h5), "--out", str(tmp_path / "x"), "--fit", str(raw)]
+
+    with pytest.raises(SystemExit, match="fewer than 5"):
+        cli.main(go(n_bad=3))
+    with pytest.raises(SystemExit, match="more than half"):
+        cli.main(go(n_bad=120))
+    leak = cube_planning.planning_starts(h5, 6, 42)[1][:1].tolist()
+    with pytest.raises(SystemExit, match="episode"):
+        cli.main([*go(episodes=leak), "--allow-odd-cut"])
+    args = go()
+    other = tmp_path / "other.pt"
+    sd = torch.load(ckpt, map_location="cpu", weights_only=False)
+    torch.save({"x": 1, "sd": sd} if not isinstance(sd, dict) else {**sd, "extra_": torch.zeros(1)}, other)
+    args[args.index("--policy") + 1] = str(other)
+    with pytest.raises(SystemExit, match="checkpoint"):
+        cli.main(args)

@@ -64,9 +64,7 @@ There are several knobs: fit mode (`static`/`head`), basis (`raw`/`pca`), head i
 
 `eval_run.py` writes this rule into `metrics.json` (`precision.protocol`) as a reminder. Nothing in the code can tell which rows a setting was chosen on, so keeping to it is up to whoever runs it.
 
-**Not possible yet: `--plan-extra` comes with PR #68** (`p6/eval`), which is not on main. Until it lands, don't pick a setting by its score: run the default (`static`, raw, `weighted`) on the 200 rows and report that. When it lands, this branch needs two changes before the dev split is usable:
-- **The fit must also exclude the episodes of rows 200–599.** Today it keeps out only the first 200 starts' episodes. The extra rows come from a separate random draw, so `--plan-episodes 600` does not cover them. Without this the dev scores would be on episodes the weights were fitted on.
-- The eval's leak check and the `--precision-only` check must cover the extra rows too.
+**When choosing a setting, fit with `--plan-extra 400` too**, so the episodes of rows 200–599 are also kept out of the fit. They come from a separate random draw, so `--plan-episodes 600` does not cover them. The eval's leak check and the `--precision-only` check cover the extra rows, so a fit made without it is refused on a 600-row pass.
 
 ## What has to be true for it to count
 

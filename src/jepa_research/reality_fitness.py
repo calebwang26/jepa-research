@@ -347,3 +347,98 @@ def spectrum_table(r: dict) -> str:
                         f"{x['worst25_overlap']:.0%}; expert skill<=0: {x['n_skill_le0']})" if "n_skill_le0" in x else ""))
         L.append(f"  HARD RULE (skill <= 0 in both episode halves) cuts {b['subsets']['all']['n_cut_both_halves']} of {D}")
     return "\n".join(L)
+
+
+# ----------------------------------------------------------------------------- selection: cost weights per condition
+
+CONDITIONS = ("uniform", "hard", "soft", "random", "anti", "expert", "expert_n")
+MIN_CUT = 5  # fewer cut directions than this, or more than half, and re-planning asks for an explicit override
+
+
+def mask_weights(cut) -> np.ndarray:
+    """0 on the cut directions, equal on the rest, mean 1."""
+    cut = np.asarray(cut, bool)
+    if cut.all():
+        raise ValueError("every direction is cut: nothing left to plan with")
+    return (~cut * (len(cut) / (~cut).sum())).astype(np.float32)
+
+
+def top_n(score, n: int) -> np.ndarray:
+    m = np.zeros(len(score), bool)
+    m[np.argsort(-np.asarray(score), kind="stable")[:n]] = True
+    return m
+
+
+def random_cut(D: int, n: int, seed: int = 0) -> np.ndarray:
+    """n random directions. The same seed with a larger n only adds directions (generation 2 nests)."""
+    m = np.zeros(D, bool)
+    m[np.random.default_rng([22, seed]).permutation(D)[:n]] = True
+    return m
+
+
+def odd_cut(cut) -> str | None:
+    """Why this count should not be re-planned without a look at it, or None."""
+    n, D = int(np.sum(cut)), len(cut)
+    if n < MIN_CUT:
+        return f"the hard rule cuts only {n} of {D} directions (fewer than {MIN_CUT}): hard, random and anti are all nearly uniform"
+    if n > D / 2:
+        return f"the hard rule cuts {n} of {D} directions (more than half)"
+    return None
+
+
+def condition_weights(fit: dict, name: str, seed: int = 0) -> np.ndarray | None:
+    """Goal-cost weights per direction, mean 1. None = the planner's own unmodified cost (uniform).
+      hard      cut what fails in both halves of the practice episodes
+      soft      I16's precision weights (1 / error, kept in [0.25, 4]) from the planner's plans
+      random    as many directions as hard, at random      anti      as many, the most skilful ones
+      expert    cut what has skill <= 0 on I16's expert clips (its own count)
+      expert_n  as many as hard, the least skilful on expert clips"""
+    cut, D = fit["cut"], len(fit["cut"])
+    if name == "uniform":
+        return None
+    if name == "hard":
+        return mask_weights(cut)
+    if name == "soft":
+        from .precision import EPS, normalised_weights
+
+        return normalised_weights(torch.from_numpy(np.asarray(fit["err_mean"], np.float32)) + EPS).numpy()
+    if name == "random":
+        return mask_weights(random_cut(D, int(cut.sum()), seed))
+    if name == "anti":
+        return mask_weights(top_n(fit["skill"], int(cut.sum())))
+    if name in ("expert", "expert_n"):
+        if fit.get("expert_skill") is None:
+            raise ValueError(f"condition {name} needs I16's expert fit: rerun fit with --expert / --expert-pca")
+        x = fit["expert_skill"]
+        return mask_weights(x <= 0 if name == "expert" else top_n(-x, int(cut.sum())))
+    raise ValueError(f"unknown condition {name!r}: {', '.join(CONDITIONS)}")
+
+
+def fit_selection(rec: dict, U=None, expert: dict | None = None, previous_cut=None) -> dict:
+    """What the re-planning needs, from the practice record at the planner's horizon. previous_cut: the
+    directions an earlier generation cut; they stay cut."""
+    _, err, chg = episode_sums(rec["zhat"][:, -1], rec["z"][:, -1], rec["z0"], rec["episode"], U)
+    new = cut_directions(err, chg)
+    cut = new if previous_cut is None else new | np.asarray(previous_cut, bool)
+    x = expert if expert is not None and expert.get("change") is not None else None
+    return {"U": U, "cut": cut, "failing_now": new, "skill": skill(err.sum(0), chg.sum(0)),
+            "err_mean": err.sum(0) / len(rec["z0"]), "expert_skill": None if x is None else skill(x["err"], x["change"])}
+
+
+def save_fit(path, fit: dict, meta: dict) -> None:
+    save_record(path, {k: v for k, v in fit.items() if v is not None}, meta)
+
+
+def load_fit(path) -> tuple[dict, dict]:
+    arrays, meta = load_record(path)
+    return {"U": None, "expert_skill": None, **arrays}, meta
+
+
+def sign_test(a, b, mask=None) -> dict:
+    """Paired: episodes a solved and b did not (won), the reverse (lost), exact two-sided sign test."""
+    from scipy.stats import binomtest
+
+    a, b = np.asarray(a, bool), np.asarray(b, bool)
+    m = np.ones(len(a), bool) if mask is None else np.asarray(mask, bool)
+    won, lost = int((a & ~b & m).sum()), int((b & ~a & m).sum())
+    return {"won": won, "lost": lost, "p": float(binomtest(won, won + lost).pvalue) if won + lost else 1.0}

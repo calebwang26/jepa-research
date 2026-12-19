@@ -480,7 +480,7 @@ def same_recording(fitted: dict | None, current: dict) -> str | None:
     return None
 
 
-def fit_data(cfg, context: int, horizon: int, plan_episodes: int = 200, plan_seed: int = 42):
+def fit_data(cfg, context: int, horizon: int, plan_episodes: int = 200, plan_seed: int = 42, plan_extra: int = 0):
     """Training and held-out clips of history_size + num_preds >= context + horizon frames.
 
     No leakage: nothing the precision is fitted on is ever scored.
@@ -497,7 +497,7 @@ def fit_data(cfg, context: int, horizon: int, plan_episodes: int = 200, plan_see
     from .evaluation import val_episodes
 
     held_out = val_episodes(load_dataset(cfg), cfg)
-    plan_eps = planning_episodes(Path(str(cfg.data.dataset.name)).expanduser(), plan_episodes, plan_seed)
+    plan_eps = planning_episodes(Path(str(cfg.data.dataset.name)).expanduser(), plan_episodes, plan_seed, extra=plan_extra)
     dcfg = cfg.copy()
     dcfg.num_preds = max(1, context + horizon - int(cfg.history_size))
     for block in ("streams.prog", "surprise"):  # plain clips: no later frame, no clip weights
@@ -560,7 +560,7 @@ def check_provenance(prov: dict | None, scored_episodes, checkpoint: dict, recor
 def fit_precision(run, mode: str = "static", horizon: int = 5, basis: str = "raw", head_input: str = "real",
                   context: int = PLANNER_CONTEXT, window: int = PLANNER_WINDOW, max_clips: int = 20000,
                   val_clips: int = 4096, steps: int = 2000, device=None, data=None, out=None, log=print,
-                  plan_episodes: int = 200, plan_seed: int = 42) -> Path:
+                  plan_episodes: int = 200, plan_seed: int = 42, plan_extra: int = 0) -> Path:
     """Fit on a finished run and save <run>/precision/<name>.pt + .json. data: a Data with
     .train/.val loaders (tests); default: the run's own recording."""
     from omegaconf import OmegaConf
@@ -587,12 +587,12 @@ def fit_precision(run, mode: str = "static", horizon: int = 5, basis: str = "raw
     if data is None:
         if cfg.get("surprise"):
             cfg.surprise.enabled = False  # as scripts/eval_run.py: clip weights only matter for training
-        data, train_eps, held_out, plan_eps = fit_data(cfg, context, horizon, plan_episodes, plan_seed)
+        data, train_eps, held_out, plan_eps = fit_data(cfg, context, horizon, plan_episodes, plan_seed, plan_extra)
         if len(train_eps) == 0:
             raise RuntimeError("no training episodes left to fit on after keeping out the held-out and planning ones")
         prov.update({"train_episodes": [int(e) for e in train_eps], "train_episodes_sha256": episode_hash(train_eps),
                      "heldout_episodes": [int(e) for e in held_out],
-                     "excluded_planning": {"plan_episodes": plan_episodes, "plan_seed": plan_seed,
+                     "excluded_planning": {"plan_episodes": plan_episodes, "plan_seed": plan_seed, "plan_extra": plan_extra,
                                            "episodes": [int(e) for e in plan_eps], "sha256": episode_hash(plan_eps)},
                      # the episode ids above are rows of THIS recording's ep_len/ep_offset
                      "recording": recording_identity(cfg.data.dataset.name)})
