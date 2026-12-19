@@ -114,6 +114,8 @@ score() {
   [ -n "$w" ] || { log "$run: DONE but no weights file"; return 1; }
   if q "test -f /scratch/jobs/$run.log && ! test -f /scratch/jobs/$run.exit && pgrep -f '[o]utputs/$run( |\$)' >/dev/null"; then
     log "$run: already scoring on the box (queue restarted), waiting for it"
+  elif q "[ \"\$(cat /scratch/jobs/$run.exit 2>/dev/null)\" = 0 ] && test -f /scratch/repo/$OUT/$run/metrics.json"; then
+    log "$run: finished on the box while the connection was down, collecting it"  # to force a rescore, delete its .exit on the box
   else
   log "$run: uploading $(basename "$w")"
   { r "rm -rf /scratch/outputs/$run && mkdir -p /scratch/outputs/$run/checkpoints /scratch/jobs" && \
