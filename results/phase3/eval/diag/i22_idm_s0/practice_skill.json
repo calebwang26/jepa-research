@@ -1,0 +1,85 @@
+{
+ "/Users/calebwang/jepa-eval-logs/i22/idm-s0/record_g1.npz": {
+  "policy": "/opt/dlami/nvme/outputs/cube-sigreg-idm-s0/checkpoints/weights_epoch_5.pt",
+  "plans": 788,
+  "first_plans": 394,
+  "yardstick": 40.39561458113046,
+  "skill": [
+   0.6304224680616533,
+   0.5803282048737531,
+   0.6793488374502603
+  ],
+  "skill_first_plans": [
+   0.8023073441491344,
+   0.7734464466661477,
+   0.8314949669852466
+  ],
+  "skill_by_block": [
+   0.7208350653116495,
+   0.7652816142315944,
+   0.739221177413462,
+   0.7248028405338103,
+   0.6304224680616533
+  ],
+  "first_plans_that_do_not_arrive": 95,
+  "false_arrivals": 86,
+  "false_arrival_share": 0.2182741116751269,
+  "groups": {
+   "contact, turn": {
+    "first_plans": 51,
+    "skill_first_plans": [
+     0.7407694767413402,
+     0.6547462677876564,
+     0.818995881060018
+    ],
+    "skill_all_plans": 0.5760690719308275,
+    "arrive": 28,
+    "false_arrivals": 14
+   },
+   "contact, no turn": {
+    "first_plans": 86,
+    "skill_first_plans": [
+     0.9046382255264074,
+     0.8593720287503359,
+     0.9344062681462704
+    ],
+    "skill_all_plans": 0.8126153006916248,
+    "arrive": 76,
+    "false_arrivals": 10
+   },
+   "no contact, turn": {
+    "first_plans": 13,
+    "skill_first_plans": [
+     0.6995847761470336,
+     0.5363408982228274,
+     0.859344678588187
+    ],
+    "skill_all_plans": 0.44535414520947825,
+    "arrive": 7,
+    "false_arrivals": 6
+   },
+   "no contact, no turn": {
+    "first_plans": 81,
+    "skill_first_plans": [
+     0.5134382077422903,
+     0.4004780772463036,
+     0.6104329247553003
+    ],
+    "skill_all_plans": 0.08833344142714894,
+    "arrive": 25,
+    "false_arrivals": 56
+   },
+   "cube need not move": {
+    "first_plans": 163,
+    "skill_first_plans": [
+     0.9185259598390787,
+     0.9056008375139741,
+     0.9306090502094169
+    ],
+    "skill_all_plans": 0.8354469447880368,
+    "arrive": 163,
+    "false_arrivals": 0
+   }
+  }
+ }
+}
