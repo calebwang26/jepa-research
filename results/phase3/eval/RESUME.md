@@ -43,3 +43,15 @@ bc-s0, idmenc-s0. Later: idm-prog-s1, idm-prog-s2.
 ## PR fix branches (review of #59 and #60)
 - i14/snapback: WIP commit fce1cae. No fixes made yet; the plan for each item is in that commit's message.
 - i16/precision: WIP commit 050e33b. Merged with main; fixes 1, 2, 3 and 5 are in the code but have no tests, and fix 4 is only a metrics note (the idea doc is not updated). The branch is RED: tests/test_precision.py is 15 passed, 2 failed (test_eval_run_refuses_a_leaky_precision_file builds files without the new fit record; test_precision_fit_cli_on_a_recording calls the old check_precision_leak, now check_precision_file(pt, h5, ckpt, plan_episodes, plan_seed)). The rest of the suite was not run. Next: fix those tests, add tests for the fixes, update docs/ideas/I16, run the full suite.
+
+## Queue for the ~09:20 UTC box (2026-12-19): the ddrift seeds
+
+A10G (g5.2xlarge), so the A10G scores of idm s0-2 are the baseline. If there is no A10G: rescore idm s0-2 on the card we get, before the ddrift seeds, and tell the master the added cost first if it passes $1.
+
+1. idm-ddrift-s1, -s2: eval_run (clean, plus a square in view with a different square in the goal), already in runs.txt.
+2. idm-ddrift-s1, -s2: `scripts/diag/ddrift_matched_square.py` (same square in the goal).
+3. idm-s1, idm-s2: the same script with `--square-from` the idm-ddrift-s0 config.
+4. none-s1, none-s2 clean on this card, if the first box did not get to them.
+
+Report, clean scenes: all / must-move / turn-needed, paired per seed and pooled against idm s0-2, plus the four contact-by-turn rows. Prediction on record: the gain is in "contact at start, turn needed".
+Report, square in view: net episodes lost per pair, the pooled difference of differences with its sign test, and "contact at start, no turn" separately. A yes needs a pooled IDM loss of 20+ net and a ddrift loss within +-10.

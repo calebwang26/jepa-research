@@ -257,6 +257,7 @@ Numbers: `eval/diag/i21_*/`.
   - We had fixed the reading in advance: a net loss of 10 or more episodes is a yes. The loss was 11, so it only just qualifies, on one seed. Whether the square hurts idm-s0 *more* than the square-trained model is borderline when tested directly (p 0.06).
   - With a square in view, the square-trained model beats idm-s0 by 83.5% to 70.0% (+27 / −0). About 8 of those 13.5 points are its lead in clean scenes.
   - The squares here are the kind it trained on. Other distractions are untested.
+  - **Pass mark for three seeds, fixed on 2026-12-19 before seeds 1 and 2 were scored:** the three standard IDM models must together lose 20 or more episodes net with the square in view, and the three square-trained models must stay within 10 either way. We will also report the pooled difference between the two losses with its sign test, and "contact at start, no turn" on its own, since idm-s0 lost most there (+1 / −8).
 
 ## The ring (none-ring-s0, 2026-12-19): no gain
 
