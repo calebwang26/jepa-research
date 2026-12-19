@@ -27,7 +27,7 @@ import torch
 from .evaluation import fold
 from .fovea import PlanningFovea
 from .lewm import LEWM_DIR
-from .reality_fitness import LABEL_FACTS
+from .reality_fitness import LABEL_FACTS, PlanRecorder
 
 MOVE_CM = 4.0
 TURN_DEG = 5.0
