@@ -55,9 +55,7 @@ class PlanRecorder:
     worked would be missing from the record.
 
     start_facts: {dataset column: (n, ...)} simulator facts of the recorded rows the episodes start from;
-    given, the record also gets the label_* arrays. They have to come from the dataset: at env step 0 the
-    world's info dict still describes the random reset, because the dataset writes privileged_block_0_pos and
-    the environment privileged/block_0_pos, so evaluate() does not overwrite them."""
+    given, the record also gets the label_* arrays. Why they come from the dataset: cube_planning.sim_fact."""
 
     def __init__(self, model, n: int, horizon: int, block: int, budget: int, edits=(), start_facts=None):
         self.h, self.block, self.n = int(horizon), int(block), int(n)
@@ -100,17 +98,14 @@ class PlanRecorder:
             self.notes[self.t // self.block] = self._encode(info)
 
     def _facts(self, info: dict) -> dict:
-        from .cube_planning import ReachTracker
+        from .cube_planning import sim_fact
 
         out = {}
         for name, col in LABEL_FACTS.items():
-            if self.t == 0:
-                v = self.start_facts[col]
-            elif (k := ReachTracker._key(info, col)) is not None:
-                v = ReachTracker._last(info, k)
-            else:
+            v = sim_fact(info, col, self.t, self.start_facts)
+            if v is None:
                 raise RuntimeError(f"the environment's info has no {col}: cannot save {name}")
-            out[name] = np.array(v, np.float64).reshape(self.n, -1)
+            out[name] = v.copy()
         return out
 
     def on_action(self, action) -> None:
