@@ -64,6 +64,10 @@ def record(a) -> Path:
     kw, gen, tag, weights = {}, 1, f"p{a.practice_round}" if a.practice_round else "g1", None
     if bool(a.practice_round) != bool(a.practice_rows) or (a.practice_round and a.fit):
         sys.exit("--practice-round and --practice-rows go together, and not with --fit")
+    if a.random_plans:
+        if not a.practice_round:
+            sys.exit("--random-plans is a control for practice rounds: it needs --practice-round")
+        tag, kw = tag + "_random", {"random_plans": True}
     if a.fit:  # generation 2: the planner practises with the hard weights of generation 1
         fit, fm = rf.load_fit(a.fit)
         if fm["generation"] != 1:
@@ -80,6 +84,8 @@ def record(a) -> Path:
             why = "it was planned with another fit's weights"
         if not why and (meta.get("practice_rows", 0), meta["plan_seed"]) != (a.practice_rows, a.seed):
             why = "it has another number of practice rows or another seed"
+        if not why and meta.get("random_plans", False) != a.random_plans:
+            why = "one has the planner's own plans, the other random ones"
         if why:
             sys.exit(f"{out} exists and is not this run's: {why}. Use another --out")
         say(f"[record] {out} already done, skipped" + ("" if meta.get("format", 1) >= rf.RECORD_FORMAT else
@@ -88,7 +94,8 @@ def record(a) -> Path:
     dev = None
     if a.practice_round:
         where, pos = practice_starts(a)
-        num, rows_meta = a.practice_rows, {"practice_round": a.practice_round, "practice_rows": a.practice_rows}
+        num, rows_meta = a.practice_rows, {"practice_round": a.practice_round, "practice_rows": a.practice_rows,
+                              **({"random_plans": True} if a.random_plans else {})}
         pos, total = pos[: a.limit or None], len(pos)
         say(f"[record] practice round {a.practice_round}: {total} episodes, none with a protocol row or in the trainer's "
             f"validation split; planning {len(pos)}" + (" (--limit: a smoke test)" if a.limit else ""))
@@ -112,7 +119,8 @@ def record(a) -> Path:
     # every batch is kept as it is made: a box that is reclaimed loses minutes, and the same command picks up the rest
     parts = out.with_suffix(".parts")
     made_by = {"checkpoint": ckpt["sha256"], "recording": h5id["index_sha256"], "weights": weights, "seed": a.seed,
-               "positions": [int(p) for p in pos], "practice_round": a.practice_round, "practice_rows": a.practice_rows}
+               "positions": [int(p) for p in pos], "practice_round": a.practice_round, "practice_rows": a.practice_rows,
+               **({"random_plans": True} if a.random_plans else {})}  # named only when on: older parts still resume
     kept = [rf.load_record(p, labels=True) for p in sorted(parts.glob("[0-9]" * 5 + ".npz"))]  # not a .tmp.npz
     if any(m != json.loads(json.dumps(made_by)) for _, m in kept):
         sys.exit(f"{parts} holds batches of another recording: use another --out")
@@ -407,6 +415,8 @@ def main(argv=None):
     p.add_argument("--limit", type=int, default=0, help="only the first N practice rows: a smoke test, own file name")
     p.add_argument("--practice-round", type=int, default=0, help="I23: this round's own start rows instead of 200-599 (practice.py)")
     p.add_argument("--practice-rows", type=int, default=0, help="how many episodes the round has (one start row each)")
+    p.add_argument("--random-plans", action="store_true", help="I23 control, with --practice-round: run random first-round "
+                   "candidates instead of the plans the model chose (file name ends in _random)")
     p.add_argument("--fit", help="generation 2: plan with this generation-1 fit's hard weights (fit_g1_<basis>.npz)")
     p.add_argument("--allow-odd-cut", action="store_true", help="with --fit: go on although it cuts < 5 or more than half")
     p.set_defaults(fn=record)

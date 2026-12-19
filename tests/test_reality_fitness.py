@@ -470,6 +470,14 @@ def test_record_then_spectrum_commands(cube, tmp_path, monkeypatch, capsys):
     rec1, meta1 = rf.load_record(path1)
     assert path1.name == "record_p1.npz" and len(calls[-1]["start_at"]) == 3 and calls[-1]["extra"] == 0
     assert (meta1["practice_round"], meta1["practice_rows"], meta1["format"]) == (1, 3, 2)
+    assert "random_plans" not in meta1 and "random_plans" not in calls[-1]
+    # its coverage control: the same rows, random candidates, a file of its own name
+    rand = cli.main([*pr, "--practice-rows", "3", "--random-plans"])
+    recr, metar = rf.load_record(rand)
+    assert rand.name == "record_p1_random.npz" and metar["random_plans"] is True and calls[-1]["random_plans"] is True
+    assert (recr["row"] == rec1["row"]).all()
+    with pytest.raises(SystemExit, match="--practice-round"):
+        cli.main([*args, "--random-plans"])
     cfg = OmegaConf.load(ckpt.parent.parent / "config.yaml")
     kept = set(cube_planning.planning_starts(h5, 6, 42, extra=10)[1].tolist()) | set(val_episodes(load_dataset(cfg), cfg).tolist())
     assert len(rec1["episode"]) == 6 and sorted(set(rec1["episode"].tolist())) == meta1["train_episodes"]
