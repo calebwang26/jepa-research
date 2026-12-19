@@ -1,0 +1,292 @@
+{
+ "idm-s1": {
+  "clean reader, 3 notes, step 5": {
+   "yaw vs own reading": 6.1663996084200825,
+   "yaw vs truth": 8.130277285809614,
+   "yaw: reader on the real frame vs truth": 6.082995012541194,
+   "cm vs own reading": 2.053452525748008,
+   "cm vs truth": 2.110553036387323
+  },
+  "clean reader, 3 notes, step 10": {
+   "yaw vs own reading": 7.10450170086793,
+   "yaw vs truth": 9.10904522948572,
+   "yaw: reader on the real frame vs truth": 6.946755617707359,
+   "cm vs own reading": 2.1909519401958093,
+   "cm vs truth": 2.2892997219332383
+  },
+  "clean reader, 1 note, step 5": {
+   "yaw vs own reading": 5.872147036823314,
+   "yaw vs truth": 7.895725568495313,
+   "yaw: reader on the real frame vs truth": 6.082995012541194,
+   "cm vs own reading": 2.039464604267839,
+   "cm vs truth": 2.092733343968238
+  },
+  "clean reader, 1 note, step 10": {
+   "yaw vs own reading": 6.876343523946663,
+   "yaw vs truth": 8.916788542548103,
+   "yaw: reader on the real frame vs truth": 6.946755617707359,
+   "cm vs own reading": 2.1698225824056228,
+   "cm vs truth": 2.2727035243973246
+  },
+  "square reader, 3 notes, step 5": {
+   "yaw vs own reading": 5.309865195686548,
+   "yaw vs truth": 8.241118540381459,
+   "yaw: reader on the real frame vs truth": 6.829376964668722,
+   "cm vs own reading": 2.4716181798605583,
+   "cm vs truth": 2.766930156961437
+  },
+  "square reader, 3 notes, step 10": {
+   "yaw vs own reading": 6.170879289659872,
+   "yaw vs truth": 8.97912128434566,
+   "yaw: reader on the real frame vs truth": 7.467392478321049,
+   "cm vs own reading": 2.6258860828494366,
+   "cm vs truth": 2.932995639347172
+  },
+  "square reader, 1 note, step 5": {
+   "yaw vs own reading": 5.061972829333657,
+   "yaw vs truth": 8.003784252223062,
+   "yaw: reader on the real frame vs truth": 6.829376964668722,
+   "cm vs own reading": 2.4411346158058045,
+   "cm vs truth": 2.729708905271212
+  },
+  "square reader, 1 note, step 10": {
+   "yaw vs own reading": 5.977414287157725,
+   "yaw vs truth": 8.878986837466389,
+   "yaw: reader on the real frame vs truth": 7.467392478321049,
+   "cm vs own reading": 2.6075134688069626,
+   "cm vs truth": 2.9268571173989635
+  }
+ },
+ "idm-s1-practice1": {
+  "clean reader, 3 notes, step 5": {
+   "yaw vs own reading": 3.9641745269953983,
+   "yaw vs truth": 6.396080812228059,
+   "yaw: reader on the real frame vs truth": 6.082995012541194,
+   "cm vs own reading": 1.561610305646421,
+   "cm vs truth": 1.633736245303409
+  },
+  "clean reader, 3 notes, step 10": {
+   "yaw vs own reading": 4.028382810310163,
+   "yaw vs truth": 7.289463507744619,
+   "yaw: reader on the real frame vs truth": 6.946755617707359,
+   "cm vs own reading": 1.610826177158283,
+   "cm vs truth": 1.6853864956543703
+  },
+  "clean reader, 1 note, step 5": {
+   "yaw vs own reading": 4.184900012584666,
+   "yaw vs truth": 6.60087622992736,
+   "yaw: reader on the real frame vs truth": 6.082995012541194,
+   "cm vs own reading": 2.0981408986053136,
+   "cm vs truth": 2.1127266765247135
+  },
+  "clean reader, 1 note, step 10": {
+   "yaw vs own reading": 4.328106454922186,
+   "yaw vs truth": 7.468876025526079,
+   "yaw: reader on the real frame vs truth": 6.946755617707359,
+   "cm vs own reading": 1.7910157286726784,
+   "cm vs truth": 1.8410424796992575
+  },
+  "square reader, 3 notes, step 5": {
+   "yaw vs own reading": 3.554575914915815,
+   "yaw vs truth": 7.0494387669984535,
+   "yaw: reader on the real frame vs truth": 6.829376964668722,
+   "cm vs own reading": 1.751473640651004,
+   "cm vs truth": 2.2348908839256163
+  },
+  "square reader, 3 notes, step 10": {
+   "yaw vs own reading": 3.566038293847523,
+   "yaw vs truth": 7.634364196510338,
+   "yaw: reader on the real frame vs truth": 7.467392478321049,
+   "cm vs own reading": 1.7926577101405161,
+   "cm vs truth": 2.2822578856911755
+  },
+  "square reader, 1 note, step 5": {
+   "yaw vs own reading": 3.8612312120317185,
+   "yaw vs truth": 7.177143345458486,
+   "yaw: reader on the real frame vs truth": 6.829376964668722,
+   "cm vs own reading": 2.0933451289399994,
+   "cm vs truth": 2.2376153535547516
+  },
+  "square reader, 1 note, step 10": {
+   "yaw vs own reading": 3.8131351881190554,
+   "yaw vs truth": 7.787918847057139,
+   "yaw: reader on the real frame vs truth": 7.467392478321049,
+   "cm vs own reading": 1.935583986192279,
+   "cm vs truth": 2.305454025017152
+  }
+ },
+ "idm-s1-practice10": {
+  "clean reader, 3 notes, step 5": {
+   "yaw vs own reading": 3.5455067834974376,
+   "yaw vs truth": 6.172341860918449,
+   "yaw: reader on the real frame vs truth": 6.082995012541194,
+   "cm vs own reading": 1.2715822350458368,
+   "cm vs truth": 1.3574936708399576
+  },
+  "clean reader, 3 notes, step 10": {
+   "yaw vs own reading": 3.4632065787060946,
+   "yaw vs truth": 6.965438672229006,
+   "yaw: reader on the real frame vs truth": 6.946755617707359,
+   "cm vs own reading": 1.2855752008521242,
+   "cm vs truth": 1.398513279380817
+  },
+  "clean reader, 1 note, step 5": {
+   "yaw vs own reading": 3.5726235103368085,
+   "yaw vs truth": 6.183120733573205,
+   "yaw: reader on the real frame vs truth": 6.082995012541194,
+   "cm vs own reading": 1.4934357711952317,
+   "cm vs truth": 1.5582705617706178
+  },
+  "clean reader, 1 note, step 10": {
+   "yaw vs own reading": 3.4917397616670414,
+   "yaw vs truth": 6.912249421455794,
+   "yaw: reader on the real frame vs truth": 6.946755617707359,
+   "cm vs own reading": 1.3784277760941137,
+   "cm vs truth": 1.4929480637172519
+  },
+  "square reader, 3 notes, step 5": {
+   "yaw vs own reading": 3.024235625086077,
+   "yaw vs truth": 6.722906860022994,
+   "yaw: reader on the real frame vs truth": 6.829376964668722,
+   "cm vs own reading": 1.5003749529336805,
+   "cm vs truth": 2.0004158419429494
+  },
+  "square reader, 3 notes, step 10": {
+   "yaw vs own reading": 3.0506994575079043,
+   "yaw vs truth": 7.370805155386225,
+   "yaw: reader on the real frame vs truth": 7.467392478321049,
+   "cm vs own reading": 1.492827762057858,
+   "cm vs truth": 2.0252012222634126
+  },
+  "square reader, 1 note, step 5": {
+   "yaw vs own reading": 3.1240937015941936,
+   "yaw vs truth": 6.698437790759049,
+   "yaw: reader on the real frame vs truth": 6.829376964668722,
+   "cm vs own reading": 1.7280905491264327,
+   "cm vs truth": 2.2154169289369516
+  },
+  "square reader, 1 note, step 10": {
+   "yaw vs own reading": 3.1389103451290015,
+   "yaw vs truth": 7.372787023751114,
+   "yaw: reader on the real frame vs truth": 7.467392478321049,
+   "cm vs own reading": 1.5915809885068293,
+   "cm vs truth": 2.1082848700900008
+  }
+ },
+ "idm-s1-practice51": {
+  "clean reader, 3 notes, step 5": {
+   "yaw vs own reading": 4.033287808559287,
+   "yaw vs truth": 6.413746940684611,
+   "yaw: reader on the real frame vs truth": 6.082995012541194,
+   "cm vs own reading": 1.5961758220806503,
+   "cm vs truth": 1.6673765829427842
+  },
+  "clean reader, 3 notes, step 10": {
+   "yaw vs own reading": 4.124464639281451,
+   "yaw vs truth": 7.319653163622002,
+   "yaw: reader on the real frame vs truth": 6.946755617707359,
+   "cm vs own reading": 1.6614101040869373,
+   "cm vs truth": 1.7261564555409135
+  },
+  "clean reader, 1 note, step 5": {
+   "yaw vs own reading": 4.0547719988614865,
+   "yaw vs truth": 6.431907006103515,
+   "yaw: reader on the real frame vs truth": 6.082995012541194,
+   "cm vs own reading": 1.6136716416957138,
+   "cm vs truth": 1.6728224463770494
+  },
+  "clean reader, 1 note, step 10": {
+   "yaw vs own reading": 4.207082127235984,
+   "yaw vs truth": 7.362713911756794,
+   "yaw: reader on the real frame vs truth": 6.946755617707359,
+   "cm vs own reading": 1.664557313635166,
+   "cm vs truth": 1.7209529169686237
+  },
+  "square reader, 3 notes, step 5": {
+   "yaw vs own reading": 3.610557308403534,
+   "yaw vs truth": 7.089414351939532,
+   "yaw: reader on the real frame vs truth": 6.829376964668722,
+   "cm vs own reading": 1.7888071726821178,
+   "cm vs truth": 2.2440229723112792
+  },
+  "square reader, 3 notes, step 10": {
+   "yaw vs own reading": 3.6127251570780645,
+   "yaw vs truth": 7.665878540297642,
+   "yaw: reader on the real frame vs truth": 7.467392478321049,
+   "cm vs own reading": 1.8431465517175534,
+   "cm vs truth": 2.3126851807828133
+  },
+  "square reader, 1 note, step 5": {
+   "yaw vs own reading": 3.696756248633946,
+   "yaw vs truth": 7.13594461582702,
+   "yaw: reader on the real frame vs truth": 6.829376964668722,
+   "cm vs own reading": 1.787614133240396,
+   "cm vs truth": 2.2523721542131523
+  },
+  "square reader, 1 note, step 10": {
+   "yaw vs own reading": 3.635169955637801,
+   "yaw vs truth": 7.717597065762221,
+   "yaw: reader on the real frame vs truth": 7.467392478321049,
+   "cm vs own reading": 1.8430085136276828,
+   "cm vs truth": 2.3069768378076883
+  }
+ },
+ "idm-s1-practice510": {
+  "clean reader, 3 notes, step 5": {
+   "yaw vs own reading": 3.6477875750830324,
+   "yaw vs truth": 6.211040412615696,
+   "yaw: reader on the real frame vs truth": 6.082995012541194,
+   "cm vs own reading": 1.3187136605294547,
+   "cm vs truth": 1.4031624543257675
+  },
+  "clean reader, 3 notes, step 10": {
+   "yaw vs own reading": 3.579162373697597,
+   "yaw vs truth": 6.990115544969131,
+   "yaw: reader on the real frame vs truth": 6.946755617707359,
+   "cm vs own reading": 1.3422544491643642,
+   "cm vs truth": 1.4468096911950228
+  },
+  "clean reader, 1 note, step 5": {
+   "yaw vs own reading": 3.6328644165501407,
+   "yaw vs truth": 6.175155083992095,
+   "yaw: reader on the real frame vs truth": 6.082995012541194,
+   "cm vs own reading": 1.3257639344007268,
+   "cm vs truth": 1.4017695551134512
+  },
+  "clean reader, 1 note, step 10": {
+   "yaw vs own reading": 3.5901467844522195,
+   "yaw vs truth": 6.998269105641282,
+   "yaw: reader on the real frame vs truth": 6.946755617707359,
+   "cm vs own reading": 1.33775939066498,
+   "cm vs truth": 1.4483101161208833
+  },
+  "square reader, 3 notes, step 5": {
+   "yaw vs own reading": 3.0995566461368114,
+   "yaw vs truth": 6.768969441436011,
+   "yaw: reader on the real frame vs truth": 6.829376964668722,
+   "cm vs own reading": 1.5515027855716372,
+   "cm vs truth": 2.0367095717084935
+  },
+  "square reader, 3 notes, step 10": {
+   "yaw vs own reading": 3.1260834094417875,
+   "yaw vs truth": 7.3979932288127745,
+   "yaw: reader on the real frame vs truth": 7.467392478321049,
+   "cm vs own reading": 1.5572118565609268,
+   "cm vs truth": 2.0811789854282683
+  },
+  "square reader, 1 note, step 5": {
+   "yaw vs own reading": 3.1438786358077557,
+   "yaw vs truth": 6.756496206803289,
+   "yaw: reader on the real frame vs truth": 6.829376964668722,
+   "cm vs own reading": 1.5557211488925966,
+   "cm vs truth": 2.034681062820903
+  },
+  "square reader, 1 note, step 10": {
+   "yaw vs own reading": 3.146599184520035,
+   "yaw vs truth": 7.409423163230363,
+   "yaw: reader on the real frame vs truth": 7.467392478321049,
+   "cm vs own reading": 1.5578112168895186,
+   "cm vs truth": 2.0803421587109696
+  }
+ }
+}

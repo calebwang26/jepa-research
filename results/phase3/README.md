@@ -228,7 +228,7 @@ Scripts: `scripts/diag/i22_*.py`. Numbers: `eval/diag/i22_idm_s0/`.
 |---|---|---|---|
 | idm-s0 / s1 / s2 | 77 / 53 / 74% | 70 / 45 / 75% | 0 / 0 / 0% |
 
-**What it does to planning: ahead on every seed, not established.** 200 episodes, A10G:
+**What the original form does to planning: ahead on every seed, not established.** (The repaired form below is confirmed.) 200 episodes, A10G:
 
 | | practised (s0 / s1 / s2) | control | difference per seed | seeds 1 and 2, won / lost |
 |---|---|---|---|---|
@@ -251,7 +251,29 @@ Scripts: `scripts/diag/i22_*.py`. Numbers: `eval/diag/i22_idm_s0/`.
 
 **Do its own plans matter, or would random movements do?** Not established. By the fixed rule (each model at the step its own held-out practice error picks) own plans are ahead of random on all three seeds: 83.0 / 83.5 / 84.0% against 80.5 / 80.5 / 82.5% (seeds 1 and 2: +22 / −13, p 0.18; 2.3 ± 1.9 per seed, an interval that is narrower than 200 episodes can really support). Random practice also removes the empty-hand mistake (0 to 1% on all three seeds), and loosens the grip less than the original form did (real grasps imagined: 78 / 85 / 85% against 39 / 50 / 55%). **The lead depends on the training step.** The random runs were picked at step 3,500 and the own-plan runs at 4,000. With both at 4,000, as we had said we would also report, random scores 80.0 / 82.0 / 84.0%: the lead is 3.0 / 1.5 / 0.0 points (seeds 1 and 2: +15 / −12, p 0.70). All seeds practised the same random movements, so this is one draw.
 
-**Running:** the repaired form (0.5) on idm-s1 and idm-s2, and on the three square-trained models, to see whether the two gains add up. Rules: `scripts/diag/pass_mark.py`, written before any of those scores.
+### The repaired form on three seeds: confirmed
+
+| 200 test episodes, A10G | practised (s0 / s1 / s2) | its own control | difference per seed | won / lost |
+|---|---|---|---|---|
+| all episodes | 82.0 / 85.0 / 84.0% | 78.5 / 79.5 / 79.0% | 4.7 ± 2.6 | seeds 1 and 2: +34 / −13 (p 0.003) |
+| hand starts away from the cube | | | | three seeds: +32 / −9 |
+| hand on the cube, turn needed | | | | three seeds: +4 / −10 (p 0.18) |
+
+- Both parts of the rule are met: seeds 1 and 2 ahead with p < 0.05, and the three-seed average clearly above zero. Against the IDM models before any retraining the gain is 7.8 ± 3.1 points (+62 / −15).
+- **Where the hand already holds the cube and must turn it, practice is behind on every seed.** That is too few episodes to call a cost. It is named in advance as the thing to check on other episodes.
+
+| | before | control | after practice |
+|---|---|---|---|
+| empty-hand mistake, s0 / s1 / s2 | 77 / 53 / 74% | 72 / 48 / 79% | 0 / 1 / 0% |
+| real grasps imagined (from one note) | 95 / 97 / 97% | 99 / 98 / 98% | 82 / 91 / 87% |
+| cube position, error after 10 imagined steps | 2.53 / 2.19 / 2.57 cm | 1.42 / 1.34 / 1.37 cm | 1.79 / 1.66 / 1.74 cm |
+| cube rotation, the same | 9.0 / 7.1 / 10.5° | 4.4 / 3.6 / 4.7° | 5.0 / 4.1 / 5.3° |
+
+- Imagination on the expert's movements is better than before practice on every seed, and slightly behind the control on every seed. So practice does not break the drift rule.
+- The repair works as intended: real grasps are imagined about equally well from one, two or three notes (s1: 91 / 93 / 92%; the original form: 50 / 53 / 93%).
+- **What this does not show.** Practice uses 1,200 simulator episodes the baselines never get. It is a known technique. The model's *own* plans were not shown to matter (above). All of it is on the same 200 test episodes, and seed 0's score was known before the rule for the other two was written. Being checked on 394 other episodes; the rule was committed before any of those scores (`pass_mark.py --practice repaired51 --dev`).
+
+**Without IDM (none-s0, one seed, no verdict):** 67.0% against 65.5% for its control (+17 / −14). It gains where the hand starts away from the cube (+9 / −2) and loses about as much elsewhere. Real grasps fall from 85% to 70%, and position error after 10 steps rises from 1.58 to 1.85 cm (control 1.48).
 
 ## What imitation already solves (I21)
 
@@ -284,7 +306,9 @@ Numbers: `eval/diag/i21_*/`.
 | position error | 2.58 / 2.59 / 2.50 cm | 2.53 / 2.19 / 2.58 cm |
 
 - Rotation is worse on every seed, however we measure it: two readers, starting from 1 or 3 real frames, after 5 or 10 steps, against the reader or against the simulator's truth.
-- These are the expert's movements. Whether the square also changes the imagination on the model's *own* plans is being measured.
+- These are the expert's movements. **On the models' own first plans (394 other episodes) position is better and rotation worse, on all three seeds.** Imagined end against the simulator's truth: position 5.34 / 4.76 / 5.56 cm against 6.13 / 5.50 / 6.17 cm (−0.71 ± 0.23 per seed), rotation 11.0 / 11.6 / 13.1° against 10.4 / 9.4 / 10.1°. The rule was fixed before the recordings. These averages are pulled up by the third of plans that miss badly; the typical IDM plan is off by 2.8 cm.
+
+**On those 394 other episodes the planning gain is smaller:** 80.2 / 81.7 / 79.9% against 77.4 / 79.2 / 76.9%, 2.8 ± 1.8 points (+77 / −44, p 0.003). Always quote it beside the 6.8. Over all 1,782 paired episodes the gain is 4.2 points. It sits in the same place: hand on the cube and a turn needed, +36 / −12.
 
 **Without IDM: not a win.** Planning on the turn episodes rises (50.0 / 60.4 / 47.9% against 27.1 / 22.9 / 22.9%; confirmed on seeds 1 and 2, +34 / −4), all episodes together do not show a gain (6.2 ± 6.3), and position drift is worse on every seed (8.81 / 6.70 / 4.95 cm against at most 1.58). Closed.
 
