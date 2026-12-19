@@ -249,7 +249,7 @@ Scripts: `scripts/diag/i22_*.py`. Numbers: `eval/diag/i22_idm_s0/`.
 - That mark was too strict for one seed: it was set from seed 0's 8-point lead, the largest of the three. After seeing the 0.5 result, and before the 1.0 control was scored, the rule for *going on* was changed: 0.5 goes on to idm-s1 and idm-s2 anyway. The verdict above was not changed.
 - The original form stopped after two rounds instead of the planned three ("not evaluated at round 3"): round 2 added nothing (81.5%), and real grasps fell to 8%.
 
-**Do its own plans matter, or would random movements do?** Ahead of random on all three seeds, not established: 83.0 / 83.5 / 84.0% against 80.5 / 80.5 / 82.5% (seeds 1 and 2: +22 / −13, p 0.18; 2.3 ± 1.9 per seed, an interval that is narrower than 200 episodes can really support). Random practice also removes the empty-hand mistake (checked on seed 0 so far), and loosens the grip less (real grasps imagined: 78% and 85% on seeds 0 and 2). All seeds practised the same random movements, so this is one draw.
+**Do its own plans matter, or would random movements do?** Ahead of random on all three seeds, not established: 83.0 / 83.5 / 84.0% against 80.5 / 80.5 / 82.5% (seeds 1 and 2: +22 / −13, p 0.18; 2.3 ± 1.9 per seed, an interval that is narrower than 200 episodes can really support). Random practice also removes the empty-hand mistake (0 to 1% on seeds 0 and 2; seed 1 is pending), and loosens the grip less (real grasps imagined: 78% and 85% on seeds 0 and 2). All seeds practised the same random movements, so this is one draw.
 
 **Running:** the repaired form (0.5) on idm-s1 and idm-s2, and on the three square-trained models, to see whether the two gains add up. Rules: `scripts/diag/pass_mark.py`, written before any of those scores.
 
