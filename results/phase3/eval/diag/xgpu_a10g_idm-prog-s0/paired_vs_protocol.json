@@ -1,0 +1,48 @@
+{
+ "base": {
+  "all": {
+   "protocol": 80.0,
+   "base": 79.5,
+   "won": 2,
+   "lost": 3,
+   "p": 1.0
+  },
+  "must_move": {
+   "protocol": 68.0,
+   "base": 67.2,
+   "won": 2,
+   "lost": 3,
+   "p": 1.0
+  },
+  "turn_needed": {
+   "protocol": 68.8,
+   "base": 68.8,
+   "won": 0,
+   "lost": 0,
+   "p": 1.0
+  }
+ },
+ "mask": {
+  "all": {
+   "protocol": 80.0,
+   "mask": 77.0,
+   "won": 3,
+   "lost": 9,
+   "p": 0.14599609375
+  },
+  "must_move": {
+   "protocol": 68.0,
+   "mask": 63.2,
+   "won": 3,
+   "lost": 9,
+   "p": 0.14599609375
+  },
+  "turn_needed": {
+   "protocol": 68.8,
+   "mask": 58.3,
+   "won": 0,
+   "lost": 5,
+   "p": 0.0625
+  }
+ }
+}
