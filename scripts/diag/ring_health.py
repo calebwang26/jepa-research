@@ -10,6 +10,11 @@ Two ways the ring can look healthy in the training logs while being dead (PR #57
      it (turn_corr = circular correlation of theta with the real per-step turn).
 Same held-out clips as the drift eval (val episodes, data_seed + 2). Eval mode throughout.
 
+Plus a cube-yaw readout (--yaw-episodes, 0 = off): a linear reader (evaluation.StateReader, ridge on
+cos/sin of 4 x yaw, the cube's 90-degree symmetry) fitted on half of the validation episodes and tested on
+the other half, from the ring block, from every ordinary 16-dim block of the note, and from the whole note.
+Does the ring hold the cube's heading better than 16 ordinary dims do?
+
   python scripts/diag/ring_health.py --run /scratch/outputs/cube-sigreg-none-ring-s0 --clips 512 --out ring.json
 """
 
@@ -37,6 +42,9 @@ def main():
     ap.add_argument("--clips", type=int, default=512)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--bins", type=int, default=12)
+    ap.add_argument("--yaw-episodes", type=int, default=300, help="val episodes for the cube-yaw readout (0 = skip)")
+    ap.add_argument("--yaw-stride", type=int, default=10)
+    ap.add_argument("--h5", default="/scratch/cube_single_expert.h5")
     ap.add_argument("--out", default=None)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     a = ap.parse_args()
@@ -110,6 +118,8 @@ def main():
                                          "turn_err_abs", "turn_agree", "per_clip_phase_spread")},
         "pairs_detail": pairs,
     }
+    if a.yaw_episodes > 0:
+        res["yaw_readout"] = yaw_readout(model, cfg, ev, a, dev, lo, hi)
     s = res["summary"]
     print(f"[ring] {res['run']} {K} pairs, {res['clips']} clips x {res['frames']} frames")
     print(f"[ring] spread: |m1| {s['m1']:.3f} |m2| {s['m2']:.3f} |m3| {s['m3']:.3f} |m4| {s['m4']:.3f} "
@@ -117,8 +127,52 @@ def main():
     print(f"[ring] turning: theta_abs {s['theta_abs']:.4f} rad, theta_zero_frac {s['theta_zero_frac']:.3f}; "
           f"encoder's real turn {s['real_turn_abs']:.4f} rad (zero frac {s['real_turn_zero_frac']:.3f}); "
           f"predicted-vs-real agreement {s['turn_agree']:.3f}; within-clip phase spread {s['per_clip_phase_spread']:.4f}")
+    if "yaw_readout" in res:
+        y = res["yaw_readout"]
+        for name in ("ring", "ordinary_mean", "full_note"):
+            b = y[name]
+            print(f"[ring] cube-yaw readout {name}: median error {b['yaw_gap_deg_median']:.2f} deg "
+                  f"(chance {y['chance_median_deg']:.2f}), yaw R2 {b['yaw_r2']:.3f}, position R2 {b['pos_r2']:.3f}")
+        print(f"[ring] ordinary 16-dim blocks: yaw error from {y['ordinary_best_deg']:.2f} (best) "
+              f"to {y['ordinary_worst_deg']:.2f} deg (worst), {len(y['ordinary_blocks'])} blocks, test n={y['n_test']}")
     if a.out:
         Path(a.out).write_text(json.dumps(res, indent=1))
+
+
+def yaw_readout(model, cfg, ev, a, dev, lo, hi) -> dict:
+    """Linear cube-yaw (and position) readout from the ring, from ordinary blocks of the same width, and
+    from the whole note; fit and test episodes are disjoint."""
+    from jepa_research.data import load_dataset
+
+    base = load_dataset(cfg)
+    eps = np.sort(np.random.default_rng(int(cfg.data_seed) + 3).permutation(ev.val_episodes(base, cfg))[: a.yaw_episodes])
+    d = ev.encode_frames_h5(model, a.h5, eps, a.yaw_stride, int(cfg.img_size), dev)
+    z, pos, yaw = d["z"], d["privileged_block_0_pos"], np.asarray(d["privileged_block_0_yaw"]).reshape(-1)
+    fit_eps = set(np.random.default_rng(0).permutation(eps)[: len(eps) // 2].tolist())
+    tr = np.array([e in fit_eps for e in d["episode"]])
+    te = ~tr
+    true = ev.state_vector(pos, yaw)
+
+    def score(cols):
+        zc = z[:, cols]
+        read = ev.StateReader(zc[tr], pos[tr], yaw[tr])
+        p, y = read(zc[te])
+        pred = read.ridge.predict(read.scaler.transform(zc[te]))
+        sse = ((pred - true[te]) ** 2).sum(0)
+        sst = ((true[te] - true[tr].mean(0)) ** 2).sum(0)
+        r2 = 1 - sse / np.maximum(sst, 1e-12)
+        return {"yaw_gap_deg_median": float(np.median(ev.yaw_gap_deg(y, yaw[te]))), "yaw_r2": float(r2[3:].mean()),
+                "pos_r2": float(r2[:3].mean())}
+
+    w = hi - lo
+    ordinary = {f"{b}:{b + w}": score(np.arange(b, b + w)) for b in range(0, z.shape[1] - w + 1, w) if b + w <= lo or b >= hi}
+    errs = [v["yaw_gap_deg_median"] for v in ordinary.values()]
+    mean = {k: float(np.mean([v[k] for v in ordinary.values()])) for k in ("yaw_gap_deg_median", "yaw_r2", "pos_r2")}
+    const = ev.yaw_gap_deg(np.arctan2(true[tr][:, 4].mean(), true[tr][:, 3].mean()) / 4, yaw[te])
+    return {"ring": score(np.arange(lo, hi)), "ordinary_mean": mean, "ordinary_blocks": ordinary,
+            "ordinary_best_deg": float(min(errs)), "ordinary_worst_deg": float(max(errs)),
+            "full_note": score(np.arange(z.shape[1])), "chance_median_deg": float(np.median(const)),
+            "n_fit": int(tr.sum()), "n_test": int(te.sum()), "episodes": int(len(eps))}
 
 
 if __name__ == "__main__":
