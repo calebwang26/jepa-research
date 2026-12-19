@@ -993,3 +993,26 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - **Plain arm, one descriptive seed (`none-s0`), on record before its scores:** unpractised, the model holds an imagined grasp of a far cube in 13% of far closings but imagines touching it in 79%; true near grasps 84.5%. Prediction (d0a9cde, 16:32 UTC): practice's lead over its own control is under 3.5 points on all rows and not concentrated in no-contact starts. One seed can only lean one way. Its practised model scores 67.0 (65.5 before); the control is training.
   - **No verdict yet:** practice on the three `idm-ddrift` seeds. Practised models for seeds 1 and 2 are scored; their controls, which are also these models' first training on clean clips, are not. Nothing is claimed until they are.
   - The four new base runs (`idm` and `idm-ddrift`, seeds 3 and 4) were at step 17,200 of 63,980 at 17:37 UTC, all supervisors alive.
+- **2026-12-19** **The distractor's planning gain is there on 394 other episodes, at less than half the headline size: 2.8 points against 6.8. On their own plans the square-trained models imagine where the cube ends up more accurately and how it is turned less accurately (own-plan dream test: SUPPORTED).**
+
+  | 394 dev rows, A10G | `idm-ddrift` | `idm` | paired |
+  |---|---|---|---|
+  | seed 0 | 80.2 | 77.4 | +25 / −14 |
+  | seed 1 | 81.7 | 79.2 | +25 / −15 |
+  | seed 2 | 79.9 | 76.9 | +27 / −15 |
+
+  - A by-product of the own-plan recordings, declared as a second estimate of the size before they were made; the verdict stays on the 200 test rows as fixed. Three seeds pooled +77 / −44, p 0.003. Gain 2.8 points, ± 1.8 from the row counts (the per-seed interval, 2.8 ± 0.6, is tighter than 394 rows allow and is not leaned on). Recomputed by the master chat from the committed files (afcb87d on `p6/eval`).
+  - **Same place as on the test rows:** contact-and-turn starts +36 / −12 (p 0.0007); contact without a turn +21 / −10 (p 0.07); no-contact starts +20 / −22, nothing.
+  - **Wording from now on:** the headline (confirmed, 6.8 ± 6.1 over three seeds on the 200 test rows) is always quoted with the dev-row figure (2.8 ± 1.8). Over all 1,782 paired rows the gain is 4.2 points (a description, not a declared test). The 200-row figure was the larger of two draws of episodes; "about 3 to 4 points" is the honest size.
+  - **Seeds 3 and 4 are scored on the dev rows too**, declared here before those models exist: reported beside rule 1 as the five-seed pooled sign test and the gain with its count-based interval. It changes no verdict; rule 1 stays on the 200 rows.
+  - **Own-plan dream test** (rule fixed before the recordings of `idm` s0 to s2 and `idm-ddrift` s1, s2; the hypothesis came from seed 0): on each model's first plans on the 394 dev rows, the imagined end of the plan against the simulator's truth.
+
+    | | `idm-ddrift` s0 / s1 / s2 | `idm` s0 / s1 / s2 | per-seed difference |
+    |---|---|---|---|
+    | cube position | 5.34 / 4.76 / 5.56 cm | 6.13 / 5.50 / 6.17 cm | −0.71 ± 0.23 |
+    | cube yaw | 11.0 / 11.6 / 13.1° | 10.4 / 9.4 / 10.1° | +1.9 ± 3.1 |
+    | yaw, against the model's own reading of the real frame | 11.0 / 9.8 / 13.0° | 7.8 / 7.1 / 8.0° | +3.6 ± 3.1 |
+
+    Position lower in all three pairs and the interval excludes zero: **SUPPORTED**. Yaw worse in all three, as predicted. Against each model's own reading of the real frame the position difference is the same (−0.73 ± 0.13), so it is not only a better reader. Each model is measured on its own plans, so the movements differ between arms (the square-trained models' plans move the cube 0.4 cm more). The new evidence is seeds 1 and 2 (−0.74, −0.61).
+  - **What it adds to the trade.** On expert clips, position drift was level and yaw drift worse. On the models' own plans, position is better and yaw worse. Success checks position only, so this fits the better planning; it does not show that it is the cause. Both arms' imagined end position is off by 5 to 6 cm on their own plans, more than the 4 cm that counts as success, against about 2.5 cm on expert clips.
+  - **Dev-row check of confirmed practice: on.** The eval chat confirmed the dev rows are clean for the practised models and controls (the training step is chosen by error on held-out practice plans, no planning score; no shared episode with the test rows or the practice records) and committed the rule before any score (6ed241a, 17:41 UTC). Footnote kept beside the rule: the empty-hand mistake was first seen on these dev rows on `idm-s0`, so they are clean for the models and not for the idea; seeds 1 and 2 are the cleaner part. Six runs on `eval-e`, about $4.
