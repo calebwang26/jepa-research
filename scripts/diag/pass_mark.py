@@ -27,6 +27,9 @@ The two repaired-form practice arms (--practice repaired51|repaired52, either fa
 effect"); everything else short of confirmed is open. Changed 2026-12-19 before any downstream score, because p >= 0.20 would stop a true 4-point gain about
 one time in five (simulated: 26 discordant rows per seed, equal gain on every seed; false confirmations stay under 1%).
 
+CANCELLED 2026-12-19, about 20:28 UTC: the five-seed check of idm against idm-ddrift below will not be run. Caleb stopped the distractor line before seeds 3
+and 4 were scored (idm-ddrift-s3, -s4 were stopped in training). Status: "not evaluated at five seeds, by decision". The three-seed verdict and the dev-row
+figure stand. Kept as declared, for the record; it is not an open rule.
 FIVE SEEDS (--five), declared 2026-12-19 before seeds 3 and 4 of idm and idm-ddrift existed (they were in training; no score, no weights).
     pass_mark.py idm idm-ddrift --five     the three-seed verdicts stand as logged. New, both reported whatever they show:
         (a) replication on seeds 3 and 4 alone: paired, pooled, both ahead and p < 0.05;  (b) B over five seeds, on all rows and on the turn-needed rows.

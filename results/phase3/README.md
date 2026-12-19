@@ -370,7 +370,7 @@ Numbers: `eval/diag/i21_*/`.
 
 **When a square is in view while planning,** only a *different* square in the goal picture hurts much. No square / same square in the goal / different square: 83.5 / 83.5 / 58.0%, 81.0 / 81.0 / 60.0% and 83.5 / 80.0 / 58.5% for seeds 0, 1 and 2 (all on the A10G except seed 0's 58.0%, scored on an L4). The model stores the square's colour, so a goal with another colour asks for something no action can do.
 
-**Next:** seeds 3 and 4 of both IDM and IDM + square are in training. The rule for five seeds was written before they existed (`scripts/diag/pass_mark.py --five`).
+**Stopped (2026-12-19):** Caleb ended the work on the square. The planned five-seed check was cancelled before seeds 3 and 4 were scored, so the result is "not evaluated at five seeds, by decision". The three-seed verdict and the figure on the 394 other episodes stand.
 
 ## Training with a drifting coloured square: the first look (seed 0, 2026-12-19)
 

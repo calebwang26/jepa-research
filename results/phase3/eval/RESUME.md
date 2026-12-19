@@ -8,9 +8,9 @@
 - The square's dreams on the models' own plans: position better (SUPPORTED), yaw worse.
 - none-s0 practice: one descriptive seed, no clear planning gain.
 
-**Next:** when idm-s3, -s4, idm-ddrift-s3, -s4 are trained, score them on an A10G: 200 rows, pose15, drift in both forms and with both readers, swap shares, rank, and the 394 dev rows (`reality_fitness.py record`, folder names as in `pass_mark.py` load_dev). Then `pass_mark.py idm idm-ddrift --five`.
+**Next:** nothing is queued. The five-seed check of the square was cancelled by Caleb's decision on 2026-12-19, about 20:28 UTC, before any score existed; idm-ddrift-s3 and -s4 were stopped in training. Nothing further on the square. idm-s3 and idm-s4 (plain baselines) stay unscored until something needs them.
 
-**Decided:** old-form practice loop stops at round 2. Own plans against random: open, not re-opened before the five-seed verdict. No seeds 1 and 2 for idm-dfixed. none-ddrift closed. Practice needs no seeds 3 and 4 (both verdicts are final at three seeds).
+**Decided:** old-form practice loop stops at round 2. Own plans against random: open, nothing more spent on it. No seeds 1 and 2 for idm-dfixed. none-ddrift closed. Practice needs no seeds 3 and 4 (both verdicts are final at three seeds).
 
 Closing a box: `~/jepa-eval-logs/close_box.sh <letter> <instance> <volume> [check]` copies off, verifies checksums, terminates, deletes the volume, and stops at the first doubt.
 
