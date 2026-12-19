@@ -949,3 +949,16 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - **The four practised-against-control pairs on this one source model** (same 200 rows): round 1 old form 83.0 / 75.0; round 2 old form 81.5 / 77.5; repaired 0.5 82.0 / 78.5; repaired 1.0 81.0 / 77.5. The practised models sit within 2 points of each other; the controls are 75.0, 77.5, 78.5, 77.5. Control 1 is the lowest, so part of round 1's 8-point lead on this seed looks like a low control and not a larger effect of the old form. Against the other three controls the lead is 3.5 to 4 points, the size seen on `idm-s1` and `-s2`. A reading of a pattern on one model, not added evidence.
   - Random plans also remove the empty-hand belief: far probe 0% on `idm-s0` in both rounds and 1% on `idm-s2`.
   - All three unpractised `idm-ddrift` models hold the empty-hand belief (69%, 66%, 47%; near grasps 98 to 99%), so the practice arm on them has the same thing to fix. Checked before any of its scores.
+- **2026-12-19** **Correction to the own-plans-against-random wording: the lead shrinks at a matched training step.** All three R models were chosen at step 3,500 and all three M1 models at step 4,000. With R scored at step 4,000 as well (the comparison we agreed to report beside the rule's):
+
+  | | own plans (4,000) | R at its chosen step 3,500 (the rule) | R at step 4,000 |
+  |---|---|---|---|
+  | `idm-s0` | 83.0 | 80.5 (+10 / −5) | 80.0 (+9 / −3) |
+  | `idm-s1` | 83.5 | 80.5 (+13 / −7) | 82.0 (+11 / −8) |
+  | `idm-s2` | 84.0 | 82.5 (+9 / −6) | 84.0 (+4 / −4) |
+  | seeds 1 and 2 pooled | | +22 / −13, p 0.18 | +15 / −12, p 0.70 |
+  | per-seed difference | | 2.3 ± 1.9 | 1.5 ± 3.7 |
+
+  - The fixed-rule verdict is unchanged: **open**. The wording becomes: **"own plans against random plans: not established; ahead on all three seeds at the chosen steps, on two of three at a matched step."** The no-contact lead on seeds 1 and 2 drops from +15 / −4 to +8 / −4.
+  - The narrow interval at the chosen steps does not survive a change of 500 training steps, which is the reason it was not leaned on.
+  - Neither downstream arm is affected: each practised model and its control use own-plan records, and each control stops at its model's chosen step.
