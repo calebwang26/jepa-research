@@ -259,6 +259,23 @@ Numbers: `eval/diag/i21_*/`.
   - The squares here are the kind it trained on. Other distractions are untested.
   - **Pass mark for three seeds, fixed on 2026-12-19 before seeds 1 and 2 were scored:** the three standard IDM models must together lose 20 or more episodes net with the square in view, and the three square-trained models must stay within 10 either way. We will also report the pooled difference between the two losses with its sign test, and "contact at start, no turn" on its own, since idm-s0 lost most there (+1 / −8).
 
+## The progress block (3 seeds, 2026-12-19): the first seed's lead did not hold up
+
+24 of the note's 192 numbers are trained to track how far along the task is. All runs on the A10G, 200 episodes, mean ± 95% CI over seeds 0–2:
+
+| | IDM + progress block | standard IDM |
+|---|---|---|
+| plans: all episodes | 78.2 ± 2.9% (79.5 / 77.5 / 77.5) | 75.8 ± 2.6% (75.5 / 77.0 / 75.0) |
+| plans: cube must move | 65.1 ± 4.6% | 61.3 ± 4.1% |
+| plans: cube must also turn | 62.5 ± 13.8% (68.8 / 60.4 / 58.3) | 56.2 ± 9.0% (52.1 / 58.3 / 58.3) |
+| position drift after 10 steps | 2.18 ± 0.70 cm | 2.43 ± 0.52 cm |
+| yaw drift after 10 steps | 8.6 ± 2.5° | 8.8 ± 4.2° |
+
+- **Seed 0 looked good, seeds 1 and 2 did not repeat it.** Won / lost against the same IDM seed: +10 / −2, +7 / −6, +10 / −5. On turn episodes: +8 / −0, +4 / −3, +3 / −3.
+- Pooling all three gives +27 / −13 (p 0.04), but that is not a fair test: seed 0's lead is the reason we trained the other two. Seeds 1 and 2 alone give +17 / −11 (p 0.34).
+- **No consistent sign that the planner uses the block.** Leaving it out of the planner's cost hurts seeds 0 and 2 and helps seed 1 (pooled +15 / −21, p 0.41).
+- It does no harm either: drift is no worse. There may be a small gain, but three seeds can't show one.
+
 ## The ring (none-ring-s0, 2026-12-19): no gain
 
 Part of the notes was shaped as a ring, a natural way to store an angle, in the hope that it would record which way the cube faces. It did not. Cube yaw stays unreadable (linear R² −0.14 / −0.12, like the plain model), planning is no better than plain (63.0% vs 65.5% on the same card, +6 / −11, p 0.33), and the imagination drifts slightly more (1.74 cm after 10 steps vs 1.32 to 1.58 over the three plain seeds). One seed; closed.
