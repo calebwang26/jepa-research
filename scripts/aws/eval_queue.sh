@@ -17,6 +17,8 @@
 # - a restarted queue adopts a run that is still scoring on the box instead of starting it again,
 #   so the queue can be stopped and restarted at any time;
 # - between runs, the box's code is brought up to the local HEAD (sync_code).
+# Budget guards (env): BOX_STOP_AT=<epoch seconds> keeps one fixed auto-terminate time instead of resetting it to
+# 10 h on every pass; NO_LAUNCH=1 never launches a box (a reclaimed one is only logged).
 # Two boxes: start a second queue with another box name on the same runs.txt. Runs are claimed
 # (CLAIMS dir, one folder per run holding the claimer's pid), so the two never score the same run,
 # and git commits are serialised by a lock.
@@ -57,6 +59,7 @@ drop_old_disks() {
 ensure_box() {
   ip=$(running_ip)
   if [ -z "$ip" ] || [ "$ip" = None ]; then
+    [ "${NO_LAUNCH:-0}" = 1 ] && { log "no running box and NO_LAUNCH=1: not launching"; return 1; }
     drop_old_disks
     log "no running box: launching (${LAUNCH_ORDER:-g5 spot, g6 spot, g5 on-demand})"
     local ok=0 m
@@ -77,9 +80,10 @@ ensure_box() {
     log "finishing setup on $ip"
     SNAPSHOT=$SNAPSHOT MAX_HOURS=14 scripts/aws/eval.sh setup "$box" >> "$HOME/jepa-eval-logs/setup-$box.log" 2>&1 && r "touch /scratch/READY" || return 1
   fi
+  local mins=600; [ -n "${BOX_STOP_AT:-}" ] && mins=$(( (BOX_STOP_AT - $(date +%s)) / 60 )); [ "$mins" -lt 1 ] && mins=1
   # 16 GB RAM is not enough when planning overlaps another job: keep 24 GB swap on the NVMe
   r "swapon --show | grep -q swapfile || { sudo fallocate -l 24G /opt/dlami/nvme/swapfile && sudo chmod 600 /opt/dlami/nvme/swapfile && sudo mkswap /opt/dlami/nvme/swapfile >/dev/null && sudo swapon /opt/dlami/nvme/swapfile; }
-     mkdir -p /scratch/jobs /scratch/repo/$OUT/videos; sudo shutdown -c 2>/dev/null; sudo shutdown -h +600" >/dev/null 2>&1
+     mkdir -p /scratch/jobs /scratch/repo/$OUT/videos; sudo shutdown -c 2>/dev/null; sudo shutdown -h +$mins" >/dev/null 2>&1
 }
 
 # the box runs exactly the local HEAD: when HEAD's eval code changed and no job is running, push it
