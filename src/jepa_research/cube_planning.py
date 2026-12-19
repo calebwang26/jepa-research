@@ -289,9 +289,10 @@ def cost_weights(dim: int, spec: str) -> np.ndarray:
     return w
 
 
-def weighted_criterion(model, weights) -> None:
+def weighted_criterion(model, weights, basis=None) -> None:
     """Replace THIS model instance's goal cost (LeWM's JEPA.criterion: summed squared difference between the
-    last predicted note and the goal note) with a per-dim weighted sum. Planner-side only."""
+    last predicted note and the goal note) with a per-dim weighted sum. Planner-side only.
+    basis (D, D): weigh directions instead of raw dims; its columns are the directions (I22, pca)."""
     import types
 
     import torch.nn.functional as F
@@ -299,17 +300,23 @@ def weighted_criterion(model, weights) -> None:
     w = torch.as_tensor(np.asarray(weights, np.float32))
     if w.ndim != 1 or (w < 0).any():
         raise ValueError("cost_dim_weights must be a 1-d array of non-negative weights")
+    U = None if basis is None else torch.as_tensor(np.asarray(basis, np.float32))
+    if U is not None and U.shape != (len(w), len(w)):
+        raise ValueError(f"cost_basis must be ({len(w)}, {len(w)}), got {tuple(U.shape)}")
 
     def criterion(self, info_dict: dict):
         pred_emb, goal_emb = info_dict["predicted_emb"], info_dict["goal_emb"]
         if pred_emb.shape[-1] != len(w):
             raise ValueError(f"cost_dim_weights has {len(w)} dims, the notes {pred_emb.shape[-1]}")
         goal_emb = goal_emb[..., -1:, :].expand_as(pred_emb)
+        if U is not None:
+            d = (pred_emb[..., -1:, :] - goal_emb[..., -1:, :].detach()) @ U.to(pred_emb.device, pred_emb.dtype)
+            return (d.pow(2) * w.to(d.device, d.dtype)).sum(dim=tuple(range(2, pred_emb.ndim)))
         d2 = F.mse_loss(pred_emb[..., -1:, :], goal_emb[..., -1:, :].detach(), reduction="none")
         return (d2 * w.to(d2.device, d2.dtype)).sum(dim=tuple(range(2, pred_emb.ndim)))
 
     model.criterion = types.MethodType(criterion, model)
-    model.cost_dim_weights = w
+    model.cost_dim_weights, model.cost_basis = w, U
 
 
 def read_rows(dataset, idx) -> dict:
@@ -451,6 +458,7 @@ class PlanAudit:
         self.cem_dream = self.expert_dream = None
         self.solves, self.replan_idx, self.goal_note = 0, None, None
         self.pred_end_cost, self.real_end_cost = nan(), nan()
+        self.pred_end_plain, self.real_end_plain = nan(), nan()  # the same two in LeWM's unweighted cost
 
     def expert_actions(self) -> np.ndarray:
         """(n, horizon, block * action_dim) in the planner's normalised action space."""
@@ -516,6 +524,9 @@ class PlanAudit:
                 elif isinstance(v, np.ndarray):
                     infos[k] = v[:, None]
             self.pred_end_cost[env] = float(self.model.get_cost(infos, plan[i:i + 1, None]).float().cpu()[0, 0])
+            if getattr(self.model, "cost_dim_weights", None) is not None:
+                d = infos["predicted_emb"][0, 0, -1].float() - infos["goal_emb"].reshape(-1, infos["goal_emb"].shape[-1])[-1].float()
+                self.pred_end_plain[env] = float(d.pow(2).sum())
 
     def finish_end(self, final_info: dict) -> None:
         """After world.evaluate: the planner's criterion on each env's real final frame (world.infos)."""
@@ -523,7 +534,10 @@ class PlanAudit:
             return
         real = self._encode({k: v for k, v in final_info.items() if k in ("pixels", "fovea_xy")})
         w = getattr(self.model, "cost_dim_weights", None)  # the planner's own (weighted) criterion
-        d2 = (real - self.goal_note) ** 2
+        U = getattr(self.model, "cost_basis", None)
+        diff = real - self.goal_note
+        self.real_end_plain = (diff ** 2).sum(-1).numpy()
+        d2 = (diff if U is None else diff @ U.cpu()) ** 2
         self.real_end_cost = (d2 * (w.cpu() if w is not None else 1.0)).sum(-1).numpy()
 
     @torch.no_grad()
@@ -574,12 +588,14 @@ class PlanAudit:
              "real_goal_gap": self.real_goal_gap,
              "pred_end_cost": self.pred_end_cost, "real_end_cost": self.real_end_cost,
              "ood_cem": self.ood[:, 0], "ood_expert": self.ood[:, 1], "ood_cem_q99frac": self.ood[:, 2]}
+        if getattr(self.model, "cost_dim_weights", None) is not None:
+            r.update(pred_end_plain=self.pred_end_plain, real_end_plain=self.real_end_plain)
         r.update({f"gap_k{j + 1}": self.gap[:, j] for j in range(self.h)})
         r.update({f"expert_err_k{j + 1}": self.expert_err[:, j] for j in range(self.h)})
         return r
 
 
-AUDIT_COLS = ("cost_cem", "cost_expert", "cost_zero", "real_goal_gap", "pred_end_cost", "real_end_cost", "ood_cem", "ood_expert", "ood_cem_q99frac", *(f"gap_k{j}" for j in range(1, 6)), *(f"expert_err_k{j}" for j in range(1, 6)))
+AUDIT_COLS = ("cost_cem", "cost_expert", "cost_zero", "real_goal_gap", "pred_end_cost", "real_end_cost", "pred_end_plain", "real_end_plain", "ood_cem", "ood_expert", "ood_cem_q99frac", *(f"gap_k{j}" for j in range(1, 6)), *(f"expert_err_k{j}" for j in range(1, 6)))
 
 
 def summarize_audit(res: dict) -> dict:
@@ -673,7 +689,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                  seeding: str = "episode", cem_seed: int | None = None, solver_overrides: dict | None = None,
                  oracle_init: bool = False, extra_eval: int = 0, cost_dim_weights=None,
                  precision=None, precision_mode: str = "weighted", precision_penalty: float = 0.0,
-                 model_hook=None) -> dict:
+                 record: bool = False, cost_basis=None, model_hook=None) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
     only: positions in the sampled list to run (default all). With `only`, every
@@ -695,6 +711,11 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     cost_dim_weights: (D,) non-negative weights on the goal cost's squared note difference (weighted_criterion;
         None = LeWM's plain sum). The predictor still runs on the whole note; only the terminal distance
         changes. The audit (expert vs CEM, end of episode) then uses the same weighted cost.
+    cost_basis: (D, D), with cost_dim_weights: the weights are for these directions (columns), not raw dims.
+    record: I22, practice rows only: let every episode run its plans to the end (the environment's own
+        terminate_at_goal=False) and return res["record"], the imagined and real notes of every committed
+        plan (reality_fitness.PlanRecorder). success is then "solved at some step within the budget", the
+        same as ordinary planning's; the final pose is not (episodes go on after solving), so it is left out.
     oracle_init: NOT A SCORE. CEM starts each episode from the expert's recorded plan (OracleInit): an
     upper bound for better search on the same model.
     solver_overrides: e.g. {"num_samples": 600, "topk": 60} or {"n_steps": 60}: CEM budget checks.
@@ -709,6 +730,10 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         raise ValueError("cem_seed only applies with seeding='episode'")
     if audit and distractor is not None:
         raise ValueError("audit=True is for clean planning; the distractor run would encode painted frames")
+    if cost_basis is not None and cost_dim_weights is None:
+        raise ValueError("cost_basis needs cost_dim_weights")
+    if record and (policy == "random" or audit or oracle_init or distractor is not None or seeding != "episode"):
+        raise ValueError("record=True needs a model, seeding='episode', and no audit, distractor or oracle_init")
     os.environ.setdefault("MUJOCO_GL", "egl")
     import hdf5plugin  # noqa: F401
     import hydra
@@ -736,6 +761,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     if cfg.solver.topk > cfg.solver.num_samples:
         raise ValueError(f"CEM topk {cfg.solver.topk} > num_samples {cfg.solver.num_samples}")
     cfg.world.max_episode_steps = 2 * cfg.eval.eval_budget
+    if record:
+        cfg.world.terminate_at_goal = False
     cfg.world.num_envs = batch
     transform = {"pixels": lewm_eval.img_transform(cfg), "goal": lewm_eval.img_transform(cfg)}
     dataset = lewm_eval.get_dataset(cfg, cfg.eval.dataset_name)
@@ -762,7 +789,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
             install_precision(model, prec, precision_mode, precision_penalty)
             log(f"  planning cost: precision-weighted ({prec.mode}, {precision_mode}, penalty {precision_penalty})")
         if cost_dim_weights is not None:
-            weighted_criterion(model, cost_dim_weights)
+            weighted_criterion(model, cost_dim_weights, cost_basis)
         if model_hook is not None:
             model = model_hook(model)
 
@@ -770,20 +797,22 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         """WorldModelPolicy whose info dict goes through `edits` first, in order: the distractor
         (PlanningPainter) on every frame, then the fovea centres (PlanningFovea)."""
 
-        def __init__(self, edits, tracker=None, audit=None, **kw):
+        def __init__(self, edits, tracker=None, audit=None, recorder=None, **kw):
             super().__init__(**kw)
-            self.edits, self.tracker, self.audit = edits, tracker, audit
+            self.edits, self.tracker, self.audit, self.recorder = edits, tracker, audit, recorder
 
         def get_action(self, info_dict, **kw):
             if self.tracker is not None:
                 self.tracker(info_dict)  # raw simulator state, before any edit
             if self.audit is not None:
                 self.audit.on_step(self, info_dict)
+            if self.recorder is not None:
+                self.recorder.on_step(self, info_dict)
             for edit in self.edits:
                 info_dict = edit(info_dict)
             return super().get_action(info_dict, **kw)
 
-    def make_policy(painter=None, tracker=None, audit=None, oracle=None):
+    def make_policy(painter=None, tracker=None, audit=None, oracle=None, recorder=None):
         # A fresh planner per batch: the policy keeps internal state (planned-action
         # queue, frame history), and reusing it across batches lowered success
         # (68% -> 54% on the same 50 episodes).
@@ -796,11 +825,13 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
             oracle.wrap(solver)
         if audit is not None:
             audit.wrap_solver(solver)
+        if recorder is not None:
+            recorder.wrap_solver(solver)
         kw = dict(solver=solver, config=swm.PlanConfig(**cfg.plan_config), process=process, transform=transform)
         edits = [e for e in (painter, PlanningFovea(fovea) if fovea is not None else None) if e is not None]
-        if not edits and tracker is None and audit is None:
+        if not edits and tracker is None and audit is None and recorder is None:
             return swm.policy.WorldModelPolicy(**kw)
-        return PaintedPolicy(edits, tracker, audit, **kw)
+        return PaintedPolicy(edits, tracker, audit, recorder, **kw)
 
     # Same start-state sampling as eval.py.
     ep_col = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
@@ -816,7 +847,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     if video_dir is not None:
         Path(video_dir).mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    succ, end_pos, end_yaw, reach_cm, first_contact, audits = [], [], [], [], [], []
+    succ, end_pos, end_yaw, reach_cm, first_contact, audits, records = [], [], [], [], [], [], []
     action_stats = None
     pos = np.arange(len(idx)) if only is None else np.asarray(only, dtype=int)
     for b in range(0, len(pos), batch):
@@ -845,14 +876,26 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         if oracle_init and model is not None:
             oracle = OracleInit(expert_action_plan(dataset, idx[sl], process, cfg.plan_config.horizon,
                                                    cfg.plan_config.action_block))
-        world.set_policy(make_policy(painter, tracker, auditor, oracle))
+        recorder = None
+        if record:
+            from .reality_fitness import PlanRecorder
+
+            recorder = PlanRecorder(model, len(sl), cfg.plan_config.horizon, cfg.plan_config.action_block,
+                                    cfg.eval.eval_budget, edits=[PlanningFovea(fovea)] if fovea is not None else ())
+        world.set_policy(make_policy(painter, tracker, auditor, oracle, recorder))
         metrics = world.evaluate(
             dataset=dataset, start_steps=start["step_idx"][sl].tolist(), goal_offset=cfg.eval.goal_offset_steps,
             eval_budget=cfg.eval.eval_budget, episodes_idx=start[ep_col][sl].tolist(),
             callables=OmegaConf.to_container(cfg.eval.get("callables"), resolve=True),
             video=(Path(video_dir) / f"batch{b // batch}") if video_dir is not None and (b == 0 or only is not None) else None,
         )
-        succ += list(np.asarray(metrics["episode_successes"]).astype(bool))
+        if recorder is not None:
+            recorder.finish(world.infos)
+            r = recorder.result()
+            records.append({"position": sl[r.pop("env")], **r})
+            succ += list(recorder.success_step > 0)
+        else:
+            succ += list(np.asarray(metrics["episode_successes"]).astype(bool))
         if auditor is not None:
             auditor.finish()
             if cfg.eval.goal_offset_steps == cfg.plan_config.horizon * cfg.plan_config.action_block:
@@ -878,6 +921,9 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
     end_pos, end_yaw = np.concatenate(end_pos), np.concatenate(end_yaw)
     out["final_dist_cm"] = 100 * np.linalg.norm(end_pos - g_pos, axis=1)
     out["final_yaw_err_deg"] = np.degrees(fold(end_yaw - g_yaw, np.pi / 2))
+    if records:
+        del out["final_dist_cm"], out["final_yaw_err_deg"]
+        out["record"] = {k: np.concatenate([r[k] for r in records]) for k in records[0]}
     if reach_cm:
         out["min_reach_cm"] = np.concatenate(reach_cm)
         out["first_contact_step"] = np.concatenate(first_contact)

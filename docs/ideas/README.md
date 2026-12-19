@@ -56,6 +56,7 @@ Lit checks aren't exhaustive. "Open" means "not found yet", never a novelty clai
 | [I05](I05-evolution.md) | Evolve the regularizer settings / architecture | 🔧 evolution (LLM papers), PBT | both | Done (as a tool) | parked |
 | [I10](I10-sleep.md) | Sleep phase: offline replay and downscaling | 🧠 sleep / synaptic homeostasis | dream drift | Not in world models | low priority |
 | [I11](I11-matryoshka.md) | Matryoshka: order slots by importance | 🔧 Matryoshka / nested dropout | partial collapse | Done-ish | skip |
+| [I22](I22-reality-fitness.md) | Reality fitness: plan only with the note directions where the planner's own predictions came true | Caleb's use-it-or-lose-it thesis | dream-wrong planning failures | Partly done (as I16) | 🔧 stage 1 built, results pending |
 
 ## Concept map
 

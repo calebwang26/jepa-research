@@ -42,12 +42,14 @@ def main(argv=None):
     ap.add_argument("--steps", type=int, default=2000, help="head training steps")
     ap.add_argument("--plan-episodes", type=int, default=200, help="the eval's --plan-episodes: their episodes are kept out")
     ap.add_argument("--plan-seed", type=int, default=42, help="the eval's --plan-seed")
+    ap.add_argument("--plan-extra", type=int, default=0, help="the eval's --plan-extra: those rows' episodes are kept out "
+                    "too (400 when settings are chosen on the dev rows 200-599)")
     ap.add_argument("--device", default=None)
     ap.add_argument("--out", help="output .pt (default <run>/precision/<name>.pt)")
     a = ap.parse_args(argv)
     return fit_precision(a.run, a.mode, a.horizon, a.basis, a.head_input, a.context, a.window, a.max_clips,
                          a.val_clips, a.steps, a.device, out=a.out, log=lambda s: print(s, flush=True),
-                         plan_episodes=a.plan_episodes, plan_seed=a.plan_seed)
+                         plan_episodes=a.plan_episodes, plan_seed=a.plan_seed, plan_extra=a.plan_extra)
 
 
 if __name__ == "__main__":
