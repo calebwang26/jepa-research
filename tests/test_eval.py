@@ -723,3 +723,191 @@ def test_episode_seeding_makes_each_episodes_samples_independent_of_its_batch():
     s3 = Solver()
     EpisodeSeeding(43).wrap(s3)
     assert not torch.equal(s3.solve(info([2]))["actions"][0], ep2_in_a)  # another cem_seed = another replay
+
+
+def test_oracle_init_feeds_expert_plan_once():
+    import numpy as np
+    import torch
+
+    from jepa_research.cube_planning import OracleInit
+
+    seen = []
+
+    class Solver:
+        def solve(self, info, init_action=None):
+            seen.append(None if init_action is None else init_action.clone())
+            return init_action
+
+    plan = np.arange(2 * 5 * 25, dtype=np.float32).reshape(2, 5, 25)
+    s = OracleInit(plan).wrap(Solver())
+    s.solve({"pixels": torch.zeros(1, 3)})          # subset of envs: not the batch's first solve, untouched
+    s.solve({"pixels": torch.zeros(2, 3)})          # first full solve: the expert's plan
+    s.solve({"pixels": torch.zeros(2, 3)}, torch.ones(2, 5, 25))  # later solves keep the planner's own
+    assert seen[0] is None
+    assert torch.equal(seen[1], torch.from_numpy(plan))
+    assert torch.equal(seen[2], torch.ones(2, 5, 25))
+
+
+def test_read_rows_restores_order():
+    import numpy as np
+
+    from jepa_research.cube_planning import read_rows
+
+    class DS:
+        def get_row_data(self, idx):
+            idx = np.asarray(idx)
+            assert (np.diff(idx) > 0).all(), "h5-style: strictly increasing rows only"
+            return {"x": idx * 10, "y": np.stack([idx, -idx], 1), "name": "cube"}
+
+    got = read_rows(DS(), [5, 1, 9, 3, 5])  # repeats too: overlapping 25-row windows of nearby start rows
+    assert got["x"].tolist() == [50, 10, 90, 30, 50]
+    assert got["y"][:, 1].tolist() == [-5, -1, -9, -3, -5]
+    assert got["name"] == "cube"
+
+
+def test_subset_result_slices_per_episode_arrays_only():
+    import numpy as np
+
+    from jepa_research.cube_planning import subset_result
+
+    res = {"success": np.array([1, 0, 1, 1]), "position": np.arange(4), "seconds": 12.0,
+           "gap_k1": np.array([1.0, 2.0, 3.0, 4.0])}
+    s = subset_result(res, res["position"] < 2)
+    assert s["success"].tolist() == [1, 0] and s["gap_k1"].tolist() == [1.0, 2.0] and s["seconds"] == 12.0
+
+
+def test_rescore_merge_keeps_legacy_once(tmp_path):
+    import json
+
+    from rescore_merge import merge
+
+    run, new = tmp_path / "run", tmp_path / "new"
+    run.mkdir(), new.mkdir()
+    (run / "metrics.json").write_text(json.dumps({"metrics": {"plan/all/success": 0.7, "plan/distractor/all/success": 0.5,
+                                                              "probe/x": 1.0}, "seconds": {"planning": 9}}))
+    (run / "planning_episodes.csv").write_text("old")
+    (new / "metrics.json").write_text(json.dumps({"metrics": {"plan/all/success": 0.8, "plan/all/n": 600},
+                                                  "plan_seeding": {"seeding": "episode"}, "seconds": {"planning": 30}}))
+    (new / "planning_episodes.csv").write_text("new")
+    m = merge(run, new)["metrics"]
+    assert m["plan/all/success"] == 0.8 and m["plan_legacy/all/success"] == 0.7
+    assert "plan/distractor/all/success" not in m and m["plan_legacy/distractor/all/success"] == 0.5
+    assert m["probe/x"] == 1.0
+    assert (run / "planning_episodes.csv").read_text() == "new"
+    assert (run / "planning_episodes_legacy.csv").read_text() == "old"
+    (new / "metrics.json").write_text(json.dumps({"metrics": {"plan/all/success": 0.9, "plan/all/n": 600},
+                                                  "plan_seeding": {"seeding": "episode"}}))
+    m = merge(run, new)["metrics"]  # a second rescore never overwrites the legacy numbers
+    assert m["plan/all/success"] == 0.9 and m["plan_legacy/all/success"] == 0.7
+    assert (run / "planning_episodes_legacy.csv").read_text() == "old"
+
+
+def test_plan_audit_end_costs_map_the_second_solve_to_running_envs():
+    import torch
+    from jepa_research.cube_planning import PlanAudit
+
+    D, H, B = 4, 5, 5
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.p = torch.nn.Parameter(torch.zeros(1))
+
+        def get_cost(self, infos, cand):  # (1, S, H, D): cost = the plan's last block, squared
+            return cand[:, :, -1].pow(2).sum(-1)
+
+        def encode(self, info):
+            px = info["pixels"].float()
+            info["emb"] = px.reshape(*px.shape[:2], -1)[..., :D]
+            return info
+
+    class Solver:
+        device, dtype = "cpu", torch.float32
+
+        def solve(self, info_dict, init_action=None):
+            m = len(info_dict["pixels"])
+            return {"actions": torch.arange(1, m + 1, dtype=torch.float32)[:, None, None].expand(m, H, D).clone()}
+
+    class Policy:
+        def _prepare_info(self, d):
+            return {k: torch.as_tensor(v) for k, v in d.items()}
+
+    a = PlanAudit(Model(), None, np.array([0, 10, 20]), {}, horizon=H, block=B)
+    sol = a.wrap_solver(Solver())
+    a.scored = True  # skip the first-solve scoring (needs the dataset); this test is about the end audit
+    sol.solve({"pixels": torch.zeros(3, 1, D)})
+    for t in range(H * B + 1):
+        term = np.array([False, t >= 10, False])  # env 1 succeeded early
+        a.on_step(Policy(), {"pixels": np.zeros((3, 1, D)), "terminated": term})
+        if t == H * B:
+            sol.solve({"pixels": torch.zeros(2, 1, D)})  # the second solve: envs 0 and 2 only
+    assert a.replan_idx.tolist() == [0, 2]
+    assert np.allclose(a.pred_end_cost, [D * 1.0, np.nan, D * 4.0], equal_nan=True)
+    a.goal_note = torch.zeros(3, D)
+    a.finish_end({"pixels": np.stack([np.ones((1, D)), np.zeros((1, D)), 2 * np.ones((1, D))]), "other": 1})
+    assert np.allclose(a.real_end_cost, [D, 0, 4 * D])
+
+
+def test_end_split_classifies_failures_against_the_successes_yardstick():
+    from jepa_research.cube_planning import end_split
+
+    succ = np.array([1] * 10 + [0] * 4, bool)
+    real = np.r_[np.linspace(0.1, 1.0, 10), [0.5, 5.0, 5.0, 5.0]]
+    pred = np.r_[np.full(10, 0.3), [0.2, 0.4, 7.0, np.nan]]
+    out = end_split({"success": succ, "real_end_cost": real, "pred_end_cost": pred})
+    assert out["plan/audit/end/failures"] == 4
+    assert (out["plan/audit/end/aliasing"], out["plan/audit/end/dream_wrong"], out["plan/audit/end/both_far"],
+            out["plan/audit/end/unscored"]) == (1, 1, 1, 1)
+    sub = end_split({"success": succ, "real_end_cost": real, "pred_end_cost": pred},
+                    mask=np.r_[np.ones(10, bool), [True, False, False, False]], prefix="x/")
+    assert sub["x/failures"] == 1 and sub["x/aliasing"] == 1 and sub["x/yardstick"] == out["plan/audit/end/yardstick"]
+
+
+def test_expert_action_plan_handles_start_rows_closer_than_a_plan():
+    from jepa_research.cube_planning import expert_action_plan
+
+    class DS:
+        def get_row_data(self, idx):
+            idx = np.asarray(idx)
+            assert (np.diff(idx) > 0).all(), "h5-style: strictly increasing rows only"
+            return {"action": np.stack([idx, idx], 1).astype(float)}
+
+    class Ident:
+        def transform(self, x):
+            return x
+
+    plan = expert_action_plan(DS(), [100, 110], {"action": Ident()}, horizon=5, block=5)  # windows overlap
+    assert plan.shape == (2, 5, 10)
+    assert plan[1].reshape(-1, 2)[0].tolist() == [110, 110] and plan[0].reshape(-1, 2)[-1].tolist() == [124, 124]
+
+
+def test_weighted_criterion_matches_lewm_and_masks_dims():
+    import torch
+    import torch.nn.functional as F
+
+    from jepa_research.cube_planning import cost_weights, weighted_criterion
+
+    class M:
+        def criterion(self, info_dict):  # LeWM's JEPA.criterion
+            pred, goal = info_dict["predicted_emb"], info_dict["goal_emb"]
+            goal = goal[..., -1:, :].expand_as(pred)
+            return F.mse_loss(pred[..., -1:, :], goal[..., -1:, :], reduction="none").sum(dim=tuple(range(2, pred.ndim)))
+
+    torch.manual_seed(0)
+    info = {"predicted_emb": torch.randn(2, 3, 4, 8), "goal_emb": torch.randn(2, 3, 1, 8)}
+    plain, m = M().criterion(info), M()
+    weighted_criterion(m, np.ones(8))
+    assert torch.allclose(m.criterion(info), plain)
+    d2 = (info["predicted_emb"][..., -1, :] - info["goal_emb"][..., -1, :]) ** 2
+    weighted_criterion(m, cost_weights(8, "mask:2:5"))
+    assert torch.allclose(m.criterion(info), d2.sum(-1) - d2[..., 2:5].sum(-1))
+    weighted_criterion(m, cost_weights(8, "only:2:5"))
+    assert torch.allclose(m.criterion(info), d2[..., 2:5].sum(-1))
+    weighted_criterion(m, cost_weights(8, "scale:2:5:4"))
+    assert torch.allclose(m.criterion(info), d2.sum(-1) + 3 * d2[..., 2:5].sum(-1))
+    with pytest.raises(ValueError):
+        cost_weights(8, "mask:5:2")
+    with pytest.raises(ValueError):
+        cost_weights(8, "scale:2:5:-1")
+    with pytest.raises(ValueError):
+        weighted_criterion(m, np.ones(7)) or m.criterion(info)

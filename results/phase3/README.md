@@ -74,30 +74,97 @@ A bigger CEM, by itself, would likely make things worse, since it would find eve
 
 Scripts: `scripts/diag/contact_budget.py`, `scripts/diag/expert_vs_cem_cost.py`. Raw numbers: `results/phase3/eval/diag/`. Caveat: one checkpoint (idm-s0) and 43 episodes; the expert's actions are scored after the planner's action normalisation and grouped 5 env steps per model step, as the planner does.
 
-**Direct measurement of the exploitation (added the same day).**
+**Direct measurement of the exploitation: 3 seeds, all 200 episodes (replaces a 60-episode first look that overstated the effect).**
 
-> **Correction (same evening):** the table below comes from the first 60 episodes only. On all 200 episodes the effect is much smaller: after the first block, failures diverge about 2x more than successes. idm-s0: 7.9x vs 4.3x; idm-s1: 9.8x vs 4.5x. The 3-seed version, with confidence intervals, will replace this section. Treat the 60-episode numbers as a first look that overstated the effect.
-- *Why the cost comparison alone wasn't enough.* The planner searches for the plan the model scores best, so on any imperfect model its plan will out-score almost any fixed plan, including the expert's. That is why item 3 above looked the same on successes and failures.
-- *What we measured instead.* The planner's first plan runs whole for 25 steps before it re-plans. After each 5-step block of that plan, the planner audit compares two notes:
-  - the note the model *dreamed* for that moment;
-  - the note of the frame the simulator *really* produced.
-- *The scale.* Distances are given in units of the model's own one-step error on the expert's actions (its typical error after a single prediction).
+**What we measured.** The planner's first plan runs whole for 25 steps before it re-plans. After its first 5-step block, we compare:
+- the note the model *dreamed* for that moment;
+- the note of the frame the simulator *really* produced.
 
-idm-s0, the first 60 of the 200 planning episodes, episodes still running at that point:
+Distances are in units of the model's own one-step error, so arms with different note scales are comparable. Only episodes still running at that point count. Mean ± 95% CI over seeds 0–2:
 
-| after the plan's block | successes | failures |
+| | IDM | plain SIGReg |
 |---|---|---|
-| 1 (5 steps) | 1.6x | 18.7x |
-| 2 (10 steps) | 4.1x | 34.8x |
-| 3 (15 steps) | 7.9x | 92.6x |
-| 5 (25 steps) | (all finished) | 186.5x |
+| dream-vs-reality after one block, successes | 4.4x ± 0.4 | 7.4x ± 3.5 |
+| the same, failures | 10.3x ± 6.4 | 15.3x ± 0.6 |
+| failures ÷ successes, per seed | 1.9, 2.2, 2.9 | 1.9, 2.6, 1.9 |
+| expert's plan beats CEM's on the model's own cost | 16% ± 5% | 47% ± 3% |
+| how unusual CEM's actions are: Mahalanobis distance per 5-step block, failures / successes (the expert's: 4.2) | 10.3 / 9.9 | 12.4 / 10.7 |
+| share of CEM blocks more unusual than 99% of recorded blocks, failures / successes | 14% / 5% | 29% / 14% |
 
-Episodes counted: about 8 to 15 successes per block and 17 failures; successes drop out of later blocks because they finish early.
+**What it shows.**
+- **Failures leave the dream about twice as fast as successes,** in all six runs (ratio at least 1.86). That is a moderate but consistent effect.
+- **Every CEM plan is unusual:** about 10 against 4.2 for the expert's recorded actions. Failures are only the more extreme end. So "the planner exploits model error" is real, but it isn't the whole story of why plans fail.
+- **On plain SIGReg the expert's plan out-scores CEM's in about half the episodes;** on IDM in only 16%. So with plain SIGReg, CEM often fails even to find the plan its own model prefers. That is a search failure as well as a model failure.
+- **A steadier dream is not harder to fool.** idm-slow-s0, whose dream drifts less, has the same failure gap as idm-s0 (7.8x vs 7.9x).
 
-**What the table shows.**
-- On the *expert's* actions, the dream stays close: 2.7x after 5 blocks.
-- On the plans that *failed*, reality leaves the dream almost at once: 18.7x after the first 5 steps.
-- So failures are plans that only work in the dream. The planner found actions outside what the model learned from, and the model mispredicted them as reaching the goal. That is exploitation of model error, measured directly.
+**Model failure, not search failure (plain SIGReg).** For each failed episode we compared, on the model's own cost, the plan the planner settled on with the expert's recorded plan.
+- On IDM, the planner's plan usually scores better than the expert's, and still fails: a plain model failure (65% of IDM's failures).
+- On plain SIGReg, the expert's plan scored better in about two-thirds of failures. That first looked like the planner not searching enough.
+- The budget check below rules that out. With twice the search rounds, the planner finds plans the model scores better than the expert's in 74% of episodes, and success doesn't move.
+- **So plain SIGReg's cost has wrong plans as cheap as right ones.** Those failures are the model's, not the search's.
+
+**Budget check on plain SIGReg (none-s0): mostly not a search-budget problem.** Same 200 episodes and planner seed, compared episode by episode (`results/phase3/eval/diag/budget_none_s0/`):
+
+| planner budget | success all / must-move / turn | vs default (won/lost) | median plan cost | expert's plan scores better |
+|---|---|---|---|---|
+| default (300 samples × 30 rounds) | 64.0 / 42.4 / 22.9 | – | 1.74 | 52% |
+| 2× samples | 68.0 / 48.8 / 27.1 | +14 / −6 (p = 0.12) | 2.08 | 59% |
+| 4× samples | 68.0 / 48.8 / 27.1 | +13 / −5 (p = 0.10) | 2.63 | 60% |
+| 2× rounds | 64.5 / 43.2 / 20.8 | +5 / −4 (p = 1.0) | 0.80 | 26% |
+| *oracle: search starts at the expert's plan (not a score)* | *97.5 / 96.0 / 97.9* | *+67 / −0* | *0.74* | *7.5%* |
+
+- **More rounds find much cheaper plans, but success doesn't move.**
+  - The planner now beats the expert's plan on the model's own cost in most episodes, and still fails.
+  - 37 of the 71 failures are plans the model scores *better* than the expert's.
+  - So most "candidate search failures" were plans the planner hadn't yet pushed into a wrong low-cost spot. Search harder and they become model failures.
+  - For plain SIGReg the label is misleading: its cost landscape has wrong plans that score as well as the right one.
+- **Started at the expert's plan, the same planner and model succeed 97.5% of the time.**
+  - The plan it ends with isn't the expert's: its cost falls to 40% of the expert's, and its actions move far from the expert's.
+  - So the right answer sits in a good valley of the model's cost landscape, and the planner stays there once inside. From a blind start it usually settles in a different, equally deep valley that fails.
+  - (Not a score: it uses the recorded answer. The planner returns the average of its best samples, so its final plan isn't guaranteed to cost less than the expert's.)
+- **Implication:** plain SIGReg's planning gap to IDM is mostly *which valley the planner lands in*, not too little search. The same check on idm-s0 is running.
+
+*Footnote:* 2× or 4× samples add about 4 points (+14/−6 and +13/−5 episodes, p ≈ 0.1). That's suggestive, not significant, and it stops growing after 2×. The rescoring pass keeps LeWM's default budget (300 samples × 30 rounds) so results stay comparable with LeWM's protocol.
+
+**Replay noise.** Re-planning the same checkpoint on the same 200 episodes moved success by +2, 0 and −2 points (IDM) and −0.5, +0.5 and +5 points (plain). The cause: the planner (CEM) draws random numbers, and which numbers an episode got depended on which other episodes shared its batch.
+
+**Fix: per-episode seeding** (`--plan-seeding episode`). Each episode's random numbers now come from the episode itself, so a rerun is exactly reproducible. Checked on idm-s0: batch 25 vs batch 10 gave identical success on all 50 shared episodes.
+
+**What's left is genuine planner luck** (`results/phase3/eval/diag/replay_noise_idm_s0.json`):
+- With three different planner seeds (42, 43, 44), idm-s0 scored 77.0%, 76.5% and 75.0%. That's a standard deviation of 1 point.
+- 34 of the 200 episodes are knife-edge: they succeed with some seeds and fail with others.
+- So a single planning score still carries about ±2–3 points of luck. Planning differences smaller than that, between two single-seed runs, are noise.
+
+**Knife-edge vs always-fail (idm-s0, three planner seeds).**
+
+| | episodes | dream-vs-reality gap after one block (median) | expert's plan scores better than CEM's |
+|---|---|---|---|
+| always succeed | 133 | 4.4 | 8% |
+| knife-edge (flip between seeds) | 34 | 4.9 | 29% |
+| always fail | 33 | 10.7 | 39% |
+
+- Knife-edge episodes look like successes to the model: its dream stays about as accurate. Whether they succeed is down to the planner's luck.
+- The 33 always-fail episodes are the ones that say something about the model: there the planner's plan leaves the dream about 2.4x faster.
+- The gap column comes from the audit run, a single planner draw, in the model's raw note units.
+
+**Three sources of planning noise, and what each fix does.**
+
+1. **Planner luck:** about 1 point (SD) on idm-s0. Removed between reruns by episode seeding; averaging several planner seeds would shrink it further.
+2. **Which episodes we test on:** about 2.9 points (standard error at 78% success over 200 episodes).
+   - When two models are compared on the same 200 episodes, only the episodes where they disagree count: about 2 points at 200 episodes, about 1.2 at 600.
+   - So the rescoring pass plans **600 episodes** (one planner seed) for the baselines and key arms.
+   - The first 200 are exactly today's episodes, so every earlier table stays a subset and comparable (`plan/first200/*`).
+   - Turn-needed episodes triple, from 48 to about 144.
+3. **Which training seed we got:** IDM 75.5 / 80.5 / 79.5, SD 2.6 points.
+   - This one dominates the headline ± over three training seeds (the 95% multiplier is 4.3 when n = 3).
+   - **More planning episodes will not shrink the headline interval much; only more training seeds do.**
+
+**Protocol fact: most planning episodes come from recordings the model trained on.**
+- Following LeWM's evaluation, the planner draws start/goal pairs from the whole recording.
+- Only 1,000 of the 10,000 recorded episodes are held out from training, so about 90% of planning episodes start in one the model saw.
+- That's the same for every arm, so comparisons between arms stand.
+- From the rescoring pass on, scores are also split into `plan/heldout/*` (start in a held-out episode, about 60 of 600) and `plan/train_ep/*`.
+
 
 These numbers are now computed for every scored run (`plan/audit/*` in metrics.json, five of them in summary.md):
 - `plan/audit/expert_rank`: the share of episodes where the expert's plan beats CEM's on the model's own cost. Higher means the model ranks the true plan better.
@@ -110,3 +177,54 @@ These numbers are now computed for every scored run (`plan/audit/*` in metrics.j
   - **The drift drop is the firmer part.** On the 43 no-contact must-move episodes: 33% vs 21%.
   - Seeds 1 and 2 are training.
 - **Plain + slow (none-slow-s0)** has the steadiest dream of any run (pos_self 1.08 cm), but plans worse than none-s0 (61.5 vs 66.0; 10 wins, 19 losses, p = 0.14). The note still carries no cube yaw, so steadier dreams don't help without IDM.
+
+## Sleep and nap (seed 2), scored 2026-12-18
+
+**What they are.** Both take the finished idm-s2 model, freeze its encoder, and train only the predictor for one more epoch.
+- *Sleep* practises on the model's own open-loop dreams.
+- *Nap* is the control: ordinary one-step training, no dreams.
+
+**Result.** One more epoch of predictor-only training on a frozen encoder halves drift at unchanged planning:
+- position drift 2.57 → 1.06 cm at k = 10, yaw 10.5 → 3.3°;
+- open-loop dreams (sleep) add nothing over the one-step control (nap); nap matches or beats sleep on every row;
+- n = 1, seed 2. Repeats on idm-s0/s1, none-s0/s1/s2 and idm-slow-s2 are training.
+
+**Why that's surprising.** The drop is already there at the first step (2.09 → 0.86 cm at k = 1), so it isn't about errors piling up over a long dream. One candidate explanation, being checked now:
+- During joint training, BatchNorm layers normalise with each batch's own statistics.
+- The planner, the readers and the drift eval use the running statistics instead.
+- The nap retrains the predictor on exactly the eval-mode notes, which would close that train/eval gap.
+
+**Seed 0 repeats it (idm-s0-nap):**
+- Drift: position 2.53 → 1.11 cm at k = 10, yaw 8.96 → 3.27°, one-step error −53%.
+- Planning, compared on exactly the same episodes and planner seed: 75.0% vs 77.0%. The nap wins 5 episodes and loses 9 (p = 0.42), so no change.
+- On the 33 episodes idm-s0 *always* fails, the nap solves only 2. **Halving drift doesn't rescue the episodes where the model is fooled.**
+- *Watch:* turn-needed went 58.3 → 47.9 on seed 0. That is 5 episodes out of 48, and seed 2 was flat, so it isn't read as a cost yet. The 600-episode rescoring (about 144 turn-needed episodes) will settle it.
+
+**BatchNorm gap: checked and rejected.** The original models predict *better* on the eval-mode notes than on batch-statistic notes (`scripts/diag/bn_gap.py`; raw numbers in `results/phase3/eval/diag/bn_gap_*`).
+- Normalised one-step error: idm-s2 0.0128 eval mode vs 0.0163 batch statistics; none-s2 0.0038 vs 0.0073.
+- The nap cut idm-s2's eval-mode error by 55% (to 0.0058), but its batch-statistic error by only 22% (to 0.0127).
+- So part of the nap's gain is fitting the predictor to the exact, deterministic notes the planner sees.
+- IDM's one-step error is 3.3x plain SIGReg's before the nap. Whether that is predictor lag caused by IDM is settled by the plain-SIGReg naps below: it is.
+
+**Does IDM share anything with the predictor?** The IDM head does not use the action encoder: it reads two notes and outputs the raw action (`regularizers/aux.py`). But its second term (alpha_pid) trains the *predictor* directly, so that the predicted next note lets the head recover the action. During joint training the predictor therefore serves two losses; the nap trains it on prediction alone.
+
+**The nap's drift gain is IDM-specific (three IDM seeds, two plain seeds; scored 2026-12-18).** The test above was whether plain SIGReg's error also halves after a nap. It does not:
+
+| | position drift k = 10 (cm) | yaw drift k = 10 (°) | one-step note error |
+|---|---|---|---|
+| IDM (s0 / s1 / s2) | 2.43 ± 0.52 (2.53 / 2.19 / 2.57) | 8.8 ± 4.2 | 0.0121 |
+| IDM + nap | **1.09 ± 0.06** (1.11 / 1.08 / 1.06) | **3.2 ± 0.6** | 0.0056 |
+| plain (s0 / s1 / s2) | 1.47 ± 0.33 (1.58 / 1.50 / 1.32) | 6.4 ± 0.7 | 0.0040 |
+| plain + nap (s0, s1; s2 pending) | 1.41, 1.36 | 5.5, 5.9 | 0.0037, 0.0035 |
+
+Mean ± 95% CI over seeds.
+- On plain SIGReg the nap changes little: position drift −7 to −10%, one-step error −10 to −12%. On IDM, position drift falls by 55%.
+- After a nap, IDM's dream is steadier *in physical units* than plain SIGReg's, with or without a nap. The confidence intervals don't overlap for position or yaw.
+- The one-step error in note units stays higher for IDM + nap (0.0056 vs 0.0040). That number is a distance between notes, and IDM's notes are shaped differently, so the physical readers are the fair comparison across arms.
+- So "IDM pays in drift" comes from how IDM trains its predictor jointly (the alpha_pid term above), not from what IDM's notes hold. One predictor-only epoch removes it.
+- Planning didn't change on any seed (idm-s1: 80.5 vs 80.5, with 10 episodes won and 10 lost; idm-s0: 75.0 vs 77.0; idm-s2: 80.0 vs 79.5).
+- The plain + nap three-seed interval will be added when none-s2-nap is scored.
+
+**Caution for the drift rule.** Planning didn't move (79.5 → 80.0) while drift halved. That weakens the assumed link between our drift measure and planning success, which the drift rule relies on.
+
+**Encoder frozen, as intended.** Every reader and health value matches idm-s2: linear and kNN readers exactly, tree readers within 0.0002 (they vary slightly across machines).
