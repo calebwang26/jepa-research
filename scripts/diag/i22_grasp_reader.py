@@ -26,7 +26,7 @@ P = R.predict(T(X[test])); acc = {"n_test": int(test.sum()), "cube_err_cm_median
   "gripper_err_cm_median": float(np.median(np.linalg.norm(P[:, 3:] - ee[test], axis=1))), "contact_auc": float(roc_auc_score(con[test], C.decision_function(T(X[test])))),
   "contact_acc": float((C.predict(T(X[test])) == con[test]).mean()), "contact_base_rate": float(con[test].mean())}
 print("[grasp] reader on held-out expert frames:", {k: round(v, 3) for k, v in acc.items()})
-pv = np.unique(d["plan"]); p1 = d["plan"] == pv[0]; arr, cut = d["arrived_before"], d["cut_short"]
+pv = np.unique(d["plan"]); p1 = d["plan"] == pv[0]; arr = d["arrived_before"]; cut = (d["success_step"] > 0) & (d["success_step"] <= np.where(p1, 25, 50))  # arrives by the last step, inclusive
 # start contact: the true recorded value at the start frame (plan 1 only)
 rows = d["row"]; u, inv = np.unique(rows, return_inverse=True)
 with h5py.File(H5, "r") as f: c0 = (np.asarray(f[cols[3]][u]).reshape(len(u), -1)[:, 0] > 0.5)[inv]
@@ -36,7 +36,7 @@ def read(Z): q = R.predict(T(Z.reshape(-1, Z.shape[-1]))).reshape(n, 6, 6); retu
 (cr, gr, kr), (ci, gi, ki) = read(Zr), read(Zi); gc = R.predict(T(d["zg"]))[:, :3]
 L = np.linalg.norm; res = {"reader": acc, "groups": {}}
 G = {"plan 1 arrives, contact at start": p1 & cut & c0, "plan 1 arrives, no contact at start": p1 & cut & ~c0, "plan 1 fails, contact at start": p1 & ~cut & c0,
-     "plan 1 fails, no contact at start": p1 & ~cut & ~c0, "plan 2, still not there": ~p1 & ~cut}
+     "plan 1 fails, no contact at start": p1 & ~cut & ~c0, "plan 2, never arrives": ~p1 & ~cut}
 for name, m in G.items():
     if not m.any(): continue
     md = lambda v: float(np.median(v[m])); r = {"n": int(m.sum())}
