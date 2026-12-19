@@ -744,3 +744,27 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
     - **Not yet shown:** that practice is the cause and not 4,000 more predictor steps (control 1 is training); that the dreams of M1's *own* new plans are faithful (round 2's fresh record); drift and the gripper probe.
     - **Standing caveat, whatever the control says:** practice is 1,200 episodes of simulator interaction that the baselines never get. A win here is a win for "let the model try its plans and learn from what happened", which is a different and easier setting than learning from the fixed dataset, and a known family of techniques. It is reported as that.
   - **Fleet at 11:03 UTC, all healthy:** `idm-ddrift-s1` / `-s2` at step 50,300 of 63,980 (done about 12:25 UTC); `none-ddrift-s1` / `-s2` and `idm-dflicker-s0` at 48,000 (about 12:00); `idm-dfixed-s0` at 30,550 (about 14:05).
+- **2026-12-19** **I23 round 1 against its control: practice is the cause, not the extra training. The seed replication is brought forward.** One seed (`idm-s0`), one round; the M3 rule still stands for the full loop.
+  - **A10G, same 200 rows.** M1 (practised) 83.0, control 1 (same 4,000 steps, expert clips only) 75.0, M0 75.5.
+
+    | | n | M1 | control 1 | M0 | M1 vs control | control vs M0 |
+    |---|---|---|---|---|---|---|
+    | all | 200 | 83.0 | 75.0 | 75.5 | +21 / −5, p 0.002 | +5 / −6 |
+    | must-move | 125 | 72.8 | 60.0 | 60.8 | +21 / −5, p 0.002 | +5 / −6 |
+    | turn-needed | 48 | 62.5 | 52.1 | 52.1 | +8 / −3, p 0.23 | +2 / −2 |
+    | no contact at start | 43 | 60.5 | 27.9 | 25.6 | +14 / −0, p 0.0001 | +3 / −2 |
+    | contact, turn needed | 32 | 59.4 | 59.4 | 56.2 | +3 / −3 | +2 / −1 |
+    | contact, no turn | 50 | 92.0 | 88.0 | 94.0 | +4 / −2 | +0 / −3 |
+
+  - **The false belief is gone.** Gripper probe (close in place with the cube far away, 200 frames): the cube is imagined in the hand in 77% of frames for M0 and 0% for M1; "move away while closing" 64% to 0%. With the expert's own actions M1 still imagines the grasp in 92% of frames (true 96%), so it has not simply learned "the cube never follows".
+  - **Two blemishes, tracked each round:** the imagined cube still slides about 4 cm when it should stay put (19 cm for M0); and in the 16 frames that start 5 to 10 cm from the cube under expert actions, M1 imagines the grasp in 25% (true 75%, M0 75%), which may be over-correction or may be 16 frames. A larger near-frame sample is asked for.
+  - **Drift is better, and is not credited to practice.** Expert-clip drift at 10 steps: position 1.75 cm (M0 2.53; IDM seeds 2.19 to 2.58), yaw 5.0° (9.0°; 7.1 to 10.5). Control 1's error on held-out expert clips is lower still (0.0099 against 0.0138), so this is the known effect of a predictor-only tail. The drift rule raises no objection.
+  - **Reading.** The encoder was frozen, so the note is unchanged. What changed is what the predictor believes happens in situations the expert clips never show: a hand closing on nothing. For the go-and-get failures the bottleneck was a false belief in the predictor, not information missing from the note. This is the "keep what makes the planner's predictions agree with reality" test applied to the predictor's weights instead of to slots.
+  - **What it is not.** One seed. Practice is 1,200 episodes (60,000 simulator steps) the baselines never get, so it is not a like-for-like win over `sigreg` and `sigreg + idm`, and learning a model from the agent's own rollouts is a known family of techniques: no novelty claim before the related-work check. Control R (random first-round candidates instead of chosen plans, PR #108, merged after a full suite: 461 passed) started at 11:34 UTC and says whether the model's own plans matter or any off-expert motion does.
+  - **Decision: replicate round 1 on `idm-s1`, `idm-s2` and `none-s0` now, in parallel with rounds 2 and 3, instead of after M3.** Reason: the round-1 result already clears what the M3 rule asks (beats M0 and the control at p < 0.05, drift inside the range), recording is the slow step (about two hours per model), and waiting buys nothing. Cap $15, extra A10G spot boxes allowed for it.
+  - **Pass mark for "one round of practice helps IDM", fixed before any of it is recorded** (A10G, 200 rows, each seed's M1 against its own control 1 with the control stopped at M1's chosen step):
+    - *A:* seeds 1 and 2 alone, paired on episodes, pooled, exact two-sided sign test: both ahead and p < 0.05.
+    - *B:* per-seed difference M1 − control 1 in "all" over the three seeds, mean ± 95% t-interval, excludes zero.
+    - Confirmed if A and B. Not confirmed if A is net zero or negative or p ≥ 0.20. Anything between is reported as open and goes to Caleb.
+    - Predictions: the gain is in no-contact starts; the gripper probe falls below 20% on each seed; M1's expert-clip drift is not above its own M0's.
+    - `none-s0` is reported beside it as one seed: does practice help without IDM.
