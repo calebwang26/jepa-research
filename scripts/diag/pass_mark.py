@@ -35,7 +35,16 @@ FIVE SEEDS (--five), declared 2026-12-19 before seeds 3 and 4 of idm and idm-ddr
     ... --practice repaired51|repaired52 [--family idm-ddrift] --five     ONLY if the three-seed verdict printed above is OPEN ("confirmed" and "not
         shown" are final). Same setting on seeds 3 and 4, one verdict at five seeds: A' = seeds 1 to 4 pooled, p < 0.05; B' = the five-seed interval
         excludes zero. Confirmed if both, otherwise "not established at five seeds": final, no further extension. This is a second look, taken only after
-        an open first look; say so wherever the result is quoted."""
+        an open first look; say so wherever the result is quoted.
+
+OTHER EPISODES (--practice repaired51 [--family idm-ddrift] --dev), committed 2026-12-19 before any practised model or control was scored on them: the 394
+    dev rows, none shared with the 200 test rows' or the practice episodes. The 200-row verdict stands whatever this shows.
+    "Held on dev rows": three seeds pooled, paired, exact two-sided p < 0.05, and all three seeds ahead. Otherwise the headline becomes "confirmed on the 200
+    test rows, not held on the 394 dev rows". For idm-ddrift the check applies, under the same rule, only if its 200-row verdict is CONFIRMED.
+    Named in advance: "contact, turn" rows, test and dev together, three seeds pooled. Behind at p < 0.05 = stated as a cost; otherwise "behind on the counts,
+    not significant". Beside it, no verdict: no-contact starts, and the control against its own M0.
+    What was chosen without these rows: the share (0.5), the form, the training step (lowest error on held-out practice plans). What was not: the empty-hand
+    mistake itself was first seen on them, on idm-s0 (I22), so seeds 1 and 2 are the cleaner part."""
 import argparse
 from pathlib import Path
 
@@ -94,9 +103,45 @@ def five(a, name):
         print("(b)", "held at five seeds" if ok else "confirmed at three seeds, not held at five")
 
 
+DEV = Path.home() / "jepa-eval-logs/i22_a10g"  # reality_fitness.py record's folders, one per run
+
+
+def load_dev(run):
+    p = DEV / run / "record_g1_episodes.csv"
+    d = pd.read_csv(p) if p.exists() else None
+    if d is not None and len(d) != 394:
+        raise SystemExit(f"{run}: {len(d)} dev rows, 394 expected (a resumed recording writes only its last part)")
+    return d
+
+
+def dev(a, name):
+    P = [(load_dev(name(s)[0]), load_dev(name(s)[1]), load_dev(f"{a.family}-s{s}")) for s in range(3)]
+    missing = [n for s, t in enumerate(P) for n, d in zip((*name(s), f"{a.family}-s{s}"), t) if d is None]
+    if missing:
+        return print("not scored on the dev rows yet: " + ", ".join(missing))
+    pv = lambda w, l: binomtest(w, w + l).pvalue if w + l else 1.0  # noqa: E731
+
+    def count(b, x, n):
+        assert (b.row == x.row).all()
+        B, X, k = b.success.astype(bool), x.success.astype(bool), groups(b)[n]
+        return int((X & ~B & k).sum()), int((B & ~X & k).sum())
+    total = lambda n, pairs: tuple(int(v) for v in np.sum([count(b, x, n) for b, x in pairs], axis=0))  # noqa: E731
+    D = [(c, m) for c, m, _ in P]
+    for s, (c, m, z) in enumerate(P):
+        w, l = count(c, m, "all"); w0, l0 = count(z, c, "all")  # noqa: E702
+        print(f"seed {s}: practised {100 * m.success.mean():.1f}, control {100 * c.success.mean():.1f} (+{w}/-{l}, p {pv(w, l):.2g}), own M0 {100 * z.success.mean():.1f} (control against it +{w0}/-{l0}, p {pv(w0, l0):.2g})")
+    for n, k in groups(P[0][0]).items():
+        w, l = total(n, D); print(f"  {n:20s} n {int(k.sum()):3d}  pooled +{w}/-{l}  p {pv(w, l):.2g}")  # noqa: E702
+    w, l = total("all", D); ahead = all(count(c, m, "all")[0] > count(c, m, "all")[1] for c, m in D)  # noqa: E702
+    print("HELD ON DEV ROWS" if ahead and w > l and pv(w, l) < .05 else "confirmed on the 200 test rows, NOT HELD on the 394 dev rows")
+    T = [tuple(map(load, name(s))) for s in range(3)]
+    w, l = (x + y for x, y in zip(total("contact, turn", D), total("contact, turn", T)))
+    print(f"contact, turn, test and dev together: +{w}/-{l} p {pv(w, l):.2g}:", "A COST" if l > w and pv(w, l) < .05 else "behind on the counts, not significant" if l > w else "not behind")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("base", nargs="?"); ap.add_argument("arm", nargs="?"); ap.add_argument("--practice", nargs="?", const="control", choices=("control", "random", "repaired51", "repaired52")); ap.add_argument("--rows", default="all", choices=("all", "turn")); ap.add_argument("--family", default="idm", choices=("idm", "idm-ddrift")); ap.add_argument("--five", action="store_true")  # noqa: E702
+    ap.add_argument("base", nargs="?"); ap.add_argument("arm", nargs="?"); ap.add_argument("--practice", nargs="?", const="control", choices=("control", "random", "repaired51", "repaired52")); ap.add_argument("--rows", default="all", choices=("all", "turn")); ap.add_argument("--family", default="idm", choices=("idm", "idm-ddrift")); ap.add_argument("--five", action="store_true"); ap.add_argument("--dev", action="store_true")  # noqa: E702
     a = ap.parse_args()
     if bool(a.practice) == bool(a.base and a.arm):
         ap.error("give BASE and ARM, or --practice")
@@ -104,6 +149,10 @@ def main():
         print("Note: R practises the same random movements on every seed, so the interval in B covers training seed and episodes, not the random draw.")
     new = a.practice[8:] if (a.practice or "").startswith("repaired") else "1"; old = "41" if a.practice == "random" else new + "0"  # noqa: E702
     name = (lambda s: (f"{a.family}-s{s}-practice{old}", f"{a.family}-s{s}-practice{new}")) if a.practice else (lambda s: (f"{a.base}-s{s}", f"{a.arm}-s{s}"))
+    if a.dev:
+        if not (a.practice or "").startswith("repaired"):
+            ap.error("--dev was declared for --practice repaired51|repaired52 only")
+        return dev(a, name)
     if a.five:
         if not (a.practice or "repaired").startswith("repaired") or (not a.practice and (a.base, a.arm) != ("idm", "idm-ddrift")):
             ap.error("--five was declared for idm against idm-ddrift and for --practice repaired51|repaired52 only")
