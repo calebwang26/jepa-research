@@ -10,9 +10,9 @@ step() { local k=$1; shift; [ -f $J/$k.ok ] && return; until [ "$(awk '/MemAvail
 D=/scratch/clean-src/$n; mkdir -p $D/checkpoints; cp $S/checkpoints/config.json $D/checkpoints/; ln -sf $S/checkpoints/weights_epoch_5.pt $D/checkpoints/
 sed -E '/^  distractor:/,/mode:/s/mode: (drift|fixed|flicker)/mode: none/' $S/config.yaml > $D/config.yaml
 [ "$(diff $S/config.yaml $D/config.yaml | grep -c '^>')" = 1 ] || { echo "$r: the clean config differs in more than the square's mode"; exit 1; }
-[ "$2" = matched ] && step matched $PY scripts/diag/ddrift_matched_square.py --run $S --square-from $SQ --h5 $H5 --cache-dir /scratch/_swm_cache --out /scratch/matched-$r
 step cleanread $PY scripts/eval_run.py --run $D --out /scratch/cleanread --skip-planning
 step notes $PY scripts/diag/ddrift_notes.py encode --runs $S --square-from $SQ --h5 $H5 --out $J/notes --stride 5
 step swap $PY scripts/diag/ddrift_swap.py --runs $S --square-from $SQ --h5 $H5 --out $J/swap.json
 step dream $PY scripts/diag/dream_offset.py dream --runs $S --h5 $H5 --out $J/dream
+[ "$2" = matched ] && step matched $PY scripts/diag/ddrift_matched_square.py --run $S --square-from $SQ --h5 $H5 --cache-dir /scratch/_swm_cache --out /scratch/matched-$r
 echo "$(date -u +%H:%M) I23-square $r ALL DONE" >> /scratch/square_jobs.log
