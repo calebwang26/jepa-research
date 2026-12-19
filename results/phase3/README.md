@@ -220,7 +220,7 @@ Scripts: `scripts/diag/i22_*.py`. Numbers: `eval/diag/i22_idm_s0/`.
 
 ## What imitation already solves (I21)
 
-Goal-conditioned imitation from SIGReg notes solves the position task at ceiling on held-out episodes, and even from a random frozen encoder it reaches 84.5%. So blind-CEM scores measure how well CEM on the model's cost recovers what imitation already has, and the note's quality shows in orientation (turn pose15: random 23, plain 47, IDM 87–93 over three seeds).
+Goal-conditioned imitation from SIGReg notes solves the position task at ceiling on held-out episodes, and even from a random frozen encoder it reaches 84.5%. So blind-CEM scores measure how well CEM on the model's cost recovers what imitation already has, and the note's quality shows in orientation (turn pose15: random 23, plain 43–47 over two seeds, IDM 87–93 over three seeds).
 
 Numbers: `eval/diag/i21_*/`.
 
