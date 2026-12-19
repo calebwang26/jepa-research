@@ -491,3 +491,27 @@ def test_sleep_on_a_fovea_run_passes_the_centres(tmp_path):
     batch.pop("fovea_xy")
     with pytest.raises(KeyError, match="fovea_xy"):
         s.notes(batch)
+
+
+def test_the_end_of_episode_audit_gives_the_fovea_the_hand():
+    """2026-12-19: PlanAudit.finish_end passed only the pixels on, so scoring a fovea run died after its first batch."""
+    from jepa_research.cube_planning import PlanAudit
+
+    a = PlanAudit.__new__(PlanAudit)
+    a.policy, a.goal_note, a.model = object(), torch.zeros(2, 3), torch.nn.Linear(1, 1)
+    seen = {}
+
+    def encode(info):
+        for e in a.edits:
+            info = e(info)
+        seen.update(info)
+        return torch.ones(2, 3)
+
+    a._encode = encode
+    f = Fovea(tiny_P(), frame_px=56, crop_px=16)
+    a.edits = [PlanningFovea(f)]
+    hand = np.random.default_rng(0).uniform(-0.3, 0.3, (2, 1, 3))
+    a.finish_end({"pixels": np.zeros((2, 1, 8, 8, 3), np.uint8), "proprio/effector_pos": hand, "goal": np.zeros((2, 1, 8, 8, 3)), "other": 1})
+    np.testing.assert_allclose(seen["fovea_xy"], f.xy(hand))
+    assert "goal" not in seen and "other" not in seen  # still only the final frame
+    np.testing.assert_allclose(a.real_end_cost, 3.0)

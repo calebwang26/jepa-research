@@ -128,7 +128,7 @@ def test_mean_ci_t_distribution():
 def write_metrics(folder, name, arm, seed, **metrics):
     d = folder / name
     d.mkdir(parents=True)
-    (d / "metrics.json").write_text(json.dumps({"name": name, "arm": arm, "seed": seed, "metrics": metrics}))
+    (d / "metrics.json").write_text(json.dumps({"name": name, "arm": arm, "seed": seed, "plan_seeding": {"seeding": "episode"}, "metrics": metrics}))
 
 
 def test_summary_table_and_drift_rule(tmp_path):
@@ -544,7 +544,8 @@ def test_summary_lists_distractor_planning_next_to_clean(tmp_path):
             m[f"{p}{s}/success"], m[f"{p}{s}/n"] = v, n
     d = tmp_path / "cube-sigreg-none-ddrift-s0"
     d.mkdir()
-    (d / "metrics.json").write_text(json.dumps({"name": d.name, "arm": "cube-sigreg-none-ddrift", "seed": 0, "metrics": m}))
+    (d / "metrics.json").write_text(json.dumps({"name": d.name, "arm": "cube-sigreg-none-ddrift", "seed": 0, "metrics": m,
+                                                  "plan_seeding": {"seeding": "episode"}}))
     md = summarize(tmp_path)
     assert "| cube-sigreg-none-ddrift-s0 | 70 [" in md
     assert "| cube-sigreg-none-ddrift-s0 + distractor | 50 [" in md
@@ -943,3 +944,23 @@ def test_weighted_criterion_matches_lewm_and_masks_dims():
         cost_weights(8, "scale:2:5:-1")
     with pytest.raises(ValueError):
         weighted_criterion(m, np.ones(7)) or m.criterion(info)
+
+
+def test_summary_marks_planning_scores_from_before_per_episode_seeds(tmp_path):
+    def run(name, arm, seed, **extra):
+        d = tmp_path / name
+        d.mkdir()
+        m = {"plan/all/success": 0.8, "plan/all/n": 200, "drift/k10/model": 0.1}
+        (d / "metrics.json").write_text(json.dumps({"name": name, "arm": arm, "seed": seed, "metrics": m, **extra}))
+
+    new = {"plan_seeding": {"seeding": "episode"}}
+    run("a-s0", "a", 0, **new)
+    run("a-s1", "a", 1)  # old: no plan_seeding recorded
+    run("b-s0", "b", 0, **new)
+    lines = eval_summary.summarize(tmp_path).splitlines()
+    plan = next(x for x in lines if x.startswith("| plan/all/success |"))
+    _, _, a, b, _ = plan.split("|")
+    assert "†" in a and "†" not in b  # one old seed marks the whole mean
+    assert "†" not in next(x for x in lines if x.startswith("| drift/k10/model |"))  # drift does not use the planner
+    assert any(x.startswith("| a-s1 † |") for x in lines) and any(x.startswith("| a-s0 |") for x in lines)
+    assert lines.count(eval_summary.OLD_SEED_NOTE) == 2

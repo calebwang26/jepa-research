@@ -1,0 +1,25 @@
+{
+ "mask": {
+  "all": {
+   "protocol": 77.5,
+   "mask": 75.5,
+   "won": 5,
+   "lost": 9,
+   "p": 0.4239501953125
+  },
+  "must_move": {
+   "protocol": 64.0,
+   "mask": 60.8,
+   "won": 5,
+   "lost": 9,
+   "p": 0.4239501953125
+  },
+  "turn_needed": {
+   "protocol": 58.3,
+   "mask": 50.0,
+   "won": 2,
+   "lost": 6,
+   "p": 0.2890625
+  }
+ }
+}

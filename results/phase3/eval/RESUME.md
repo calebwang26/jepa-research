@@ -1,4 +1,22 @@
-# Eval pause, 2026-12-18 ~17:12 UTC: how to resume
+# Where the evaluation stands, 2026-12-19 19:40 UTC
+
+**No evaluation box is running.** All were closed tonight, their volumes deleted. Results are in git; checkpoints of the practised models are in ~/jepa-eval-logs/i23/runs/, recordings in ~/jepa-eval-logs/i22_a10g/ and i23/. In-between training snapshots were not kept.
+
+**Done tonight** (rules in `scripts/diag/pass_mark.py` and `own_plan_dreams.py`, all fixed before the scores; numbers in results/phase3/README.md):
+- Repaired practice on idm s0-2: confirmed on the 200 test rows, held on the 394 dev rows.
+- The same on idm-ddrift s0-2: confirmed, held.
+- The square's dreams on the models' own plans: position better (SUPPORTED), yaw worse.
+- none-s0 practice: one descriptive seed, no clear planning gain.
+
+**Next:** when idm-s3, -s4, idm-ddrift-s3, -s4 are trained, score them on an A10G: 200 rows, pose15, drift in both forms and with both readers, swap shares, rank, and the 394 dev rows (`reality_fitness.py record`, folder names as in `pass_mark.py` load_dev). Then `pass_mark.py idm idm-ddrift --five`.
+
+**Decided:** old-form practice loop stops at round 2. Own plans against random: open, not re-opened before the five-seed verdict. No seeds 1 and 2 for idm-dfixed. none-ddrift closed. Practice needs no seeds 3 and 4 (both verdicts are final at three seeds).
+
+Closing a box: `~/jepa-eval-logs/close_box.sh <letter> <instance> <volume> [check]` copies off, verifies checksums, terminates, deletes the volume, and stops at the first doubt.
+
+---
+
+# Older: the pause of 2026-12-18 ~17:12 UTC
 
 Caleb took the Mac offline. All three eval boxes (eval-dev i-0f3b77dd344782336, eval-b i-0d51cfb9270b25e8a,
 eval-c i-02f076bc00597241c) were terminated at 17:12 UTC. No volumes were left. Every finished result is in git on
