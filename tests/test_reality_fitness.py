@@ -1,5 +1,6 @@
 """I22 reality fitness (jepa_research.reality_fitness, scripts/diag/reality_fitness.py)."""
 import json
+import shutil
 import sys
 
 import numpy as np
@@ -427,7 +428,7 @@ def test_record_then_spectrum_commands(cube, tmp_path, monkeypatch, capsys):
     ckpt, h5 = cube
     calls = []
 
-    def fake(policy, num_eval, seed, batch, cache, only=None, extra_eval=0, start_at=None, model_hook=None, **kw):
+    def fake(policy, num_eval, seed, batch, cache, only=None, extra_eval=0, start_at=None, model_hook=None, record_sink=None, **kw):
         calls.append({"only": only, "extra": extra_eval, "start_at": start_at, **kw})
         rows, eps = cube_planning.planning_starts(h5, num_eval, seed, extra=extra_eval)
         if start_at is not None:
@@ -476,6 +477,27 @@ def test_record_then_spectrum_commands(cube, tmp_path, monkeypatch, capsys):
     check_fingerprint(meta1, load_model(ckpt, "cpu")[0])
     smoke = cli.main([*pr, "--practice-rows", "3", "--limit", "2"])
     assert smoke.name == "record_p1_smoke2.npz" and list(calls[-1]["only"]) == [0, 1] and len(calls[-1]["start_at"]) == 3
+    # a box reclaimed half-way: the batches made so far are kept, and the same command plans only the rest
+    whole, part = rf.load_record(path1, labels=True)[0], tmp_path / "o" / "record_p1.parts"
+    path1.unlink()
+    made_by = {"checkpoint": meta1["checkpoint_identity"]["sha256"], "recording": meta1["recording"]["index_sha256"], "weights": None,
+               "seed": 42, "positions": [0, 1, 2], "practice_round": 1, "practice_rows": 3}
+    first = {k: v[whole["position"] < 2] for k, v in whole.items() if k not in ("row", "episode", "start_step", "arrived_before", "cut_short")}
+    rf.save_record(part / "00000.npz", first, made_by)
+    (part / "00002.tmp.npz").write_bytes(b"cut off while writing")
+    cli.main([*pr, "--practice-rows", "3"])
+    again, meta2 = rf.load_record(path1, labels=True)
+    assert list(calls[-1]["only"]) == [2] and not part.exists() and meta2["rows_from_parts"] == 2
+    assert meta2["train_episodes"] == meta1["train_episodes"]
+    for k in ("position", "plan", "row", "episode", "start_step"):
+        assert np.array_equal(again[k], whole[k])
+    assert np.array_equal(again["z"][:4], whole["z"][:4])
+    path1.unlink()
+    rf.save_record(part / "00000.npz", first, {**made_by, "checkpoint": "another"})
+    with pytest.raises(SystemExit, match="batches of another recording"):
+        cli.main([*pr, "--practice-rows", "3"])
+    shutil.rmtree(part)
+    cli.main([*pr, "--practice-rows", "3"])
     with pytest.raises(SystemExit, match="another number of practice rows"):
         cli.main([*pr, "--practice-rows", "2"])
     with pytest.raises(SystemExit, match="go together"):

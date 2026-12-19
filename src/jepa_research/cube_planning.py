@@ -735,7 +735,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                  seeding: str = "episode", cem_seed: int | None = None, solver_overrides: dict | None = None,
                  oracle_init: bool = False, extra_eval: int = 0, cost_dim_weights=None,
                  precision=None, precision_mode: str = "weighted", precision_penalty: float = 0.0,
-                 record: bool = False, cost_basis=None, model_hook=None, start_episodes=None, start_at=None, proposal=None,
+                 record: bool = False, cost_basis=None, model_hook=None, start_episodes=None, start_at=None, record_sink=None, proposal=None,
                  proposal_mode: str = "init") -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
@@ -763,6 +763,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         terminate_at_goal=False) and return res["record"], the imagined and real notes and the actions of
         every committed plan, plus simulator facts as label_* arrays (reality_fitness.PlanRecorder). success is then "solved at some step within the budget", the
         same as ordinary planning's; the final pose is not (episodes go on after solving), so it is left out.
+    record_sink: with record, a function called after every batch with that batch's record arrays (so a long
+        recording can be kept as it goes).
     oracle_init: NOT A SCORE. CEM starts each episode from the expert's recorded plan (OracleInit): an
     upper bound for better search on the same model.
     solver_overrides: e.g. {"num_samples": 600, "topk": 60} or {"n_steps": 60}: CEM budget checks.
@@ -1025,6 +1027,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
             recorder.finish(world.infos)
             r = recorder.result()
             records.append({"position": sl[r.pop("env")], **r})
+            if record_sink is not None:
+                record_sink(records[-1])
             succ += list(recorder.success_step > 0)
         else:
             succ += list(np.asarray(metrics["episode_successes"]).astype(bool))
