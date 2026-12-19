@@ -1,4 +1,30 @@
-# Eval pause, 2026-12-18 ~17:12 UTC: how to resume
+# Where the evaluation stands, 2026-12-19 16:10 UTC
+
+**Boxes (all A10G g5.2xlarge, power off by themselves at about 21:00 UTC; addresses in ~/jepa-eval-logs/eval-<x>.ip):**
+
+| box | running |
+|---|---|
+| eval-d | I23 control 2's score; then near scenes and drift for the I23b models |
+| eval-e | dev recordings for `own_plan_dreams.py` (five models, one after the other) |
+| eval-f | repaired practice (0.5) on idm-s1; R on idm-s1 finishing; none-s0 practice |
+| eval-g | repaired practice (0.5) on idm-s2; recording for practice on idm-ddrift-s0 |
+| eval-h, eval-i | practice on idm-ddrift-s1 and -s2 (recording, then model and control at 0.5) |
+
+Everything logs to ~/jepa-eval-logs/i23.log. All box jobs skip finished steps when started again.
+
+**Decided:** old-form practice loop stops at round 2 ("not evaluated at round 3"). Own plans against random: open, nothing more spent on it. No seeds 1 and 2 for idm-dfixed. none-ddrift closed.
+
+**Verdicts still to take, all by `scripts/diag/pass_mark.py` (rules fixed before the scores):**
+- `--practice repaired51`: repaired practice on idm s0-2.
+- `--practice repaired51 --family idm-ddrift`: practice on the square-trained models.
+- `own_plan_dreams.py`: does the square make the imagination of the model's own first plans more accurate?
+- After idm-s3, -s4, idm-ddrift-s3, -s4 are trained (tonight): score them on an A10G, then `idm idm-ddrift --five`. A practice arm goes to seeds 3 and 4 only if its three-seed verdict is open. About 2.5 box-hours for the four base models, 2 to 2.5 per practice seed.
+
+When a box is done: copy what is wanted from /scratch, terminate it, delete its 120 GB volume (it is not deleted automatically), and check that none is left "available".
+
+---
+
+# Older: the pause of 2026-12-18 ~17:12 UTC
 
 Caleb took the Mac offline. All three eval boxes (eval-dev i-0f3b77dd344782336, eval-b i-0d51cfb9270b25e8a,
 eval-c i-02f076bc00597241c) were terminated at 17:12 UTC. No volumes were left. Every finished result is in git on
@@ -43,18 +69,3 @@ bc-s0, idmenc-s0. Later: idm-prog-s1, idm-prog-s2.
 ## PR fix branches (review of #59 and #60)
 - i14/snapback: WIP commit fce1cae. No fixes made yet; the plan for each item is in that commit's message.
 - i16/precision: WIP commit 050e33b. Merged with main; fixes 1, 2, 3 and 5 are in the code but have no tests, and fix 4 is only a metrics note (the idea doc is not updated). The branch is RED: tests/test_precision.py is 15 passed, 2 failed (test_eval_run_refuses_a_leaky_precision_file builds files without the new fit record; test_precision_fit_cli_on_a_recording calls the old check_precision_leak, now check_precision_file(pt, h5, ckpt, plan_episodes, plan_seed)). The rest of the suite was not run. Next: fix those tests, add tests for the fixes, update docs/ideas/I16, run the full suite.
-
-## Queue for eval-d on 2026-12-19 (g5.2xlarge, A10G, auto-stop 16:59 UTC, powers off after 45 idle minutes)
-
-The A10G scores of idm s0-2 and none s0-2 are the baselines (done: diag/xgpu_a10g_*). If the box is reclaimed and there is no A10G: rescore the baselines on the card we get first, and tell the master the added cost if it passes $1.
-
-1. Now: I23 round 1 recording on idm-s0 (1,200 episodes, branch i23/practice-rows; the same command resumes it).
-2. idm-s1, idm-s2: `scripts/diag/ddrift_matched_square.py --square-from` the idm-ddrift-s0 config.
-3. After round 1: the I22 dev rows (`record` without practice flags) on idm-ddrift-s0; report pooled skill at the horizon and first plans whose dream arrives while reality does not, against idm-s0's 0.63 and 105 of 394.
-4. I23: M1, its matched control, round 2 and 3 (docs/worker-briefs/practice-retraining.md). Report the retraining time and projected cost (cap $12) before round 2.
-5. ~12:20: idm-ddrift-s1, -s2: eval_run (clean, plus a square in view with a different square in the goal), and the matched pass.
-6. ~12:00-14:15: none-ddrift-s1, -s2, idm-dflicker-s0, idm-dfixed-s0: clean, 200 rows, contact-by-turn rows.
-7. For all six distractor runs: drift on clean and square frames with both readers (dream_offset.py), and on the same 10,250 frames effective rank, within-episode-constant share and colour share (ddrift_notes.py, ddrift_swap.py).
-
-Report, clean scenes: all / must-move / turn-needed, paired per seed and pooled against idm s0-2, plus the four contact-by-turn rows. Prediction on record: the gain is in "contact at start, turn needed".
-Report, square in view: net episodes lost per pair, the pooled difference of differences with its sign test, and "contact at start, no turn" separately. A yes needs a pooled IDM loss of 20+ net and a ddrift loss within +-10.

@@ -218,6 +218,41 @@ The other 33 start in contact, and there the hand itself is usually imagined wro
 
 Scripts: `scripts/diag/i22_*.py`. Numbers: `eval/diag/i22_idm_s0/`.
 
+## Practice: learning from its own attempts (I23, 2026-12-19, in progress)
+
+**The idea.** The expert never closes the hand on nothing, so the model never saw that go wrong. Let the model attempt 1,200 episodes in the simulator (2,400 plans), record what really happened, and retrain only its predictor, half on those recordings and half on the expert clips. This is a known technique. It also uses simulator time the baselines don't get, so every practised model is compared with **its own control**: the same retraining on expert clips only.
+
+**What practice clearly does: it removes the empty-hand mistake.** Close the hand at least 10 cm from the cube, and ask how often the model imagines ending up holding it:
+
+| | before | control (same retraining, no practice) | after practice |
+|---|---|---|---|
+| idm-s0 / s1 / s2 | 77 / 53 / 74% | 70 / 45 / 75% | 0 / 0 / 0% |
+
+**What it does to planning: ahead on every seed, not established.** 200 episodes, A10G:
+
+| | practised (s0 / s1 / s2) | control | difference per seed | seeds 1 and 2, won / lost |
+|---|---|---|---|---|
+| all episodes | 83.0 / 83.5 / 84.0% | 75.0 / 79.5 / 80.0% | 5.3 ± 5.7 | +34 / −18 (p 0.04) |
+
+- The rule needed both parts: seeds 1 and 2 ahead with p < 0.05 (met), and an average over three seeds clearly above zero (not met). So it is **open**.
+- The lead sits where the hand starts away from the cube (+26 / −6 on seeds 1 and 2).
+
+**The side effect, and a repair.** After practice the model often fails to imagine *real* grasps: with the hand closing right at the cube, it holds on in 39 / 50 / 55% of the cases the simulator says it should (control 96 to 97%). Cause: the practice plans start from one real note and the expert clips from three, so the model could tell the two apart by their form and learned "one note means the grasp fails". The repair gives some (0.5) or all (1.0) of the expert clips the one-note form too.
+
+| idm-s0 | practised | its own control | won / lost | real grasps imagined | empty-hand mistake |
+|---|---|---|---|---|---|
+| original form | 83.0% | 75.0% | +21 / −5 | 39% | 0% |
+| repaired, 0.5 | 82.0% | 78.5% | +15 / −8 (p 0.21) | 82% | 0% |
+| repaired, 1.0 | 81.0% | 77.5% | +16 / −9 (p 0.23) | 84% | 0% |
+
+- The repair removes most of the side effect and keeps the empty-hand fix. Its planning lead over its own control is 3.5 points and **misses the mark we set** (p < 0.05 on this seed).
+- That mark was too strict for one seed: it was set from seed 0's 8-point lead, the largest of the three. After seeing the 0.5 result, and before the 1.0 control was scored, the rule for *going on* was changed: 0.5 goes on to idm-s1 and idm-s2 anyway. The verdict above was not changed.
+- The original form stopped after two rounds instead of the planned three ("not evaluated at round 3"): round 2 added nothing (81.5%), and real grasps fell to 8%.
+
+**Do its own plans matter, or would random movements do?** Ahead of random on all three seeds, not established: 83.0 / 83.5 / 84.0% against 80.5 / 80.5 / 82.5% (seeds 1 and 2: +22 / −13, p 0.18; 2.3 ± 1.9 per seed, an interval that is narrower than 200 episodes can really support). Random practice also removes the empty-hand mistake (checked on seed 0 so far), and loosens the grip less (real grasps imagined: 78% and 85% on seeds 0 and 2). All seeds practised the same random movements, so this is one draw.
+
+**Running:** the repaired form (0.5) on idm-s1 and idm-s2, and on the three square-trained models, to see whether the two gains add up. Rules: `scripts/diag/pass_mark.py`, written before any of those scores.
+
 ## What imitation already solves (I21)
 
 Goal-conditioned imitation from SIGReg notes solves the position task at ceiling on held-out episodes, and even from a random frozen encoder it reaches 84.5%. So blind-CEM scores measure how well CEM on the model's cost recovers what imitation already has, and the note's quality shows in orientation (turn pose15: random 23, plain 43–57 over three seeds, IDM 87–93 over three seeds).
@@ -228,7 +263,50 @@ The two models trained with the progress signal score 93 (idm-prog-s0) and 90 (i
 
 Numbers: `eval/diag/i21_*/`.
 
-## Training with a drifting coloured square (seed 0, 2026-12-19)
+## Training with a coloured square: three seeds and two controls (2026-12-19)
+
+**In one line:** with IDM, the square makes planning better on all three seeds and imagined rotation worse on all three. Under the project's drift rule that is **not a win**; whether the trade is worth having is Caleb's decision. The first look (seed 0 only) is the next section.
+
+**Planning on clean scenes (A10G, 200 episodes, no square in view).** Seeds 1 and 2 decide, because seed 0 is why we trained them. The rule was fixed before they were scored.
+
+| | IDM + square (s0 / s1 / s2) | IDM | difference per seed | seeds 1 and 2, won / lost |
+|---|---|---|---|---|
+| all episodes | 83.5 / 81.0 / 83.5% | 75.5 / 77.0 / 75.0% | 6.8 ± 6.1 | +32 / −7 (p 0.00007): **confirmed** |
+| right place and within 15° of the goal's angle, turn episodes † | 72.9 / 75.0 / 75.0% | 47.9 / 52.1 / 56.2% | 22.2 ± 7.9 | all three seeds +38 / −6 |
+
+† Chosen after seeing the scores. It is here because "success" only checks where the cube ends up, never its angle, also on the episodes we call "must turn".
+
+**The price (imagined cube after 10 steps, clean frames):**
+
+| | IDM + square (s0 / s1 / s2) | IDM |
+|---|---|---|
+| rotation error | 14.2 / 14.4 / 17.4° | 9.0 / 7.1 / 10.5° |
+| position error | 2.58 / 2.59 / 2.50 cm | 2.53 / 2.19 / 2.58 cm |
+
+- Rotation is worse on every seed, however we measure it: two readers, starting from 1 or 3 real frames, after 5 or 10 steps, against the reader or against the simulator's truth.
+- These are the expert's movements. Whether the square also changes the imagination on the model's *own* plans is being measured.
+
+**Without IDM: not a win.** Planning on the turn episodes rises (50.0 / 60.4 / 47.9% against 27.1 / 22.9 / 22.9%; confirmed on seeds 1 and 2, +34 / −4), all episodes together do not show a gain (6.2 ± 6.3), and position drift is worse on every seed (8.81 / 6.70 / 4.95 cm against at most 1.58). Closed.
+
+**What makes it work? Two controls, one seed each, identical except for how the square behaves:**
+
+| seed 0 | no square | flickers (new colour and place every frame) | fixed (one colour, never moves) | drifts (one colour, wanders) |
+|---|---|---|---|---|
+| plans: all episodes | 75.5% | 73.5% | 82.0% | 83.5% |
+| plans: cube must also turn | 52.1% | 52.1% | 75.0% | 77.1% |
+| how much of the note the square's colour moves | 0.06 | 0.00 | 0.42 | 0.34 |
+| rotation error after 10 steps | 9.0° | 9.0° | 17.1° | 14.2° |
+| directions the note uses (effective rank) | 76 | 77 | 52 | 56 |
+
+- **A square that stays the same for the whole episode is enough. It does not have to move.** Fixed beats no square (+18 / −5, p 0.01) and is level with drifting (+4 / −7). Flickering gives nothing (+6 / −10).
+- The gain and the price come together: both lasting squares have both, the flickering one has neither. That is a pattern over four models, not a proven cause.
+- The flickering model learned to ignore the square: it stores none of its colour.
+
+**When a square is in view while planning,** only a *different* square in the goal picture hurts much. No square / same square in the goal / different square: 83.5 / 83.5 / 58.0%, 81.0 / 81.0 / 60.0% and 83.5 / 80.0 / 58.5% for seeds 0, 1 and 2 (all on the A10G except seed 0's 58.0%, scored on an L4). The model stores the square's colour, so a goal with another colour asks for something no action can do.
+
+**Next:** seeds 3 and 4 of both IDM and IDM + square are in training. The rule for five seeds was written before they existed (`scripts/diag/pass_mark.py --five`).
+
+## Training with a drifting coloured square: the first look (seed 0, 2026-12-19)
 
 **The idea.** Paint a coloured square at the bottom of every training frame. It keeps one colour per episode and wanders around, and no action affects it. The hope was that the model learns to spend its notes on what its actions can change.
 
@@ -244,7 +322,7 @@ Numbers: `eval/diag/i21_*/`.
 
 - The clearest gain is in turning a cube the hand already touches.
 - The lead holds against all three standard IDM seeds on this card, whose mean is 75.8 ± 2.6% (all), 61.3 ± 4.1% (must move) and 56.2 ± 9.0% (must turn): +20 / −4 against idm-s0, +16 / −3 against idm-s1 (77.0%), +21 / −4 against idm-s2 (75.0%).
-- **It is still one training seed of the square-trained model, so it is a lead, not a result.** The p-values cover luck in the episodes, not luck in that model's training. Its training seeds 1 and 2 decide it.
+- **This was one training seed of the square-trained model, so it was a lead, not a result.** The p-values cover luck in the episodes, not luck in that model's training. Seeds 1 and 2 are in the section above.
 - **Without IDM the square gives no overall gain.** none-ddrift-s0 on the same card: 69.0 / 50.4 / 50.0% (all / must move / must turn) against 65.5 / 44.8 / 27.1, 68.0 / 48.8 / 22.9 and 64.5 / 43.2 / 22.9% for the three plain models. It wins turn episodes against each (+14 / −3, +17 / −4, +17 / −4) and loses a few where the hand touches the cube and no turn is needed (+8 / −12, +6 / −14, +8 / −12).
 
 **Scenes with a square in view (idm-ddrift-s0):**
