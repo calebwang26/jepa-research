@@ -119,11 +119,15 @@ def five(a, name):
 
 
 DEV = Path.home() / "jepa-eval-logs/i22_a10g"  # reality_fitness.py record's folders, one per run
+DEV_REPO = Path(__file__).resolve().parents[2] / "results/phase3/eval/diag/dev_rows"  # the same files, committed as <run>.csv
 
 
 def load_dev(run):
-    p = DEV / run / "record_g1_episodes.csv"
-    d = pd.read_csv(p) if p.exists() else None
+    """The fresh recording if it is on this machine, else the committed copy. Both there but different: stop."""
+    found = [p for p in (DEV / run / "record_g1_episodes.csv", DEV_REPO / f"{run}.csv") if p.exists()]
+    if len(found) == 2 and found[0].read_bytes() != found[1].read_bytes():
+        raise SystemExit(f"{run}: {found[0]} and {found[1]} differ")
+    d = pd.read_csv(found[0]) if found else None
     if d is not None and len(d) != 394:
         raise SystemExit(f"{run}: {len(d)} dev rows, 394 expected (a resumed recording writes only its last part)")
     return d
