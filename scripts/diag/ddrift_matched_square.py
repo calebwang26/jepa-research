@@ -1,6 +1,7 @@
 """Square-visible planning with the goal carrying the observation's OWN square (its state at the goal frame's step) instead of
 an independent one. Everything else is eval_run.py's square-visible pass. Asks whether the mismatch in colour causes the drop.
-usage: ddrift_matched_square.py --run /scratch/outputs/<run> --h5 ... --out DIR [--limit N]"""
+usage: ddrift_matched_square.py --run /scratch/outputs/<run> --h5 ... --out DIR [--limit N] [--square-from CONFIG]
+--square-from: another run's config.yaml whose square to paint, for a run never trained with one (the baseline)."""
 import argparse, json, sys
 from pathlib import Path
 
@@ -25,10 +26,14 @@ def main():
     for a in ("--run", "--h5", "--out", "--cache-dir"):
         ap.add_argument(a, required=True, type=Path)
     ap.add_argument("--limit", type=int, default=0, help="only the first N rows (smoke test)")
+    ap.add_argument("--square-from", type=Path, help="config.yaml of the run whose square to paint")
     a = ap.parse_args()
-    d = Distractor.from_cfg(OmegaConf.load(a.run / "config.yaml"))
+    own = Distractor.from_cfg(OmegaConf.load(a.run / "config.yaml"))
+    if own is not None and a.square_from:
+        sys.exit(f"{a.run.name} was trained with its own distractor; --square-from is for runs without one")
+    d = own if a.square_from is None else Distractor.from_cfg(OmegaConf.load(a.square_from))
     if d is None:
-        sys.exit(f"{a.run.name} was not trained with a distractor")
+        sys.exit(f"{a.square_from or a.run.name} has no distractor (pass --square-from for a run trained without one)")
     cp.PlanningPainter = MatchedPainter
     a.out.mkdir(parents=True, exist_ok=True)
     # 200 rows, seed 42, batch 25, per-episode seeding: eval_run.py's defaults
