@@ -66,13 +66,12 @@ PRECISION_PROTOCOL = ("settings (fit mode, basis, head input, cost mode, penalty
 # ----------------------------------------------------------------------------- imagination
 
 
-@torch.no_grad()
-def planner_dream(model, emb: torch.Tensor, act_emb: torch.Tensor, context: int, k: int, window: int) -> torch.Tensor:
+def planner_rollout(model, emb: torch.Tensor, act_emb: torch.Tensor, context: int, k: int, window: int) -> torch.Tensor:
     """Imagine k notes the way LeWM's rollout (the planner) does: start from the first
     `context` real notes, each new note predicted from the last <= `window` notes (real or
     imagined) and their actions. emb: (B, T, D), act_emb: (B, T, A), T >= context + k.
     Returns (B, k, D): imagined notes for frames context .. context + k - 1. With
-    context == window this is evaluation.open_loop."""
+    context == window this is evaluation.open_loop. Carries gradients (I23 trains through it)."""
     notes = emb[:, :context]
     out = []
     for i in range(k):
@@ -82,6 +81,9 @@ def planner_dream(model, emb: torch.Tensor, act_emb: torch.Tensor, context: int,
         notes = torch.cat([notes, pred], dim=1)
         out.append(pred)
     return torch.cat(out, dim=1)
+
+
+planner_dream = torch.no_grad()(planner_rollout)  # the same function, without gradients
 
 
 @torch.no_grad()
