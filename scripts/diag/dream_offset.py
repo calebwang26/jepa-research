@@ -24,10 +24,12 @@ def dream(a):
 
     import jepa_research.evaluation as ev
     from jepa_research.data import load_dataset, prepare_pixels
+    from jepa_research.precision import planner_dream
 
     cfg = OmegaConf.load(a.runs[0] / "config.yaml")
     cfg.data.dataset.name = str(a.h5)
-    cfg.data.distractor.mode = "none"  # clean frames for every run
+    if OmegaConf.select(cfg, "data.distractor") is not None:  # runs older than the square have no such key
+        cfg.data.distractor.mode = "none"  # clean frames for every run
     val = ev.val_episodes(load_dataset(cfg), cfg)
     probe = np.random.default_rng(cfg.data_seed + 3).choice(val, size=min(250, len(val)), replace=False)
     cfg.num_preds = a.k
@@ -48,7 +50,12 @@ def dream(a):
             for n, m in models.items():
                 info = m.encode({"pixels": px, "action": act})
                 notes[n][0].append(info["emb"].float().cpu().numpy())
-                notes[n][1].append(ev.open_loop(m, info["emb"], info["act_emb"], cfg.history_size, a.k).float().cpu().numpy())
+                if a.context:  # start like the planner: from the last a.context real notes, same target frames as the filed drift
+                    lo = cfg.history_size - a.context
+                    pred = planner_dream(m, info["emb"][:, lo:], info["act_emb"][:, lo:], a.context, a.k, cfg.history_size)
+                else:
+                    pred = ev.open_loop(m, info["emb"], info["act_emb"], cfg.history_size, a.k)
+                notes[n][1].append(pred.float().cpu().numpy())
     a.out.mkdir(parents=True, exist_ok=True)
     episode = np.asarray(long.clip_indices)[idx, 0]
     for n, (real, pred) in notes.items():
@@ -126,6 +133,7 @@ def main():
     p.add_argument("--clips", type=int, default=1024)
     p.add_argument("--k", type=int, default=10)
     p.add_argument("--batch", type=int, default=32)
+    p.add_argument("--context", type=int, default=0, help="real notes a dream starts from (the planner: 1); 0 = the filed drift's 3")
     p = sub.add_parser("analyze")
     p.add_argument("--dir", type=Path, required=True)
     p.add_argument("--notes", type=Path, required=True)
