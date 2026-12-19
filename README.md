@@ -847,3 +847,34 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - **Consequence for claims:** the distractor result can be stated as a controlled three-seed confirmation on a manipulation task of an effect two preprints report in passing, with a mechanism test and a measured cost; practice as a controlled replication and dissection of a known technique, plus a pitfall in the recipe. No "first to show" for either.
 - **2026-12-19** **I23 replication, partial.** `idm-s2`: M1 84.0, control 1 80.0, M0 75.0. M1 against its control +17 / −9 (p 0.17); the control alone beats M0 (+13 / −3, p 0.02), unlike on `idm-s0`, so only control comparisons are quoted. No-contact starts +13 / −3 for M1 over its control; contact starts +4 / −6 (inside the warning line). Its M1 shows the grasp side effect too (55% of true near grasps from one note, 97% before). `idm-s1`: M1 83.5 against M0 77.0; its control is retraining after a reclaim. No verdict until both controls are in.
   - **Ops:** `eval-e` and `eval-f` were reclaimed at about 13:39 and 13:42 UTC (three boxes in 15 minutes, all us-west-2c) and relaunched on-demand; `eval-g` stays on spot until it is taken. Three leftover 120 GB system disks were deleted by the eval chat after checking. A memory kill on `eval-d` at 13:51 (three jobs side by side) stopped round 3's recording, which resumes from its parts; all boxes now have 24 GB of swap. I23b has priority there, so M3 and control 3 come later than planned.
+- **2026-12-19** **`none-ddrift` against `none`, three seeds: closed. More turn-needed rows solved by position, dreams worse on expert clips: not a win under the project's rule.** (Caleb's question: the distractor alone against SIGReg alone.) A10G, clean frames, 200 rows, each seed against the plain seed of its number.
+
+  | | s0 | s1 | s2 | verdict |
+  |---|---|---|---|---|
+  | turn-needed rows (48), the fixed question | 50.0 vs 27.1 (+14 / −3) | 60.4 vs 22.9 (+21 / −3) | 47.9 vs 22.9 (+13 / −1) | A +34 / −4 (p 6e-7), B 28.5 ± 19.6: confirmed |
+  | all rows | 69.0 vs 65.5 (+25 / −18) | 76.5 vs 68.0 (+29 / −12) | 71.0 vs 64.5 (+22 / −9) | A +51 / −21, B 6.2 ± 6.3 touches zero: no overall claim |
+  | position drift, 10 steps, clean-frame reader (the rule) | 8.81 cm | 6.70 | 4.95 | `none` 1.58 / 1.50 / 1.32: worse |
+  | same, square-frame reader | 2.28 | 1.97 | 2.20 | `none` 1.52 / 1.49 / 1.32: worse, by far less |
+
+  - The gain is in turn-needed rows that start in contact (+29 / −3 on seeds 1 and 2); rows without a turn (+15 / −12) and no-contact starts (+7 / −6) are level.
+  - **It does not turn the cube** (wording chosen after seeing the scores): the final yaw error is 16 to 18° in this arm and 18 to 20° in `none`; a cube nobody touched would be 17.2° off. Solved-and-within-15° on turn rows is 20.8 / 27.1 / 20.8 against 20.8 / 10.4 / 12.5, per seed +8.3 ± 20.7, not settled.
+  - The notes repeat across seeds: effective rank 19 / 27 / 23 on clean frames (plain 92 to 93), colour share by swap 0.79 / 0.75 / 0.79. With the square in view planning falls to 46% (seed 1: turn rows 6.2).
+  - Reading, in the literature's wording: under SIGReg alone the square's per-episode colour crowds out task content; the arm solves more of one kind of row and pays for it in what the note holds and in its dreams. With inverse dynamics the content is protected and the planning gain is the confirmed one.
+- **2026-12-19** **I23 replication of round 1 in the old form: OPEN under the fixed rule. No more is spent on the old form.** Each seed's M1 against its own control 1, A10G, 200 rows.
+
+  | | `idm-s0` | `idm-s1` | `idm-s2` |
+  |---|---|---|---|
+  | all rows | 83.0 vs 75.0 (+21 / −5) | 83.5 vs 79.5 (+17 / −9) | 84.0 vs 80.0 (+17 / −9) |
+  | no-contact starts (43) | 60.5 vs 27.9 (+14 / −0) | 60.5 vs 37.2 (+13 / −3) | 60.5 vs 37.2 (+13 / −3) |
+  | contact starts (82) | +7 / −5 | +4 / −6 | +4 / −6 |
+
+  - **A** (seeds 1 and 2 alone): +34 / −18, p 0.036, both ahead: met. **B** (three seeds): 8.0, 4.0, 4.0, mean 5.3 ± 5.7, touches zero: not met. **Open.**
+  - The three predictions hold: the gain is in no-contact starts (seeds 1 and 2: +26 / −6, p 0.0005); the empty-hand belief is 0% on both new seeds; M1's expert-clip drift is below its own M0's (1.69 against 2.19 cm, 1.78 against 2.57), and control 1's is lower still (1.40 on both), so drift is not credited to practice.
+  - The control alone gains on the new seeds (79.5 against 77.0, 80.0 against 75.0) and not on seed 0, which is why B is small.
+  - The grasp side effect is on all three seeds: true near grasps imagined from one note 39%, 50%, 55%, from 95 to 97% before. A group picked after looking, rows that start in contact and need a turn, is +3 / −10 on the new seeds (p 0.09); the pre-set contact check shows no cost.
+  - **Decision (with the eval chat's recommendation):** the old form has a known flaw, so the open question is not settled by more seeds of it. The next replication is in the repaired form.
+- **2026-12-19** **I23b: the side-effect mark is passed at both strengths; rule for the repaired-form replication fixed before the planning scores.**
+  - True near grasps imagined in the hand from one note: M1 39%, **M1b (0.5) 82.4%, M1c (1.0) 84.1%**; mark at least 80%. With 233 true grasps M1b's range is about 77 to 87%, so it passes as written and not by much; the mark is not changed after the fact.
+  - The trainer's own checks (mean dream error over steps 1 to 5, three notes / one note): M0 0.0193 / 0.0154; control 1 0.0099 / 0.0158; M1 0.0138 / 0.0249; M2 0.0127 / 0.0304; R 0.0143 / 0.0262; M1b 0.0144 / 0.0150; M1c 0.0186 / 0.0147. Both repaired settings bring the one-note error back to M0's; 1.0 gives up most of the three-note gain (the shortcut in mirror image), 0.5 keeps both. Held-out practice error is the same as M1's (0.0678 against 0.0675).
+  - Planning: M1c 81.0 on the 200 rows; M1b and both controls are being scored.
+  - **Repaired-form replication (cap $4), rule written before M1b's planning score was known:** on `idm-s1` and `idm-s2`, from their existing round-1 records, M1 in the carried-forward setting against its own control. A: seeds 1 and 2 alone, both ahead and p < 0.05. B: per-seed difference in "all" over three seeds (seed 0 being M1b or M1c against its control), interval excludes zero. Confirmed if A and B; not confirmed if A is net zero or negative or p ≥ 0.20; otherwise open. Predictions: gain in no-contact starts; true near grasps at least 80% on each seed; far probe under 20%; no cost on contact rows; and, named in advance this time, contact-and-turn rows not behind the control. It starts without waiting for me when `idm-s0` gives an unambiguous carry-forward (0.5 if M1b beats control 1b at p < 0.05 with no-contact wins over losses and far probe under 20%; else 1.0 on the same terms); otherwise it stops and comes to me. In `pass_mark.py` on `p6/eval` (dd14148, 3b296d8, committed 14:41 UTC).
