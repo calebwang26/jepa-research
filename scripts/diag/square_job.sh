@@ -13,6 +13,7 @@ sed -E '/^  distractor:/,/mode:/s/mode: (drift|fixed|flicker)/mode: none/' $S/co
 step cleanread $PY scripts/eval_run.py --run $D --out /scratch/cleanread --skip-planning
 step notes $PY scripts/diag/ddrift_notes.py encode --runs $S --square-from $SQ --h5 $H5 --out $J/notes --stride 5
 step swap $PY scripts/diag/ddrift_swap.py --runs $S --square-from $SQ --h5 $H5 --out $J/swap.json
-step dream $PY scripts/diag/dream_offset.py dream --runs $S --h5 $H5 --out $J/dream
+# dream_offset needs code that only main has (precision.py): repo-n = origin/main
+step dream bash -c "cd /scratch/repo-n && PYTHONPATH=src $PY /scratch/dream_offset_n.py dream --runs $S --h5 $H5 --out $J/dream"
 [ "$2" = matched ] && step matched $PY scripts/diag/ddrift_matched_square.py --run $S --square-from $SQ --h5 $H5 --cache-dir /scratch/_swm_cache --out /scratch/matched-$r
 echo "$(date -u +%H:%M) I23-square $r ALL DONE" >> /scratch/square_jobs.log
