@@ -1,6 +1,6 @@
 # Worker brief · I23 practice retraining (stage 2 of I22)
 
-**Owners:** training side: Evo chat, branch `i23/practice-sleep` cut from main. Eval side: eval chat, on `p6/eval`. **GPU cap:** $12 for the single-seed test. **Reports to:** master agent chat, by message. **Approved by Caleb:** 2026-12-19 (budget raised to $1,000, "spend efficiently").
+**Owners:** training side: Evo chat, branch `i23/practice-sleep` cut from main. Eval side: eval chat, on `p6/eval`. **GPU cap:** $15 for the single-seed test (raised from $12 on 2026-12-19 after the measured projection of $10 to $12.50). **Reports to:** master agent chat, by message. **Approved by Caleb:** 2026-12-19 (budget raised to $1,000, "spend efficiently").
 
 ## The question
 
@@ -37,7 +37,7 @@ Round size 1,200 episodes (about 2,400 plans). M0 = `idm-s0`.
 No setting is chosen on the 200 test rows. If a choice is unavoidable, make it on held-out practice error or on the 400 dev rows and say so.
 
 **Report after each round** (A10G, same card as the baseline):
-- Skill of the model that just practised, on its fresh record: pooled skill at the horizon, and the share of plans whose dream arrives while reality does not. M0's figures: 0.63, and 105 of 394 first plans.
+- Skill of the model that just practised, on its fresh record: pooled skill at the horizon, and the share of plans whose dream arrives while reality does not. M0's figures: pooled skill 0.63 (0.58 to 0.68), and **86 of 394** first plans (21.8%) are false arrivals. (Corrected 2026-12-19 from "105 of 394", an uncorrected count of first plans that did not arrive, which never tested whether the dream arrived. Definition, fixed before any practised model existed: a dream arrives if its last imagined note is at least as close to the goal note as the 90th percentile of the real last notes of must-move first plans that arrived, 40.4 for M0; M1 to M3 use M0's cut-off because the encoder is frozen. By group, must-move first plans: no contact, no turn 56 of 81; contact, turn 14 of 51; contact, no turn 10 of 86; no contact, turn 6 of 13. Script: `scripts/diag/practice_skill.py`.)
 - Planning on the 200 test rows: all / must-move / turn-needed and the four contact-by-turn rows, won / lost against M0 (75.5 / 60.8 / 52.1; no contact at start 25.6) and against the control.
 - Drift on expert clips at 10 steps (position, yaw) against M0 and the IDM seed range.
 - The gripper probe (close in place, 200 frames): share with the imagined cube in the hand. M0: 77%.
