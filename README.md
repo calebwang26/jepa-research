@@ -550,6 +550,10 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - All five paused runs were relaunched from their local checkpoints (`idm-prog-s1` 10,100, `idm-prog-s2` 15,550, `none-prog-s0` 15,500, `idm-fovea-s0` 56,300, `none-ring-s0` 59,700); SSH from the new network was tested on the first machine up.
   - **Shutdown timers are sized to the work** (2 to 9 hours instead of 20), so an offline Mac cannot leave a machine idling overnight.
   - **Budget:** about $448 spent. Training to finish is about $20; scoring is capped at $18, with the 600-episode pass cut short first if the cap is reached. Held arms stay held.
+- **2026-12-19** **Snap-back (I14, PR #59) review fixes.** Off by default; no score exists yet.
+  - A clean-up is scored only if everything can be checked: its fit record is there and belongs to it, it was fitted on this recording and this checkpoint, and none of its episodes is scored. A plain-vs-snap comparison with different checkpoints, drift clips, planning starts or planner seeding gets no score, not a warning.
+  - The fit leaves out all 600 planning starts (200 reported + 400 dev) by default, so settings can be chosen on the dev split and reported on the first 200 with one fit.
+  - The residual corrector learns from dreams started from 1 real note (what the planner does) and from 3 (what our drift measure does); before, only 3.
 - **2026-12-19** **I22 reality fitness, stage 1 on `idm-s0`: no slot fails, so there is nothing to select. The dream's error sits in particular plans, not particular directions.** Caleb's test: keep a slot if it makes the planner's predictions agree with reality. The model planned 394 practice episodes (788 plans, each run to its end); every direction of the note was graded by the share of the real 25-step change the dream got right (`skill`). One seed, one arm; the practice episodes are simulator interaction the baselines do not get; no novelty claim.
 
   | at the planner's horizon, all 788 plans | raw 192 numbers | pca basis |
@@ -582,3 +586,23 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - **Nothing available before acting flags the bad plans.** On must-move rows (n = 231), AUC for failure: imagined path length 0.60, action unusualness (`ood_cem`) 0.54, predicted end cost 0.48, imagined move 0.42. So a penalty on unusual actions (I20's form) is not the next test.
   - **Limits:** one seed; the readers are trained on expert frames and are noisy on failed ones (small real motions are not reliable); lifting was not measured; that expert-only training data is the cause is consistent with this but untested.
   - **Ring (`none-ring-s0`, final checkpoint):** alive (mean turn 0.198 rad against a real 0.200, agreement 0.999) and unclumped, but cube yaw read from the ring has a median error of 23.4° against 22.8° for ordinary 16-dim blocks and 21.8° for chance. **Decision:** `idm-ring-s0` is cancelled unrun, by the rule set before the run.
+- **2026-12-19** **Training with a moving distractor square beat IDM on clean scenes at seed 0; seeds 1 and 2 launched.** All rows: one seed, 200 episodes, scored on an L4 box while the baselines were scored on g6e (the cross-GPU check is pending, so small gaps are not to be leaned on). Paired counts are episodes won / lost on the same rows.
+
+  | run | all / must-move / turn | against | won / lost, all | won / lost, turn |
+  |---|---|---|---|---|
+  | `idm-ddrift-s0` | 83.0 / 72.8 / 75.0 | `idm-s0` 77.0 / 63.2 / 58.3 | +15 / −3 (p 0.008) | +10 / −2 (p 0.039) |
+  | `none-ddrift-s0` | 70.0 / 52.0 / 52.1 | `none-s0` 64.0 / 42.4 / 22.9 | +27 / −15 (p 0.088) | +17 / −3 (p 0.003) |
+  | `idmenc-s0` (IDM without its predictor term) | 72.0 / 55.2 / 45.8 | `idm-s0` | +9 / −19 (p 0.087) | +6 / −12 |
+  | | | `none-s0` | +23 / −7 (p 0.005) | +14 / −3 |
+
+  - **With the square visible while planning, both distractor models collapse:** `idm-ddrift-s0` 58.0 (+1 / −51 against its own clean score), `none-ddrift-s0` 47.0 (+4 / −50). The notes carry the square's colour (R² 0.58 to 0.73) but not its position. Cause unchecked.
+  - **`idmenc-s0`:** about half of IDM's position drift and a third of its yaw drift on expert clips, and it plans worse than IDM. Lower drift on expert clips again did not bring better planning; the predictor half of IDM matters.
+  - The distractor arm was built as a stress test (does the note keep a useless moving object), not as a method; a gain on clean scenes was not predicted, and its mechanism is unknown. Overlay-style augmentation helping is known in visual RL: no novelty claim.
+  - **Decision:** `idm-ddrift-s1` and `-s2` launched 03:13 UTC (g5 spot, about $8). The cross-GPU check goes first in the scoring queue. Checks requested: identical rows and goals, share of training frames with the square, where the gain sits by contact at start, and whether the goal image carries the square in the square-visible pass.
+- **2026-12-19** **Mechanism behind the "go and get" failures on `idm-s0`: the model believes a closing gripper brings the cube along.** No simulator; readers as above.
+  - **In the 62 no-contact failures the hand is imagined correctly** (median error 2.1 cm) **and really ends at the goal** (1.9 cm from where the cube should be), **while the cube stays behind** (cube dream error 15.5 cm). The hand travels 11 cm, against 23 cm in comparable plans that arrive. The 33 failures that start in contact are different: there the hand itself is imagined wrongly (7.3 cm).
+  - **Probe:** from 200 held-out expert frames with an open hand about 21 cm from the cube, closing the gripper in place puts the imagined cube within 3 cm of the hand in 77% of frames; moving away while closing, 64%; the same two with the gripper open, 0%. The true cube does not move in any of them.
+  - **Expert data (all 10,000 episodes):** "hand moves, cube stays" is common (46% of 5-step windows), but a touch that fails to take the cube along is almost absent (131 of 1.96 million windows), and of 908,551 closed-hand frames only 183 have the hand more than 5 cm from the cube. In the data, a closed gripper means a held cube.
+  - **Limits:** one seed; the readers could share the shortcut (the imagined note landing on the goal note in the recorded failures does not depend on a reader); the probe shows the loophole exists, not that the planner uses it; the imagined cube also drifts 7 to 12 cm under slow, open-hand actions, which the expert data never contains.
+  - **For stage 2:** practice data should include closing the hand away from the cube and slow or still hands. Stage 2 still waits for Caleb's go.
+  - Also merged today after the full suite passed: PR #84 (records keep actions and simulator labels, 377) and PR #59 (snap-back fixes, 397).

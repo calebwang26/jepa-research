@@ -696,13 +696,15 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                  seeding: str = "episode", cem_seed: int | None = None, solver_overrides: dict | None = None,
                  oracle_init: bool = False, extra_eval: int = 0, cost_dim_weights=None,
                  precision=None, precision_mode: str = "weighted", precision_penalty: float = 0.0,
-                 record: bool = False, cost_basis=None) -> dict:
+                 record: bool = False, cost_basis=None, model_hook=None) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
     only: positions in the sampled list to run (default all). With `only`, every
     batch is filmed into video_dir/batch<b>/env_<i>.mp4; otherwise just the first.
     distractor: a distractor.Distractor (the run's own) to paint on the planner's observation and
     goal images (PlanningPainter); None = clean frames.
+    model_hook: a function applied to the loaded world model before planning (e.g. I14 snap-back,
+    snapback.attach, which routes every imagined step through a clean-up); None = the model as loaded.
     fovea: a fovea.Fovea (the run's own, I07). Required for a model trained with a fovea: the planner
     then gets each frame's crop centre from the simulator's live hand position, and the goal's from
     the goal row's RECORDED hand position (PlanningFovea).
@@ -795,6 +797,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
             log(f"  planning cost: precision-weighted ({prec.mode}, {precision_mode}, penalty {precision_penalty})")
         if cost_dim_weights is not None:
             weighted_criterion(model, cost_dim_weights, cost_basis)
+        if model_hook is not None:
+            model = model_hook(model)
 
     class PaintedPolicy(swm.policy.WorldModelPolicy):
         """WorldModelPolicy whose info dict goes through `edits` first, in order: the distractor
