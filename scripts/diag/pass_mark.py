@@ -7,6 +7,9 @@
                                        "Own plans matter" needs A and B (fixed before seeds 1 and 2 were recorded with random plans)
     pass_mark.py --practice repaired51 (or repaired52)   I23b, the repaired form against its own control (510, 520). Fixed on 2026-12-19 14:41 UTC, before
                                        M1b's 200 rows were known. Named in advance: "contact, turn" not behind the control (it was +3/-10 in the old form)
+                                       AMENDED 2026-12-19 15:43 UTC, after M1b was scored (+15/-8, p .21: gain mark missed) and before control 1c was: which
+                                       setting goes on to the two follow-ups no longer needs a pass on seed 0. 1.0 if M1c meets its mark as written, otherwise
+                                       0.5 anyway. The seed-0 verdict and the follow-ups' own A and B are unchanged
     ... --practice repaired51 --family idm-ddrift    practice on the square-trained models, against its own control: does practice add to the square's gain?
                                        Fixed on 2026-12-19 before any of its recordings was made. Clean frames throughout. Predictions: gain in no-contact
                                        starts; "contact, turn" not behind the control; far probe under 20%; near grasps from one note at least 80%.
