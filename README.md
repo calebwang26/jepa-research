@@ -962,3 +962,34 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - The fixed-rule verdict is unchanged: **open**. The wording becomes: **"own plans against random plans: not established; ahead on all three seeds at the chosen steps, on two of three at a matched step."** The no-contact lead on seeds 1 and 2 drops from +15 / −4 to +8 / −4.
   - The narrow interval at the chosen steps does not survive a change of 500 training steps, which is the reason it was not leaned on.
   - Neither downstream arm is affected: each practised model and its control use own-plan records, and each control stops at its model's chosen step.
+- **2026-12-19** **Repaired practice (0.5) on the three `idm` seeds: CONFIRMED over its own control by the rule fixed before seeds 1 and 2 were trained. About 5 points, all of it in no-contact starts. Drift is below the `idm` baseline's and above its own control's.**
+
+  | 200 rows, A10G | practised (0.5) | own control | paired | no-contact starts | contact and turn |
+  |---|---|---|---|---|---|
+  | `idm-s0` (known before the rule) | 82.0 | 78.5 | +15 / −8, p 0.21 | +8 / −4 | +1 / −4 |
+  | `idm-s1` | 85.0 | 79.5 | +18 / −7, p 0.043 | +13 / −3 | +1 / −2 |
+  | `idm-s2` | 84.0 | 79.0 | +16 / −6, p 0.052 | +11 / −2 | +2 / −4 |
+
+  - **A** (seeds 1 and 2 alone, pooled): +34 / −13, p 0.003, both ahead: met. **B** (three seeds): 3.5, 5.5, 5.0, mean 4.7 ± 2.6: met. The three differences agree more closely than 200 rows usually allow (sampling alone gives about 2.5 points a seed), so B was also taken from the pooled row counts (+49 / −21 over 600 paired rows): 4.7 ± 2.7, still clear of zero. By rule 2 "confirmed" is final: this arm does not go to seeds 3 and 4. The master chat re-ran the committed rule (`pass_mark.py --practice repaired51`; results in 1eb7fd1 on `p6/eval`) and got the same numbers.
+  - **Predictions written before the scores.** Gain in no-contact starts: met (seeds 1 and 2 +24 / −5, p 0.0006). True near grasps held from one note at least 80%: met (82 / 91 / 87%; the controls 99 / 98 / 98%). Far probe under 20%: met (0 / 1 / 0%). No cost on contact rows by the fixed check: met. **"Contact, turn" not behind the control: not met on the counts.** Behind on every seed (three seeds +4 / −10, p 0.18), as it was in the old form. Not significant, and stated wherever the gain is quoted.
+  - **Drift at 10 steps, three notes, clean-frame reader (position, yaw).** Lower than the model's own `idm` seed every time; the control, which gets the same extra training without the practice plans, is lower still. So the drop against the baseline comes from the extra predictor training, and the practice plans give a little of it back.
+
+    | | unpractised | practised | control |
+    |---|---|---|---|
+    | `idm-s0` | 2.53 cm, 9.0° | 1.79 cm, 5.0° | 1.42 cm, 4.4° |
+    | `idm-s1` | 2.19 cm, 7.1° | 1.66 cm, 4.1° | pending |
+    | `idm-s2` | 2.57 cm, 10.5° | 1.74 cm, 5.3° | 1.37 cm, 4.7° |
+
+  - **Against the baseline, as context:** practised 82.0 / 85.0 / 84.0 against plain `idm` 75.5 / 77.0 / 75.0, 7.8 ± 3.1 a seed, +62 / −15 over three seeds. This includes the extra training the control also gets: the controls are 3.0, 2.5 and 4.0 points above their own `idm` seed with no new interaction at all (no test was declared for that).
+  - **What goes with the claim.**
+    - **It is not independent of the old-form test.** Same three base models, same round-1 practice records, same 200 rows; what is new is the training form and fresh training runs for model and control. The size is the same in both forms (5.3 old, 4.7 repaired); the old form's "open" and this "confirmed" differ in the spread over seeds, which is partly luck.
+    - Practice uses 1,200 episodes of simulator interaction per seed that the baselines do not have, and it is a known technique (Ross and Bagnell 2012; RP1). No novelty claim.
+    - Random practice is not separated from own plans, so the supported statement is "practice off the expert's path helps", not "the model's own plans matter".
+    - All seeds are scored on the same 200 rows. Seed 0 was known before the rule was written; A does not use it.
+  - **Why 0.5 and not 1.0, a reason that does not rest on the gain** (held from the I23b entry): true near grasps held from one, two and three notes are 82 / 87 / 85% for M1b (0.5) and 84 / 86 / 65% for M1c (1.0). At 1.0 the three-note form is no longer trained and it loosens. Drift on `idm-s0` for the 1.0 pair: M1c 2.13 cm, 5.1°; control 1c 1.50 cm, 4.6°.
+  - **Decisions.**
+    - **Own plans against random: not re-opened now**, although the logged condition (a practice arm is confirmed) is met. By the power sum, random practice in the repaired form at three seeds and 200 rows would almost surely end "not separated". A proper answer needs five seeds and the dev rows, about $35; it waits until after the five-seed distractor verdict.
+    - **Dev-row check proposed** (the answer to "same 200 rows"), only if the eval chat confirms nothing about these models was picked on dev-row planning scores: M1 and control of the three seeds on the 394 dev rows. Rule, fixed before any such score: the 200-row verdict stands; "held on dev rows" = three seeds pooled, paired, p < 0.05 and all three ahead, otherwise the headline becomes "confirmed on the 200 test rows, not held on the 394 dev rows"; "contact, turn" on test and dev rows together is a cost if behind at p < 0.05, otherwise stays "behind on the counts". Cap $10.
+  - **Plain arm, one descriptive seed (`none-s0`), on record before its scores:** unpractised, the model holds an imagined grasp of a far cube in 13% of far closings but imagines touching it in 79%; true near grasps 84.5%. Prediction (d0a9cde, 16:32 UTC): practice's lead over its own control is under 3.5 points on all rows and not concentrated in no-contact starts. One seed can only lean one way. Its practised model scores 67.0 (65.5 before); the control is training.
+  - **No verdict yet:** practice on the three `idm-ddrift` seeds. Practised models for seeds 1 and 2 are scored; their controls, which are also these models' first training on clean clips, are not. Nothing is claimed until they are.
+  - The four new base runs (`idm` and `idm-ddrift`, seeds 3 and 4) were at step 17,200 of 63,980 at 17:37 UTC, all supervisors alive.
