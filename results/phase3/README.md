@@ -15,7 +15,7 @@ Every run is scored the same way (`scripts/eval_run.py`) on episodes the model n
 
 - **Rotation-aware planning**: OGBench's success ignores which way the cube faces. So we also report `pose<d>`: within 4 cm AND the cube's final yaw within d degrees of the goal's (folded to the cube's 90° symmetry, so the error runs 0–45° and a random guess averages 22.5°). On the turn episodes we also report the final yaw error next to what doing nothing would leave (13.6° median).
 
-- **Same-card rule (2026-12-19)**: the planner's score depends slightly on the graphics card. The same model on the same 200 episodes changes the outcome of 5 to 7 of them when the card changes: idm-s0 went from 77.0% (g6e) to 75.5% (A10G), idm-ddrift-s0 from 83.0% (L4) to 83.5% (A10G). So a verdict only compares runs scored on the same card, and a gap of a few episodes between cards means nothing.
+- **Same-card rule (2026-12-19)**: the planner's score depends slightly on the graphics card. The same model on the same 200 episodes changes the outcome of 5 to 8 of them when the card changes: idm-s0 went from 77.0% (g6e) to 75.5% (A10G), idm-s1 from 78.0% (g6e) to 77.0% (A10G), idm-ddrift-s0 from 83.0% (L4) to 83.5% (A10G). So a verdict only compares runs scored on the same card, and a gap of a few episodes between cards means nothing.
 
 ## First result: plain SIGReg vs SIGReg + IDM (3 seeds each, scored 2026-12-18)
 
@@ -230,7 +230,7 @@ Numbers: `eval/diag/i21_*/`.
 | ...hand does not touch it | 16 | 56.2% | 43.8% | +3 / −1 | 0.63 |
 
 - The clearest gain is in turning a cube the hand already touches.
-- **This is one training seed, so it is a lead, not a result.** The p-values cover luck in the episodes, not luck in the training. idm-s0 is also the weakest of the three IDM seeds (the other two scored about 80% on another card). Seeds 1 and 2 decide it.
+- **This is one training seed, so it is a lead, not a result.** The p-values cover luck in the episodes, not luck in the training. idm-s0 is also the lowest of the three IDM seeds, though not by much. Against idm-s1 on the same card the lead is similar: 83.5% vs 77.0%, +16 / −3, p 0.004. Training seeds 1 and 2 of the square-trained model decide it.
 - The same change to the plain model (none-ddrift-s0, 70.0% vs 64.0%, +27 / −15, p 0.09) was scored on a different card from its baseline, so it is unconfirmed.
 
 **Scenes with a square in view (idm-ddrift-s0):**
