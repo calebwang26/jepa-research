@@ -64,3 +64,48 @@ def test_start_at_is_the_whole_list():
                {"start_at": [1, 2], "start_episodes": [0]}):
         with pytest.raises(ValueError, match="start_at is the whole list"):
             run_planning("random", 2, **kw)
+
+
+def test_random_plan_is_one_of_cems_own_first_round_candidates():
+    """The coverage control must differ from M1's practice in the choosing only: same candidates, no choice."""
+    import gymnasium as gym
+    import stable_worldmodel as swm
+    import torch
+
+    from jepa_research.cube_planning import EpisodeSeeding, RandomPlan
+
+    seen = []
+
+    class Model(torch.nn.Module):
+        def get_cost(self, info, candidates):
+            seen.append(candidates.clone())
+            return candidates.pow(2).sum((2, 3))
+
+    def solver(random):
+        s = swm.solver.CEMSolver(model=Model(), num_samples=8, n_steps=2, topk=3, device="cpu", seed=0)
+        s.configure(action_space=gym.spaces.Box(-1, 1, (3, 5), np.float32), n_envs=3,
+                    config=swm.PlanConfig(horizon=5, receding_horizon=5, action_block=5, warm_start=True))
+        return EpisodeSeeding(42).wrap(RandomPlan().wrap(s) if random else s)
+
+    def info(eps):
+        e = torch.tensor(eps)[:, None]
+        return {"goal_ep_idx": e, "goal_step_idx": e * 10 + 25, "step_idx": torch.zeros_like(e)}
+
+    cem = solver(False).solve(info([4, 5, 6]))
+    first_rounds = [seen[0][0], seen[2][0], seen[4][0]]  # two rounds per episode
+    seen.clear()
+    out = solver(True).solve(info([4, 5, 6]))
+    assert not seen  # the model is never asked
+    assert out["actions"].shape == cem["actions"].shape == (3, 5, 25) and out["actions"].dtype == cem["actions"].dtype
+    for plan, round1 in zip(out["actions"], first_rounds):
+        hit = [k for k in range(8) if torch.equal(plan, round1[k])]
+        assert len(hit) == 1 and hit[0] > 0  # one of the sampled ones, not the do-nothing mean
+    again = solver(True).solve(info([9, 5]))["actions"][1]
+    assert torch.equal(again, out["actions"][1])  # an episode's plan does not depend on its batch
+
+
+def test_random_plans_are_for_recording_only():
+    from jepa_research.cube_planning import run_planning
+
+    with pytest.raises(ValueError, match="record=True"):
+        run_planning("x.pt", random_plans=True)

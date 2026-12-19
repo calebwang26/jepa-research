@@ -406,6 +406,35 @@ class EpisodeSeeding:
         return solver
 
 
+class RandomPlan:
+    """I23's coverage control: instead of searching, commit a random candidate of CEM's first sampling round.
+    The candidates are drawn exactly as CEMSolver.solve draws its first round (same generator, same numbers,
+    same mean and spread); one of them is picked by the next number of that generator, never candidate 0, which
+    CEM sets to the mean (all zero: do nothing). The model is not asked what it thinks of any of them.
+    Wrap it inside EpisodeSeeding, as the solver it replaces."""
+
+    def wrap(self, solver):
+        import torch as T
+
+        if solver.num_samples < 2:
+            raise ValueError("a random candidate needs num_samples >= 2 (candidate 0 is the mean)")
+
+        def solve(info_dict, init_action=None):
+            n = len(next(iter(info_dict.values())))
+            mean, var = (x.to(solver.device) for x in solver.init_action_distrib(n, init_action))
+            plans = []
+            for i in range(0, n, solver.batch_size):
+                m, v = mean[i:i + solver.batch_size], var[i:i + solver.batch_size]
+                c = T.randn(len(m), solver.num_samples, solver.horizon, solver.action_dim, generator=solver.torch_gen,
+                            device=solver.device, dtype=solver.dtype) * v.unsqueeze(1) + m.unsqueeze(1)
+                k = T.randint(1, solver.num_samples, (len(m),), generator=solver.torch_gen, device=solver.device)
+                plans.append(c[T.arange(len(m), device=solver.device), k])
+            return {"costs": [float("nan")] * n, "actions": T.cat(plans).detach().cpu(), "mean": [mean.detach().cpu()],
+                    "var": [var.detach().cpu()]}
+        solver.solve = solve
+        return solver
+
+
 def expert_action_plan(dataset, rows, process, horizon: int, block: int) -> np.ndarray:
     """The expert's recorded actions from each start row, as a planner plan: (n, horizon, block * action_dim)
     in the planner's normalised action space, time-major within a block (as the planner flattens)."""
@@ -736,7 +765,7 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                  oracle_init: bool = False, extra_eval: int = 0, cost_dim_weights=None,
                  precision=None, precision_mode: str = "weighted", precision_penalty: float = 0.0,
                  record: bool = False, cost_basis=None, model_hook=None, start_episodes=None, start_at=None, record_sink=None, proposal=None,
-                 proposal_mode: str = "init") -> dict:
+                 proposal_mode: str = "init", random_plans: bool = False) -> dict:
     """Plan `num_eval` episodes. policy: 'random', a HF repo id, or a path to a .pt
     with config.json next to it. Returns per-episode arrays (success + facts).
     only: positions in the sampled list to run (default all). With `only`, every
@@ -765,6 +794,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         same as ordinary planning's; the final pose is not (episodes go on after solving), so it is left out.
     record_sink: with record, a function called after every batch with that batch's record arrays (so a long
         recording can be kept as it goes).
+    random_plans: NOT A SCORE, recording only. Every plan is a random first-round candidate instead of CEM's
+        choice (RandomPlan): what the model's own choosing adds to its practice data.
     oracle_init: NOT A SCORE. CEM starts each episode from the expert's recorded plan (OracleInit): an
     upper bound for better search on the same model.
     solver_overrides: e.g. {"num_samples": 600, "topk": 60} or {"n_steps": 60}: CEM budget checks.
@@ -826,6 +857,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         raise ValueError("cost_basis needs cost_dim_weights")
     if record and (policy == "random" or audit or oracle_init or distractor is not None or seeding != "episode"):
         raise ValueError("record=True needs a model, seeding='episode', and no audit, distractor or oracle_init")
+    if random_plans and (not record or proposal is not None):
+        raise ValueError("random_plans is for recording practice (record=True), without a proposal head")
     os.environ.setdefault("MUJOCO_GL", "egl")
     import hdf5plugin  # noqa: F401
     import hydra
@@ -925,6 +958,8 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         if model is None:
             return swm.policy.RandomPolicy()
         solver = hydra.utils.instantiate(cfg.solver, model=model)
+        if random_plans:  # innermost: the seeding below then gives each episode its own random numbers, as for CEM
+            RandomPlan().wrap(solver)
         if seeding == "episode":  # inside the audit wrapper, so the audit scores the seeded plan
             EpisodeSeeding(seed if cem_seed is None else cem_seed).wrap(solver)
         if oracle is not None:  # outside the seeding wrapper: it hands each env its slice of the plan
