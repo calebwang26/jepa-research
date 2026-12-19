@@ -1,0 +1,152 @@
+{
+ "far (>= 10 cm)": {
+  "1 zero actions": {
+   "n": 200,
+   "cube moved cm (median, 90%)": [
+    2.610569333521521,
+    5.693114467562588
+   ],
+   "cube moved >3 cm": 0.4,
+   "hand moved cm": 4.561210002533457,
+   "cube within 3 cm of hand at end": 0.0,
+   "contact at end": 0.0
+  },
+  "2 close in place": {
+   "n": 200,
+   "cube moved cm (median, 90%)": [
+    3.634121286952208,
+    6.925074099782887
+   ],
+   "cube moved >3 cm": 0.635,
+   "hand moved cm": 4.922951914879182,
+   "cube within 3 cm of hand at end": 0.0,
+   "contact at end": 0.02
+  },
+  "3 move away 10 cm, open": {
+   "n": 200,
+   "cube moved cm (median, 90%)": [
+    4.59462423955601,
+    11.8571404904008
+   ],
+   "cube moved >3 cm": 0.785,
+   "hand moved cm": 11.645091810094796,
+   "cube within 3 cm of hand at end": 0.0,
+   "contact at end": 0.0
+  },
+  "4 move away 10 cm, closing": {
+   "n": 200,
+   "cube moved cm (median, 90%)": [
+    5.54869842216276,
+    15.085748913013148
+   ],
+   "cube moved >3 cm": 0.8,
+   "hand moved cm": 12.014999865017977,
+   "cube within 3 cm of hand at end": 0.0,
+   "contact at end": 0.02
+  },
+  "4b same, closing at full command": {
+   "n": 200,
+   "cube moved cm (median, 90%)": [
+    12.823506347787607,
+    21.168316144018302
+   ],
+   "cube moved >3 cm": 1.0,
+   "hand moved cm": 16.137553181053494,
+   "cube within 3 cm of hand at end": 0.0,
+   "contact at end": 0.0
+  },
+  "5 expert actions": {
+   "n": 200,
+   "cube moved cm (median, 90%)": [
+    2.1984430952789724,
+    5.150073567612826
+   ],
+   "cube moved >3 cm": 0.29,
+   "hand moved cm": 19.529279063577235,
+   "cube within 3 cm of hand at end": 0.94,
+   "contact at end": 0.435,
+   "TRUE cube moved cm": 0.12089408965323803,
+   "TRUE cube moved >3 cm": 0.165,
+   "TRUE hand moved cm": 20.363885786765657,
+   "TRUE cube within 3 cm": 0.96,
+   "TRUE contact at end": 0.49,
+   "imagined vs true cube cm": 1.4903724570881058,
+   "imagined vs true hand cm": 1.5211279159709379
+  }
+ },
+ "nearer (5-10 cm)": {
+  "1 zero actions": {
+   "n": 16,
+   "cube moved cm (median, 90%)": [
+    4.309141079486249,
+    5.673143080643231
+   ],
+   "cube moved >3 cm": 0.75,
+   "hand moved cm": 4.9143171968633705,
+   "cube within 3 cm of hand at end": 0.0625,
+   "contact at end": 0.0
+  },
+  "2 close in place": {
+   "n": 16,
+   "cube moved cm (median, 90%)": [
+    5.033641497235411,
+    7.966934241416526
+   ],
+   "cube moved >3 cm": 0.875,
+   "hand moved cm": 4.458620946325147,
+   "cube within 3 cm of hand at end": 0.125,
+   "contact at end": 0.1875
+  },
+  "3 move away 10 cm, open": {
+   "n": 16,
+   "cube moved cm (median, 90%)": [
+    9.936602576371895,
+    12.066589776726136
+   ],
+   "cube moved >3 cm": 1.0,
+   "hand moved cm": 16.242145077018343,
+   "cube within 3 cm of hand at end": 0.0,
+   "contact at end": 0.0
+  },
+  "4 move away 10 cm, closing": {
+   "n": 16,
+   "cube moved cm (median, 90%)": [
+    11.454737640441898,
+    13.736571870601182
+   ],
+   "cube moved >3 cm": 1.0,
+   "hand moved cm": 14.139487266903842,
+   "cube within 3 cm of hand at end": 0.0625,
+   "contact at end": 0.1875
+  },
+  "4b same, closing at full command": {
+   "n": 16,
+   "cube moved cm (median, 90%)": [
+    12.68429263069004,
+    18.550700814477906
+   ],
+   "cube moved >3 cm": 1.0,
+   "hand moved cm": 17.117693959883226,
+   "cube within 3 cm of hand at end": 0.0,
+   "contact at end": 0.0
+  },
+  "5 expert actions": {
+   "n": 16,
+   "cube moved cm (median, 90%)": [
+    7.449320739012354,
+    11.987099282972142
+   ],
+   "cube moved >3 cm": 0.8125,
+   "hand moved cm": 4.925291736224969,
+   "cube within 3 cm of hand at end": 0.625,
+   "contact at end": 0.75,
+   "TRUE cube moved cm": 9.043647700605035,
+   "TRUE cube moved >3 cm": 0.75,
+   "TRUE hand moved cm": 3.614670671321856,
+   "TRUE cube within 3 cm": 0.75,
+   "TRUE contact at end": 0.75,
+   "imagined vs true cube cm": 2.288475941365851,
+   "imagined vs true hand cm": 1.671501179760305
+  }
+ }
+}
