@@ -224,6 +224,8 @@ Goal-conditioned imitation from SIGReg notes solves the position task at ceiling
 
 The square-trained IDM model (next section) scores 93 on clean frames, inside the IDM range: this test finds no extra turn information in its note.
 
+The two models trained with the progress signal score 93 (idm-prog-s0) and 90 (idm-slow-prog-s0), one seed each, also inside the IDM range.
+
 Numbers: `eval/diag/i21_*/`.
 
 ## Training with a drifting coloured square (seed 0, 2026-12-19)
