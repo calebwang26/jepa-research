@@ -257,7 +257,7 @@ Numbers: `eval/diag/i21_*/`.
 
 ## The ring (none-ring-s0, 2026-12-19): no gain
 
-Part of the notes was shaped as a ring, a natural way to store an angle, in the hope that it would record which way the cube faces. It did not. Cube yaw stays unreadable (linear R² −0.14 / −0.12, like the plain model), planning is level with plain (63.0% vs 64.0%, +9 / −11, scored on different cards), and the imagination drifts slightly more (1.74 cm after 10 steps vs 1.32 to 1.58 over the three plain seeds). One seed; closed.
+Part of the notes was shaped as a ring, a natural way to store an angle, in the hope that it would record which way the cube faces. It did not. Cube yaw stays unreadable (linear R² −0.14 / −0.12, like the plain model), planning is no better than plain (63.0% vs 65.5% on the same card, +6 / −11, p 0.33), and the imagination drifts slightly more (1.74 cm after 10 steps vs 1.32 to 1.58 over the three plain seeds). One seed; closed.
 
 ## The fovea (idm-fovea-s0, 2026-12-19): no planning gain
 
