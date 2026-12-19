@@ -25,7 +25,13 @@ All on a finished run; nothing in the world model changes.
 - the **held-out episodes**, exactly the ones `scripts/eval_run.py` holds out for probes and drift (`evaluation.val_episodes`, same `data_seed`). They are used only to report calibration;
 - the **planning episodes**, i.e. every episode that contains one of the planner's 200 start states (seed 42). They are recomputed with the same sampling as `run_planning` (`cube_planning.start_rows` / `planning_episodes`, copied from I14's PR #59 so both use one function).
 
-The fit stops if any of these overlap. Its json lists the fit episodes, the held-out ones and the excluded planning episodes, with their plan seed, count and a hash. `eval_run.py --precision` recomputes the planning episodes for its own `--plan-episodes`/`--plan-seed` and **refuses to run** if the file was fitted on any of them, or if the file does not list its fit episodes. Tests cover a deliberately leaky file and a file with no list.
+The fit stops if any of these overlap. Its json lists the fit episodes, the held-out ones and the excluded planning episodes, with their plan seed, count and a hash. `eval_run.py --precision` recomputes the planning episodes for its own `--plan-episodes`/`--plan-seed` and **refuses to run** if the file was fitted on any of them, or if its list of fit episodes is missing, empty, or does not match the hash saved at fit time.
+
+**The file belongs to one checkpoint and one recording.** An error profile measured on epoch 5 says nothing certain about epoch 10, and "episode 17" only means something in one recording. So the fit saves the identity of both, and the eval refuses the file if either differs:
+- checkpoint: size and sha256 of the weights file (plus run, epoch and path, for the error message);
+- recording: file size and a hash of the episode index and a sample of the action rows.
+
+Paths and dates are saved but not compared, so a run or recording copied to another machine still works.
 
 Output: `<run>/precision/<name>.pt` and a `.json` with the settings, the variance per dimension at every k, and **calibration per horizon** on training and held-out clips: the predicted vs the actual squared error (ratio 1 = calibrated), the mean of error² / predicted variance, the NLL, and whether the predicted ranking of dimensions matches the actual one.
 
@@ -46,6 +52,21 @@ The original brief let the head read the *imagined* note. Then σ depends on the
 So:
 - **Default:** weights that do not depend on the candidate: `static` (one weight per dimension) or a head that sees only the current real note. Every candidate is judged with the same weights.
 - **Optional, guarded:** `--head-input pred` makes σ depend on the candidate. Then planning must use `--precision-mode nll`, the full Gaussian likelihood Σ (imagined − goal)²/σ² + Σ log σ²; the log term charges for claimed uncertainty. σ² is also kept within [reference/4, 4 × reference]. `--precision-penalty λ` (default 0) adds λ × Σ log σ² over the imagined steps, a preference for predictable trajectories; it is refused unless σ depends on the candidate (otherwise it would add the same number to every candidate).
+
+## Protocol: choose on the dev rows, report on the first 200
+
+There are several knobs: fit mode (`static`/`head`), basis (`raw`/`pca`), head input, cost mode (`weighted`/`nll`) and penalty. If we try them all on the same 200 planning episodes and report the best one, part of its lead is luck: with about ±7 points of noise per score, the best of several equal settings looks better than the clean planner for no reason. That is tuning on the test set. So:
+
+1. **Choose on the dev split.** Plan 600 rows (`--plan-extra 400 --plan-seeding episode`) and compare settings on **rows 200–599 only**.
+2. **Report on rows 0–199**, the usual 200 episodes (seed 42), for the one setting chosen, against clean planning on the same rows with the same seeding and batch.
+3. **Rows 0–199 never decide anything.** If several settings were scored on them anyway, report all of them and say so.
+4. Fix the setting on one seed's checkpoint, then use it unchanged for the other seeds and for both `sigreg` and `sigreg + idm`.
+
+`eval_run.py` writes this rule into `metrics.json` (`precision.protocol`) as a reminder. Nothing in the code can tell which rows a setting was chosen on, so keeping to it is up to whoever runs it.
+
+**Not possible yet: `--plan-extra` comes with PR #68** (`p6/eval`), which is not on main. Until it lands, don't pick a setting by its score: run the default (`static`, raw, `weighted`) on the 200 rows and report that. When it lands, this branch needs two changes before the dev split is usable:
+- **The fit must also exclude the episodes of rows 200–599.** Today it keeps out only the first 200 starts' episodes. The extra rows come from a separate random draw, so `--plan-episodes 600` does not cover them. Without this the dev scores would be on episodes the weights were fitted on.
+- The eval's leak check and the `--precision-only` check must cover the extra rows too.
 
 ## What has to be true for it to count
 
@@ -72,7 +93,7 @@ python scripts/eval_run.py --run /scratch/outputs/cube-sigreg-idm-s0 --skip-prob
     --precision static --precision-only                                                     # ~8 min (one planning pass)
 ```
 
-Fit with the same `--plan-episodes`/`--plan-seed` as the eval (defaults 200/42 on both); otherwise the eval refuses the file. `--precision-only` keeps the clean `plan/*` already in `metrics.json` and writes `plan/precision/*` plus `planning_episodes_precision.csv`. One precision file per eval folder at a time (the keys are `plan/precision/*` whichever file was used; `metrics.json` records which in `precision`).
+Fit with the same `--plan-episodes`/`--plan-seed` as the eval (defaults 200/42 on both); otherwise the eval can refuse the file as leaky. `--precision-only` keeps the clean `plan/*` already in `metrics.json`, and refuses if that was scored with another episode count, seed, CEM seeding, batch, checkpoint or recording, or by an older `eval_run.py` that did not record them (then drop the flag and plan both). It writes `plan/precision/*` plus `planning_episodes_precision.csv`. One precision file per eval folder at a time (the keys are `plan/precision/*` whichever file was used; `metrics.json` records which in `precision`).
 
 ## Prior work (from the coordinator's check, 2026-12-18; no novelty claim)
 

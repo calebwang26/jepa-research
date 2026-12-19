@@ -8,7 +8,7 @@ Our run (latest finished epoch, else resume.pt):
     python scripts/eval_run.py --run /scratch/outputs/cube-sigreg-none-s0
 I16, the same checkpoint planned a second time with a precision-weighted goal cost
 (fit it first with scripts/precision_fit.py; --precision-only skips the clean planning
-when its results are already in metrics.json):
+when its results are already in metrics.json, on the same episodes, seeding and batch):
     python scripts/eval_run.py --run /scratch/outputs/cube-sigreg-idm-s0 --skip-probes --skip-drift \
         --precision static --precision-only
 Published model, Phase 1 episodes (to check the pipeline reproduces Phase 1):
@@ -152,7 +152,7 @@ def planning_settings(args, h5: Path, ckpt) -> dict:
         rec = recording_identity(h5)
         s.update(recording=rec["path"], recording_size=rec["size"], recording_sha256=rec["index_sha256"])
         s["start_episodes_sha256"] = episode_hash(planning_episodes(h5, args.plan_episodes, args.plan_seed))
-    except (OSError, KeyError, ValueError) as e:  # a plain eval never fails on this; --precision-only then refuses
+    except Exception as e:  # noqa: BLE001  a plain eval must not fail on bookkeeping; --precision-only then refuses
         s["unavailable"] = f"{type(e).__name__}: {e}"
     return s
 

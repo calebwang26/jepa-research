@@ -100,7 +100,10 @@ def collect(model, loader, context: int, horizon: int, window: int, img_size: in
         act = torch.nan_to_num(batch["action"].to(device).float(), 0.0)  # NaN at episode ends, as in training
         if px.size(1) < context + horizon:
             raise ValueError(f"clips of {px.size(1)} frames; need context + horizon = {context + horizon}")
-        info = model.encode({"pixels": px, "action": act})
+        info = {"pixels": px, "action": act}
+        if "fovea_xy" in batch:  # I07: a fovea run's model needs each frame's crop centre
+            info["fovea_xy"] = batch["fovea_xy"].to(device)
+        info = model.encode(info)
         emb, act_emb = info["emb"], info["act_emb"]
         p = planner_dream(model, emb, act_emb, context, horizon, window)
         now.append(emb[:, context - 1].float().cpu())

@@ -6,7 +6,8 @@
 
 No leakage: fitted on training episodes only; the eval's held-out episodes and the episodes of
 the 200 planning starts (seed 42; match --plan-episodes/--plan-seed to the eval's) are kept out,
-and eval_run.py --precision refuses a file fitted on anything it scores.
+and eval_run.py --precision refuses a file fitted on anything it scores. The file also records the
+checkpoint and the recording it was fitted on; the eval refuses it for any other.
 
 Writes <run>/precision/<mode>[-pca][-pred].pt and a .json with the settings, the per-dim
 error variance at k = 1..H, calibration per horizon (train and held-out) and a summary of the

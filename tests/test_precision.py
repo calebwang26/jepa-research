@@ -173,14 +173,11 @@ def test_fit_precision_on_a_finished_run(mode, basis, head_input, source, tmp_pa
 # ----------------------------------------------------------------------------- the solver calls our cost
 
 
-def test_eval_run_refuses_a_leaky_precision_file(smoke_cfg, tmp_path):
-    """A precision file deliberately fitted on a planning episode: eval_run stops before planning."""
-    import subprocess
-
+@pytest.fixture
+def cube_run(smoke_cfg, tmp_path):
+    """(run, h5): an untrained tiny Cube-like run with weights_epoch_1.pt, and its recording."""
     from omegaconf import OmegaConf
     from test_eval import make_cube_like_h5
-
-    from jepa_research.cube_planning import planning_episodes
 
     h5 = make_cube_like_h5(tmp_path / "cube_like.h5")
     cfg = smoke_cfg(f"data.dataset.name={h5}", "data.dataset.frameskip=3", "img_size=32",
@@ -192,17 +189,199 @@ def test_eval_run_refuses_a_leaky_precision_file(smoke_cfg, tmp_path):
     tr.epoch = 1
     tr.save()
     OmegaConf.save(cfg, run / "config.yaml")
-    plan = sorted(planning_episodes(h5, 3, 42).tolist())
-    leaky = run / "precision" / "leaky.pt"
-    P.Precision(torch.ones(5, 192), settings={"context": 1}).save(leaky, {"train_episodes": [plan[0]]})
-    unknown = run / "precision" / "unknown.pt"
-    P.Precision(torch.ones(5, 192), settings={"context": 1}).save(unknown)  # no fit episodes listed
-    for name, msg in (("leaky", "precision leak"), ("unknown", "lists no fit episodes")):
-        r = subprocess.run([sys.executable, str(REPO_ROOT / "scripts/eval_run.py"), "--run", str(run), "--skip-probes",
-                            "--skip-drift", "--device", "cpu", "--out", str(tmp_path / "eval"), "--plan-episodes", "3",
-                            "--precision", name], capture_output=True, text=True, cwd=REPO_ROOT)
-        assert r.returncode != 0 and msg in r.stderr, r.stderr[-800:]
-        assert "planning:" not in r.stdout  # stopped before any planning
+    return run, h5
+
+
+def write_precision(run, h5, train, name="static", **change):
+    """A precision file for this run's checkpoint and recording, as if fitted on episodes `train`."""
+    prov = {"checkpoint_identity": P.checkpoint_identity(run / "checkpoints" / "weights_epoch_1.pt", 1),
+            "recording": P.recording_identity(h5), "train_episodes": list(train),
+            "train_episodes_sha256": P.episode_hash(train), **change}
+    path = run / "precision" / f"{name}.pt"
+    P.Precision(torch.ones(5, 192), settings={"context": 1},
+                provenance={k: v for k, v in prov.items() if v is not None}).save(path)
+    return path
+
+
+@pytest.fixture
+def eval_main(monkeypatch, tmp_path):
+    """Runs scripts/eval_run.py's main() in this process with a stand-in for the simulator.
+    call(run, *args) -> (metrics.json, the run_planning calls it made)."""
+    import eval_run
+
+    from jepa_research import cube_planning
+
+    calls = []
+
+    def fake_planning(policy, num_eval=200, seed=42, batch=25, **kw):
+        calls.append({"policy": policy, "num_eval": num_eval, "seed": seed, "batch": batch, **kw})
+        n = num_eval
+        return {"row": np.arange(n), "episode": np.arange(n), "start_step": np.zeros(n, int), "seconds": 1.0,
+                "success": np.ones(n, bool), "rel_yaw_deg": np.zeros(n), "goal_yaw_change_deg": np.full(n, 20.0),
+                "move_cm": np.full(n, 10.0), "lifted_at_start": np.zeros(n, bool), "contact_at_start": np.zeros(n, bool)}
+
+    monkeypatch.setattr(cube_planning, "run_planning", fake_planning)
+
+    def call(run, *args):
+        calls.clear()
+        monkeypatch.setattr(sys, "argv", ["eval_run.py", "--run", str(run), "--skip-probes", "--skip-drift", "--device",
+                                          "cpu", "--out", str(tmp_path / "eval"), "--plan-episodes", "3", *args])
+        eval_run.main()
+        return json.loads((tmp_path / "eval" / run.name / "metrics.json").read_text()), list(calls)
+
+    call.calls = calls
+    return call
+
+
+def fit_and_plan_episodes(h5, n=3, seed=42):
+    from jepa_research.cube_planning import planning_episodes
+
+    plan = sorted(planning_episodes(h5, n, seed).tolist())
+    return [e for e in range(12) if e not in plan], plan
+
+
+def test_eval_run_refuses_a_leaky_or_unlisted_fit(cube_run, eval_main):
+    """Fitted on a planning episode, on an empty list, on a list that does not match its hash, or
+    with nothing recorded: eval_run stops before any planning."""
+    run, h5 = cube_run
+    ok, plan = fit_and_plan_episodes(h5)
+    write_precision(run, h5, ok + plan[:1], "leaky")
+    write_precision(run, h5, [], "empty")
+    write_precision(run, h5, ok, "edited", train_episodes_sha256=P.episode_hash(ok[1:]))
+    write_precision(run, h5, ok, "nohash", train_episodes_sha256=None)
+    write_precision(run, h5, ok, "nolist", train_episodes=None)
+    P.Precision(torch.ones(5, 192), settings={"context": 1}).save(run / "precision" / "unknown.pt")
+    for name, msg in (("leaky", "precision leak"), ("empty", "empty set of fit episodes"), ("edited", "disagree"),
+                      ("nohash", "disagree"), ("nolist", "disagree"), ("unknown", "no provenance")):
+        with pytest.raises(SystemExit, match=msg):
+            eval_main(run, "--precision", name)
+        assert not eval_main.calls
+    # the same refusals without the .json report next to the .pt: the .pt alone is enough
+    for name, msg in (("leaky", "precision leak"), ("empty", "empty set"), ("edited", "does not match the hash"),
+                      ("nohash", "no hash"), ("nolist", "lists no fit episodes")):
+        (run / "precision" / f"{name}.json").unlink()
+        with pytest.raises(SystemExit, match=msg):
+            eval_main(run, "--precision", name)
+        assert not eval_main.calls
+
+
+def test_fit_refuses_when_no_training_episode_is_left(cube_run, monkeypatch):
+    monkeypatch.setattr(P, "fit_data", lambda *a, **k: (fake_data(t=6), np.array([], int), np.arange(6), np.arange(6, 12)))
+    with pytest.raises(RuntimeError, match="no training episodes left"):
+        P.fit_precision(cube_run[0], device="cpu", log=None)
+
+
+def test_eval_run_refuses_a_fit_from_another_checkpoint(cube_run, eval_main):
+    """A fit at epoch 1 is refused once the run has an epoch 2 (or the same file name was rewritten),
+    and accepted for the weights it was fitted on, wherever they are copied."""
+    import shutil
+
+    run, h5 = cube_run
+    write_precision(run, h5, fit_and_plan_episodes(h5)[0])
+    ck = run / "checkpoints"
+    _, calls = eval_main(run, "--precision", "static")
+    assert [c.get("precision") is not None for c in calls] == [False, True]
+    state = torch.load(ck / "weights_epoch_1.pt", map_location="cpu", weights_only=False)
+    changed = {k: (v + 1e-3 if v.is_floating_point() else v) for k, v in state.items()}
+    torch.save(changed, ck / "weights_epoch_2.pt")
+    with pytest.raises(SystemExit, match=r"epoch 1\).*weights_epoch_2.pt.*weights differ"):
+        eval_main(run, "--precision", "static")
+    assert not eval_main.calls
+    eval_main(run, "--precision", "static", "--ckpt", str(ck / "weights_epoch_1.pt"))  # the fitted one: fine
+    copy = run.parent / "copied" / run.name
+    (run / "checkpoints" / "weights_epoch_2.pt").unlink()
+    shutil.copytree(run, copy)
+    eval_main(copy, "--precision", "static")
+    torch.save(changed, ck / "weights_epoch_1.pt")  # same name and epoch, other weights
+    with pytest.raises(SystemExit, match="weights differ"):
+        eval_main(run, "--precision", "static")
+    write_precision(run, h5, fit_and_plan_episodes(h5)[0], "nockpt", checkpoint_identity=None)
+    with pytest.raises(SystemExit, match="does not record which checkpoint"):
+        eval_main(run, "--precision", "nockpt")
+
+
+def test_eval_run_refuses_a_fit_from_another_recording(cube_run, eval_main, tmp_path):
+    """Episode ids only mean something in the recording they were read from (--h5)."""
+    import shutil
+
+    from test_eval import make_cube_like_h5
+
+    run, h5 = cube_run
+    write_precision(run, h5, fit_and_plan_episodes(h5)[0])
+    # same shape and episode index, other content: size may tie, the sampled actions do not
+    other = make_cube_like_h5(tmp_path / "other.h5", seed=1)
+    with pytest.raises(SystemExit, match="different recording"):
+        eval_main(run, "--precision", "static", "--h5", str(other))
+    assert not eval_main.calls
+    a, b = P.recording_identity(h5), P.recording_identity(other)
+    assert a["index_sha256"] != b["index_sha256"]
+    assert P.same_recording(a, {**a, "size": a["size"] + 1}) and P.same_recording(a, dict(a)) is None
+    moved = tmp_path / "moved.h5"
+    shutil.copy(h5, moved)
+    _, calls = eval_main(run, "--precision", "static", "--h5", str(moved))  # the same recording elsewhere
+    assert len(calls) == 2
+    write_precision(run, h5, fit_and_plan_episodes(h5)[0], "norec", recording=None)
+    with pytest.raises(SystemExit, match="does not record which recording"):
+        eval_main(run, "--precision", "norec")
+
+
+def test_precision_only_needs_clean_planning_on_the_same_settings(cube_run, eval_main, tmp_path):
+    run, h5 = cube_run
+    write_precision(run, h5, [e for e in range(12) if e not in set(fit_and_plan_episodes(h5)[1])
+                              | set(fit_and_plan_episodes(h5, 3, 7)[1]) | set(fit_and_plan_episodes(h5, 2)[1])])
+    only = ("--precision", "static", "--precision-only")
+    with pytest.raises(SystemExit, match="no clean planning"):
+        eval_main(run, *only)
+    clean, calls = eval_main(run)
+    assert len(calls) == 1 and calls[0].get("precision") is None and "precision" not in clean
+    s = clean["plan_settings"]
+    assert (s["num_eval"], s["seed"], s["seeding"], s["cem_seed"], s["batch"]) == (3, 42, "batch", None, 25)
+    assert s["start_episodes_sha256"] == P.episode_hash(fit_and_plan_episodes(h5)[1])
+    both, calls = eval_main(run, *only)  # same settings: only the precision pass runs, clean plan/* kept
+    assert len(calls) == 1 and calls[0]["precision"] is not None
+    assert (calls[0]["seeding"], calls[0]["cem_seed"], calls[0]["batch"]) == ("batch", None, 25)
+    assert both["metrics"]["plan/all/success"] == clean["metrics"]["plan/all/success"]
+    assert "plan/precision/all/success" in both["metrics"]
+    assert both["precision"]["plan_settings"] == s and both["precision"]["protocol"] == P.PRECISION_PROTOCOL
+    for extra, field in ((("--plan-episodes", "2"), "num_eval"), (("--plan-seed", "7"), "seed"),
+                         (("--plan-batch", "10"), "batch"), (("--plan-seeding", "episode"), "seeding"),
+                         (("--plan-seeding", "episode", "--cem-seed", "1"), "cem_seed")):
+        with pytest.raises(SystemExit, match=rf"scored on other settings.*{field} "):
+            eval_main(run, *only, *extra)
+        assert not eval_main.calls
+    # clean planning redone on other settings: the old precision scores no longer belong next to it
+    redone, _ = eval_main(run, "--plan-seed", "7")
+    assert "precision" not in redone and not any(k.startswith("plan/precision/") for k in redone["metrics"])
+    # results from before the settings were recorded cannot be checked
+    mj = tmp_path / "eval" / run.name / "metrics.json"
+    mj.write_text(json.dumps({k: v for k, v in redone.items() if k != "plan_settings"}))
+    with pytest.raises(SystemExit, match="records its settings"):
+        eval_main(run, *only, "--plan-seed", "7")
+
+
+def test_precision_with_a_published_model_is_refused():
+    import eval_run
+
+    from argparse import Namespace
+
+    with pytest.raises(SystemExit, match="use --run, not --hf"):
+        eval_run.check_precision_args(Namespace(precision="x.pt", skip_planning=False, hf="quentinll/lewm-cube",
+                                                precision_penalty=0.0, precision_mode="weighted"))
+
+
+def test_collect_passes_the_fovea_centres(model):
+    """I07 runs: their encoder needs every frame's crop centre."""
+    batch = next(iter(fake_data(n_train=4, batch_size=4, t=6).train))
+    batch["fovea_xy"] = torch.rand(4, 6, 2)
+    seen, encode = [], model.encode
+
+    def spy(info):
+        seen.append(info.pop("fovea_xy"))
+        return encode(info)
+
+    model.encode = spy
+    P.collect(model, [batch], 1, 5, 3, 56, "cpu")
+    assert torch.equal(seen[0], batch["fovea_xy"])
 
 
 def test_start_rows_is_lewms_sampling():
@@ -334,10 +513,15 @@ def test_precision_fit_cli_on_a_recording(smoke_cfg, tmp_path):
     import eval_run
 
     pt = run / "precision" / "static.pt"
-    eval_run.check_precision_leak(pt, h5, 3, 7)  # no exit
+    ck = run / "checkpoints" / "weights_epoch_1.pt"
+    prov = P.Precision.load(pt).provenance  # what the eval trusts: the .json shows the same
+    assert all(js[k] == prov[k] for k in prov) and js["train_episodes_sha256"] == P.episode_hash(js["train_episodes"])
+    assert prov["checkpoint_identity"]["sha256"] == P.file_sha256(ck) and prov["checkpoint_identity"]["epoch"] == 1
+    assert prov["checkpoint_identity"]["run"] == run.name and prov["recording"] == P.recording_identity(h5)
+    eval_run.check_precision_file(pt, h5, ck, 3, 7)  # no exit
     other = next(s for s in range(100) if set(planning_episodes(h5, 3, s).tolist()) & set(js["train_episodes"]))
     with pytest.raises(SystemExit, match="precision leak"):
-        eval_run.check_precision_leak(pt, h5, 3, other)
+        eval_run.check_precision_file(pt, h5, ck, 3, other)
     # nonsense combinations stop with a clear message
     for extra, msg in ((["--mode", "static", "--head-input", "pred"], "needs mode=head"),):
         r = subprocess.run([sys.executable, str(REPO_ROOT / "scripts/precision_fit.py"), "--run", str(run), *extra,
