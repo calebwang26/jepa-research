@@ -40,6 +40,9 @@ while :; do
           # subshell exits before the next pass could start a second launch of the same run
           ( set -a; . "$o/launch.env"; set +a; "$T" launch "$run" $ARGS ) >>"$o/launch.log" 2>&1
         fi ;;
+      *)  # no answer: the AWS call or the network failed (train.sh exits without printing). Unknown is
+          # not settled: keep watching. (2026-12-19: a 15-minute outage ended every watcher this way.)
+        open=1; echo "$(date -u +%H:%M) $run state unknown ('$s'): will retry" ;;
     esac
   done
   [ $open = 0 ] && break

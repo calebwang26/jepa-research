@@ -554,3 +554,35 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - A clean-up is scored only if everything can be checked: its fit record is there and belongs to it, it was fitted on this recording and this checkpoint, and none of its episodes is scored. A plain-vs-snap comparison with different checkpoints, drift clips, planning starts or planner seeding gets no score, not a warning.
   - The fit leaves out all 600 planning starts (200 reported + 400 dev) by default, so settings can be chosen on the dev split and reported on the first 200 with one fit.
   - The residual corrector learns from dreams started from 1 real note (what the planner does) and from 3 (what our drift measure does); before, only 3.
+- **2026-12-19** **I22 reality fitness, stage 1 on `idm-s0`: no slot fails, so there is nothing to select. The dream's error sits in particular plans, not particular directions.** Caleb's test: keep a slot if it makes the planner's predictions agree with reality. The model planned 394 practice episodes (788 plans, each run to its end); every direction of the note was graded by the share of the real 25-step change the dream got right (`skill`). One seed, one arm; the practice episodes are simulator interaction the baselines do not get; no novelty claim.
+
+  | at the planner's horizon, all 788 plans | raw 192 numbers | pca basis |
+  |---|---|---|
+  | pooled skill | 0.63 | 0.63 |
+  | skill, worst / median / best | 0.36 / 0.64 / 0.79 | −0.03 / 0.43 / 0.90 |
+  | directions with skill ≤ 0 (95% CI) | 0 (0–0) | 2 (0–11) |
+  | cut by the rule (≤ 0 in both halves of the episodes) | 0 | 0 |
+  | split-half rank correlation of skill | 0.61 | 0.83 |
+
+  - **The rule fixed in advance cuts 0 of 192 directions in both bases**, so the re-planning passes were not run (about $0.50 spent of the $8 cap). In raw coordinates the error is close to evenly spread: the lowest-skill quarter of directions holds 33% of the error.
+  - **The error is per plan.** The worst quarter of plans holds 75% of the error; plans that do not arrive are 24% of plans and 69% of the error. On expert clips the same model's skill is about 0.985 per direction; on its own plans 0.64 (the expert figure is from different episodes).
+  - **The planner always believes it will arrive.** Median squared distance to the goal note, dream / real: first plans that arrive 1.6 / 9.3; first plans that do not 1.5 / 175; second plans that never arrive 2.6 / 183, with the real note hardly moving (12 against a start-to-goal distance of 185). A second plan rescued 4 of 95 episodes. (Counts corrected the same day: 299 first plans arrive and 95 fail; an earlier count of 289 / 105 treated a success on a plan's last step as a failure. The medians were computed with the earlier labels.)
+  - **A trap avoided:** on only the plans ordinary planning finishes (nearly all failures), pooled skill is 0.05 and the rule would have cut 48 to 91 directions. Recording every plan to its end is what makes the grading fair.
+  - Alignment check passed (the imagined note at block k matches the real note at k better than at k−1 or k+1, for k = 1 to 4).
+  - **Decision:** the slot-selection form of the idea is closed on `idm-s0` by the rule set before the run; the `soft` weighting was not run. The fitness signal (does the dream agree with what the camera then saw, on the model's own plans) points at the predictor. Next: two no-GPU diagnostics (what physically happens in the wrong plans; whether any signal available at planning time flags them), then a plan for retraining the predictor on its own practice rollouts, which needs Caleb's go.
+- **2026-12-19** **A 15-minute network outage ended every training watcher; fixed.** `train.sh state` prints nothing when its AWS call fails, and `watch.sh` read an empty answer as "all runs settled" and exited (02:09 to 02:24 UTC). `none-ring-s0` and `idm-fovea-s0` had finished on their machines with short shutdown timers; both were pulled by hand in time and are DONE. `watch.sh` now keeps watching on an unknown state, and the three progress-block watchers were restarted. Also today: PR #68 (eval branch, 328 tests), #60 (precision, 351) and #82 (I22, 372) merged after the full suite passed on each.
+- **2026-12-19** **Why the dream is wrong on `idm-s0`'s failed plans: the model imagines carrying a cube it never picked up.** No GPU; linear readers (note to cube position, gripper position, contact) fitted on 500 expert episodes (held-out cube error 0.9 cm, contact AUC 0.999) and applied to the imagined and real notes of the I22 record. Simulator state is a label only.
+
+  | first plans that fail | n | | cube moved | cube to goal at end | gripper to cube at end | contact at end |
+  |---|---|---|---|---|---|---|
+  | not touching the cube at the start | 62 | imagined | 16.4 cm | 1.5 cm | 1.0 cm | 100% |
+  | | | real | 2.1 cm | 15.2 cm | 15.8 cm | 10% |
+  | touching at the start | 33 | imagined | 26.0 cm | 3.3 cm | 2.1 cm | 42% |
+  | | | real | 19.2 cm | 26.0 cm | 9.4 cm | 45% |
+
+  - **62 of 95 failures start without contact:** the dream ends with the cube at the goal in the gripper; the real cube stays where it was and the real gripper ends about 16 cm from it. From the ordinary 600-row pass, 86 of 92 such failures end within 1 cm of their starting distance to the goal.
+  - **Failure rate on must-move rows: 66% when the gripper is not on the cube at the start (n = 94), 24% when it is (n = 137).** The model can carry; it cannot go and get.
+  - The other 33 failures are a different kind: the cube moves but ends in the wrong place.
+  - **Nothing available before acting flags the bad plans.** On must-move rows (n = 231), AUC for failure: imagined path length 0.60, action unusualness (`ood_cem`) 0.54, predicted end cost 0.48, imagined move 0.42. So a penalty on unusual actions (I20's form) is not the next test.
+  - **Limits:** one seed; the readers are trained on expert frames and are noisy on failed ones (small real motions are not reliable); lifting was not measured; that expert-only training data is the cause is consistent with this but untested.
+  - **Ring (`none-ring-s0`, final checkpoint):** alive (mean turn 0.198 rad against a real 0.200, agreement 0.999) and unclumped, but cube yaw read from the ring has a median error of 23.4° against 22.8° for ordinary 16-dim blocks and 21.8° for chance. **Decision:** `idm-ring-s0` is cancelled unrun, by the rule set before the run.
