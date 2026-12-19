@@ -64,11 +64,14 @@ def near():
     with torch.no_grad(): zh = model.rollout(info, torch.tensor(A, dtype=torch.float32, device=dev))["predicted_emb"].float().cpu().numpy()
     object.__delattr__(model, "encode"); q, k = read(zh); r1, _ = read(z1.cpu().numpy())
     held = L(cube[t + 25] - ee[t + 25]) < 3; inhand = L(q[:, :, -1, :3] - q[:, :, -1, 3:]) < 3; real = L(r1[:, :3] - r1[:, 3:]) < 3; e = inhand[:, 0]
+    DI, CI, tc = L(q[:, 0, -1, :3] - q[:, 0, -1, 3:]), k[:, 0, -1] > .5, con[t + 25]
     o = {"n": n, "episodes": len(np.unique(ep[t])), "hand to cube cm, median": float(np.median(dist[t])), "truth: cube in hand": float(held.mean()), "reader on the real end frames: in hand": float(real.mean()),
          "imagined in hand": float(e.mean()), "imagined, of those truly in hand": float(e[held].mean()), "imagined, of those truly not": float(e[~held].mean()) if (~held).any() else None, "n truly in hand": int(held.sum()),
          "reader on the real end frames, of those truly in hand": float(real[held].mean()),
          "imagined contact at end": float((k[:, 0, -1] > .5).mean()), "truth: contact at end": float(con[t + 25].mean()), "imagined vs true cube cm, median": float(np.median(L(q[:, 0, -1, :3] - cube[t + 25]))),
          "imagined hand-cube distance cm, median, truly in hand": float(np.median(L(q[:, 0, -1, :3] - q[:, 0, -1, 3:])[held])), "true hand-cube distance cm, median, truly in hand": float(np.median(L(cube[t + 25] - ee[t + 25])[held])),
-         "close in place: imagined in hand": float(inhand[:, 1].mean()), "close in place: imagined contact": float((k[:, 1, -1] > .5).mean()), "frame": t.tolist(), "imagined in hand per frame": e.astype(int).tolist(), "truth per frame": held.astype(int).tolist()}
+         "close in place: imagined in hand": float(inhand[:, 1].mean()), "close in place: imagined contact": float((k[:, 1, -1] > .5).mean()), **{f"imagined within {c} cm, truly in hand / truly not": [float((DI[held] < c).mean()), float((DI[~held] < c).mean())] for c in (2, 3, 4, 5, 7)},
+         "imagined contact, truly in contact / truly not": [float(CI[tc].mean()), float(CI[~tc].mean())], "cube height imagined / true cm, truly in hand": [float(np.median(q[:, 0, -1, 2][held])), float(np.median(cube[t + 25][held, 2]))],
+         "distance per frame": DI.round(3).tolist(), "contact prob per frame": k[:, 0, -1].round(3).tolist(), "true distance per frame": L(cube[t + 25] - ee[t + 25]).round(3).tolist(), "true contact per frame": tc.astype(int).tolist(), "frame": t.tolist(), "imagined in hand per frame": e.astype(int).tolist(), "truth per frame": held.astype(int).tolist()}
     print("[near]", {a: (round(b, 3) if isinstance(b, float) else b) for a, b in o.items() if "per frame" not in a and a != "frame"}); return o
 json.dump(near(), open(OUT, "w"), indent=1)
