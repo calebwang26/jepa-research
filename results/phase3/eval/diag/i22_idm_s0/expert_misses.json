@@ -1,0 +1,52 @@
+{
+ "windows": 1960000,
+ "episodes": 10000,
+ "gripper_opening_quantiles": [
+  0.0,
+  0.014,
+  0.2,
+  0.562,
+  0.978
+ ],
+ "hand moves >3 cm": {
+  "n": 1620440,
+  "share": 0.8267551020408164,
+  "episodes": 10000
+ },
+ "hand moves, cube carried (>2 cm)": {
+  "n": 721570,
+  "share": 0.3681479591836735,
+  "episodes": 10000
+ },
+ "hand moves, cube still": {
+  "n": 898654,
+  "share": 0.4584969387755102,
+  "episodes": 10000
+ },
+ "  ... and hand within 4 cm of cube at some step": {
+  "n": 286600,
+  "share": 0.14622448979591837,
+  "episodes": 10000
+ },
+ "  ... and touching at some step": {
+  "n": 131,
+  "share": 6.683673469387755e-05,
+  "episodes": 109
+ },
+ "  ... and touching at every step": {
+  "n": 0,
+  "share": 0.0,
+  "episodes": 0
+ },
+ "touching every step, hand moves >3 cm": {
+  "n": 700920,
+  "share": 0.3576122448979592,
+  "episodes": 10000
+ },
+ "near then away with cube left (15 steps)": {
+  "n": 186137,
+  "of_which_cube_already_moved_this_episode": 184363,
+  "of_which_cube_not_yet_moved": 1774,
+  "episodes_not_yet_moved": 114
+ }
+}
