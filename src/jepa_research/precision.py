@@ -152,7 +152,7 @@ class Precision:
     head      PrecisionHead or None; head_input 'real' (current real note) or 'pred'
     """
 
-    def __init__(self, var, U=None, head=None, head_input="real", settings=None, provenance=None):
+    def __init__(self, var, U=None, head=None, head_input="real", settings=None, provenance=None, change=None):
         self.var = torch.as_tensor(var, dtype=torch.float32)
         self.U = None if U is None else torch.as_tensor(U, dtype=torch.float32)
         self.head, self.head_input = head, head_input
@@ -160,6 +160,9 @@ class Precision:
         # what it was fitted on (fit episodes + their hash, excluded episodes, checkpoint and recording
         # identity); eval_run.py checks it before planning. None for an object built in code.
         self.provenance = None if provenance is None else dict(provenance)
+        # (H, D) mean squared REAL change from the start note at k = 1..H, same basis: 1 - var / change is
+        # I22's skill on expert clips (reality_fitness.py). Not used by I16's own weights.
+        self.change = None if change is None else torch.as_tensor(change, dtype=torch.float32)
 
     @property
     def horizon(self) -> int:
@@ -198,7 +201,8 @@ class Precision:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         blob = {"var": self.var.cpu(), "U": None if self.U is None else self.U.cpu(), "head_input": self.head_input,
-                "settings": self.settings, "head": None, "provenance": self.provenance}
+                "settings": self.settings, "head": None, "provenance": self.provenance,
+                "change": None if self.change is None else self.change.cpu()}
         if self.head is not None:
             blob["head"] = {"state": self.head.state_dict(), "dim": self.head.dim, "horizon": self.head.horizon,
                             "hidden": self.head.hidden}
@@ -217,7 +221,7 @@ class Precision:
             head.load_state_dict(h["state"])
             head.eval()
         return cls(blob["var"], blob.get("U"), head, blob.get("head_input", "real"), blob.get("settings"),
-                   blob.get("provenance"))
+                   blob.get("provenance"), blob.get("change"))
 
 
 # ----------------------------------------------------------------------------- weights and costs
@@ -329,8 +333,9 @@ def install_precision(model, prec: Precision | None, mode: str = "weighted", pen
 def fit_static(data: dict, basis: str = "raw") -> Precision:
     err = data["pred"] - data["real"]  # (N, H, D)
     U = pca_basis(err[:, -1]) if basis == "pca" else None
-    e = err if U is None else err @ U
-    return Precision(e.pow(2).mean(0), U)
+    moved = data["real"] - data["now"][:, None]
+    e, c = (err, moved) if U is None else (err @ U, moved @ U)
+    return Precision(e.pow(2).mean(0), U, change=c.pow(2).mean(0))
 
 
 def fit_head(data: dict, basis: str = "raw", head_input: str = "real", steps: int = 2000, batch: int = 512,
@@ -362,7 +367,7 @@ def fit_head(data: dict, basis: str = "raw", head_input: str = "real", steps: in
         if log and (step % max(1, steps // 10) == 0 or step == steps - 1):
             log(f"  head step {step}: NLL {loss.item():.4f}")
     head.eval()
-    return Precision(static.var, static.U, head, head_input), losses
+    return Precision(static.var, static.U, head, head_input, change=static.change), losses
 
 
 @torch.no_grad()
