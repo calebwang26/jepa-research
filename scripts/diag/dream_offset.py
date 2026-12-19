@@ -58,8 +58,9 @@ def dream(a):
                 notes[n][1].append(pred.float().cpu().numpy())
     a.out.mkdir(parents=True, exist_ok=True)
     episode = np.asarray(long.clip_indices)[idx, 0]
+    pos, yaw = (x[:, cfg.history_size:] for x in ev.clip_states(long, idx, str(a.h5)))  # the simulator's truth: labels only
     for n, (real, pred) in notes.items():
-        np.savez_compressed(a.out / f"{n}.npz", real=np.concatenate(real)[:, cfg.history_size:], pred=np.concatenate(pred), episode=episode)
+        np.savez_compressed(a.out / f"{n}.npz", real=np.concatenate(real)[:, cfg.history_size:], pred=np.concatenate(pred), episode=episode, true_pos=pos, true_yaw=yaw)
         print("[dream]", n, np.concatenate(pred).shape, flush=True)
 
 
