@@ -27,6 +27,7 @@ import torch
 from .evaluation import fold
 from .fovea import PlanningFovea
 from .lewm import LEWM_DIR
+from .reality_fitness import LABEL_FACTS
 
 MOVE_CM = 4.0
 TURN_DEG = 5.0
@@ -230,37 +231,43 @@ def planning_episodes(h5_path, num_eval: int = 200, seed: int = 42, goal_offset:
     return np.unique(planning_starts(h5_path, num_eval, seed, goal_offset, extra)[1])
 
 
+def sim_fact(info: dict, column: str, step: int, start_facts: dict):
+    """A simulator fact (named by its dataset column) after `step` env steps: (n, d), or None if the env's info
+    lacks it. At step 0 it is the dataset row's value (start_facts: {column: (n, ...)}): the world's info dict
+    still describes the random reset then, because the dataset writes privileged_block_0_pos and the environment
+    privileged/block_0_pos, so World.evaluate does not overwrite it with the state the episode starts from."""
+    if step == 0:
+        v = np.asarray(start_facts[column], dtype=float)
+        return v.reshape(len(v), -1)
+    for k in (column, column.replace("_", "/", 1)):
+        if k in info:
+            v = np.asarray(info[k], dtype=float)
+            v = v[:, -1] if v.ndim == 3 else v  # (n, hist, d) -> (n, d)
+            return v.reshape(len(v), -1)
+    return None
+
+
 class ReachTracker:
     """Records, per env and per env step, how close the gripper gets to the cube and whether it
     touches it, from the World's info dict (proprio_effector_pos, privileged_block_0_pos,
-    proprio_gripper_contact: the same columns the dataset was recorded with). Diagnostic only:
-    the policy never sees it. Answers "did the planner reach the cube at all?"."""
+    proprio_gripper_contact: the same columns the dataset was recorded with) and, for step 0, from the
+    dataset rows the episodes start at (start_facts, see sim_fact). Diagnostic only: the policy never
+    sees it. Answers "did the planner reach the cube at all?"."""
 
-    def __init__(self, n: int):
+    COLUMNS = ("proprio_effector_pos", "privileged_block_0_pos", "proprio_gripper_contact")
+
+    def __init__(self, n: int, start_facts: dict):
+        self.start_facts = {c: start_facts[c] for c in self.COLUMNS}
         self.min_cm = np.full(n, np.inf)
-        self.first_contact = np.full(n, -1)
+        self.first_contact = np.full(n, -1)  # first env step with contact; 0 = touching at the start
         self.t = 0
 
-    @staticmethod
-    def _last(info, key):
-        v = np.asarray(info[key], dtype=float)
-        return v[:, -1] if v.ndim == 3 else v  # (n, hist, d) -> (n, d)
-
-    @staticmethod
-    def _key(info, name):  # the env's info says proprio/effector_pos, the dataset proprio_effector_pos
-        for k in (name, name.replace("_", "/", 1)):
-            if k in info:
-                return k
-        return None
-
     def __call__(self, info: dict) -> None:
-        ee, cube, contact = (self._key(info, n) for n in ("proprio_effector_pos", "privileged_block_0_pos",
-                                                           "proprio_gripper_contact"))
-        if ee and cube:
-            d = 100 * np.linalg.norm(self._last(info, ee) - self._last(info, cube), axis=1)
-            self.min_cm = np.minimum(self.min_cm, d)
-        if contact:
-            c = self._last(info, contact).reshape(len(self.min_cm), -1)[:, 0] > 0.5
+        ee, cube, contact = (sim_fact(info, c, self.t, self.start_facts) for c in self.COLUMNS)
+        if ee is not None and cube is not None:
+            self.min_cm = np.minimum(self.min_cm, 100 * np.linalg.norm(ee - cube, axis=1))
+        if contact is not None:
+            c = contact[:, 0] > 0.5
             self.first_contact[(self.first_contact < 0) & c] = self.t
         self.t += 1
 
@@ -855,7 +862,13 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
         painter = None
         if distractor is not None and model is not None:
             painter = PlanningPainter(distractor, start[ep_col][sl], start["step_idx"][sl], cfg.eval.goal_offset_steps)
-        tracker = ReachTracker(len(sl)) if track and model is not None else None
+
+        def facts_at_start(columns):  # of the dataset rows these episodes start from (sim_fact's step 0)
+            return {c: np.asarray(start[c])[sl] for c in columns}
+
+        tracker = None
+        if track and model is not None:
+            tracker = ReachTracker(len(sl), facts_at_start(ReachTracker.COLUMNS))
         auditor = None
         if audit and model is not None and action_stats is None:
             from jepa_research.action_prior import fit_action_stats
@@ -877,11 +890,9 @@ def run_planning(policy: str, num_eval: int = 200, seed: int = 42, batch: int = 
                                                    cfg.plan_config.action_block))
         recorder = None
         if record:
-            from .reality_fitness import LABEL_FACTS, PlanRecorder
-
             recorder = PlanRecorder(model, len(sl), cfg.plan_config.horizon, cfg.plan_config.action_block,
                                     cfg.eval.eval_budget, edits=[PlanningFovea(fovea)] if fovea is not None else (),
-                                    start_facts={c: np.asarray(start[c])[sl] for c in LABEL_FACTS.values()})
+                                    start_facts=facts_at_start(LABEL_FACTS.values()))
         world.set_policy(make_policy(painter, tracker, auditor, oracle, recorder))
         metrics = world.evaluate(
             dataset=dataset, start_steps=start["step_idx"][sl].tolist(), goal_offset=cfg.eval.goal_offset_steps,

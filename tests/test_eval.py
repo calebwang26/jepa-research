@@ -554,8 +554,9 @@ def test_summary_lists_distractor_planning_next_to_clean(tmp_path):
 def test_reach_tracker_records_closest_approach_and_first_contact():
     from jepa_research.cube_planning import ReachTracker
 
-    tr = ReachTracker(2)
     cube = np.array([[0.5, 0.0, 0.02], [0.4, 0.1, 0.02]])
+    tr = ReachTracker(2, {"proprio_effector_pos": np.array([[0.5, 0.1, 0.02], [0.4, 0.3, 0.02]]),
+                          "privileged_block_0_pos": cube, "proprio_gripper_contact": np.zeros((2, 1))})
     for t, (ee, contact) in enumerate([([[0.5, 0.1, 0.02], [0.4, 0.3, 0.02]], [0, 0]),
                                        ([[0.5, 0.02, 0.02], [0.4, 0.2, 0.02]], [1, 0]),
                                        ([[0.5, 0.05, 0.02], [0.4, 0.2, 0.02]], [1, 0])]):
@@ -568,10 +569,41 @@ def test_reach_tracker_records_closest_approach_and_first_contact():
 def test_reach_tracker_reads_the_env_info_key_names():
     from jepa_research.cube_planning import ReachTracker
 
-    tr = ReachTracker(1)
-    tr({"proprio/effector_pos": np.array([[[0.5, 0.03, 0.02]]]), "privileged/block_0_pos": np.array([[[0.5, 0.0, 0.02]]]),
-        "proprio/gripper_contact": np.array([[[1.0]]])})
-    assert np.allclose(tr.min_cm, [3.0]) and tr.first_contact.tolist() == [0]
+    far = {"proprio_effector_pos": np.array([[0.5, 0.3, 0.02]]), "privileged_block_0_pos": np.array([[0.5, 0.0, 0.02]]),
+           "proprio_gripper_contact": np.zeros((1, 1))}
+    tr = ReachTracker(1, far)
+    info = {"proprio/effector_pos": np.array([[[0.5, 0.03, 0.02]]]), "privileged/block_0_pos": np.array([[[0.5, 0.0, 0.02]]]),
+            "proprio/gripper_contact": np.array([[[1.0]]])}
+    tr(info)
+    assert np.allclose(tr.min_cm, [30.0])  # step 0 is the dataset row
+    tr(info)
+    assert np.allclose(tr.min_cm, [3.0]) and tr.first_contact.tolist() == [1]
+
+
+def test_reach_tracker_takes_step_0_from_the_recorded_start_not_the_reset():
+    """At step 0 the env's info still describes the random reset. Env 0: the reset touches the cube, the recorded
+    start does not. Env 1: the reverse."""
+    from jepa_research.cube_planning import ReachTracker
+
+    cube = np.array([[0.5, 0.0, 0.02]] * 2)
+
+    def ee(*cm):
+        return cube + np.array([[0.0, c / 100, 0.0] for c in cm])
+
+    def info(cm, contact, cube_pos=cube):
+        return {"proprio/effector_pos": ee(*cm)[:, None], "privileged/block_0_pos": cube_pos[:, None],
+                "proprio/gripper_contact": np.array(contact, float)[:, None, None]}
+
+    start = {"proprio_effector_pos": ee(12, 1), "privileged_block_0_pos": cube,
+             "proprio_gripper_contact": np.array([[0.0], [0.9]])}
+    tr = ReachTracker(2, start)
+    tr(info([0, 30], [1, 0]))  # the reset
+    assert tr.first_contact.tolist() == [-1, 0] and np.allclose(tr.min_cm, [12, 1])
+    tr(info([8, 5], [0, 1]))  # from step 1 on the info is the real state
+    tr(info([2, 6], [1, 0]))
+    assert tr.first_contact.tolist() == [2, 0] and np.allclose(tr.min_cm, [2, 1])
+    with pytest.raises(KeyError, match="proprio_gripper_contact"):  # no silent way back to the stale values
+        ReachTracker(2, {k: v for k, v in start.items() if "contact" not in k})
 
 
 def test_plan_audit_scores_expert_vs_cem_and_executed_gap():
