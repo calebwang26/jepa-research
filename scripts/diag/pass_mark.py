@@ -14,7 +14,7 @@
                                        Fixed on 2026-12-19 before any of its recordings was made. Clean frames throughout. Predictions: gain in no-contact
                                        starts; "contact, turn" not behind the control; far probe under 20%; near grasps from one note at least 80%.
                                        Headline beside it: practised idm-ddrift against the plain idm seed of the same number (printed last)
-    none-s0, repaired 0.5 against its own control (510): one seed of the plain arm, descriptive, no verdict. Prediction written 2026-12-19 16:35 UTC, while
+    none-s0, repaired 0.5 against its own control (510): one seed of the plain arm, descriptive, no verdict. Prediction written 2026-12-19 16:32 UTC, while
                                        its model was training: none-s0 hardly holds the empty-hand belief (far probe 13% held, though 79% contact), so if
                                        practice helps mainly by removing that belief, its lead over the control is under 3.5 points on all rows and not
                                        concentrated in no-contact starts. A lead of the idm size in no-contact starts would count against the explanation.
