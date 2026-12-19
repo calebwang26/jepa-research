@@ -23,6 +23,19 @@ data:
     keys_to_merge:
       proprio: proprio
 
+  fovea:
+    # I07: the 'front_pixels' camera of stable_worldmodel's OGBCube-v0 (the one the dataset frames are
+    # rendered from): pos (1.053, -0.014, 0.639), xyaxes (0, 1, 0, -0.628, 0.001, 0.778), MuJoCo's default
+    # fovy 45 deg, 224 x 224. P = fovea.camera_matrix(...) of those (tests/test_fovea.py checks they agree).
+    # Checked against renders of the env (2026-12-18, 43 random states): the projected cube corners' bounding
+    # box matches the red-pixel box within 0.7 px median on the left, right and bottom edges (the lit top
+    # face fails the red mask, so the mask's top edge sits ~7 px low). On the recording itself:
+    # scripts/fit_camera.py --h5 /scratch/cube_single_expert.h5 (reports this P's error next to a fitted one).
+    P:
+      - [-71.392170261, 221.5004270299, -57.6276130128, 115.1010059784]
+      - [67.7331946416, 0.0, -229.9835587042, 75.6364400544]
+      - [-0.6374300916, 0.0, -0.514532259, 1.0]
+
 loader:
   num_workers: 4         # g5.xlarge has 4 vCPUs (LeWM's default is 6)
 

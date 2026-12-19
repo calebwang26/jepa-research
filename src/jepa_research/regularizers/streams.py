@@ -66,6 +66,11 @@ prog  (S3) progress block, the "how far along" stream (critic / dopamine counter
 
       Known failure to watch (not fixed here): the ranking can be met from arm
       pose alone. The eval's per-block rotation reader will tell.
+
+body  (I17 A) body block: the robot's own proprioception, read from this block only
+      (a forward model [block_t, action_t] -> proprio_{t+1}, plus a same-time readout).
+      Range, overlap check and run suffix (-body) are handled here like slow and prog;
+      the loss is regularizers/body.py, design docs/ideas/I17-body-and-contact.md.
 """
 
 from __future__ import annotations
@@ -76,7 +81,7 @@ from omegaconf import DictConfig
 from ..metrics.rank import effective_rank
 from .base import Forward, LossTerm
 
-BLOCKS = ("slow", "prog")
+BLOCKS = ("slow", "prog", "body", "ring")  # body: I17, its loss lives in body.py; ring: I15, regularizers/ring.py
 
 
 def resolve_range(rng, D: int) -> list[int]:
@@ -105,10 +110,13 @@ def resolve_streams(cfg: DictConfig) -> None:
                 if b.range[0] < hi and lo < b.range[1]:
                     raise ValueError(f"streams.{name} {b.range} overlaps streams.{other} {[lo, hi]}")
             taken.append((name, b.range))
+    from .ring import check_ring
+
+    check_ring(cfg)
 
 
 def run_suffix(cfg: DictConfig) -> str:
-    """-slow, -prog, -slow-prog: one part per enabled block, so arms can't collide."""
+    """-slow, -prog, -body, -ring, -slow-prog, ...: one part per enabled block, so arms can't collide."""
     st = cfg.get("streams") or {}
     return "".join(f"-{n}" for n in BLOCKS if st.get(n) and st[n].enabled)
 
@@ -197,7 +205,7 @@ class ProgTerm(LossTerm):
                 "rest_eff_rank": effective_rank(_rest(z, self.lo, self.hi))}
 
 
-def build_streams(cfg: DictConfig) -> list[LossTerm]:
+def build_streams(cfg: DictConfig, action_dim_packed: int | None = None) -> list[LossTerm]:
     st = cfg.get("streams")
     if not st:
         return []
@@ -210,4 +218,14 @@ def build_streams(cfg: DictConfig) -> list[LossTerm]:
         g = st.prog
         lo, hi = resolve_range(g.range, cfg.embed_dim)
         terms.append(ProgTerm(lo, hi, float(g.weight), float(g.margin), float(g.eps)))
+    if st.get("body") and st.body.enabled:  # I17 (A): the body block, regularizers/body.py
+        if action_dim_packed is None:
+            raise ValueError("streams.body needs the packed action size (its forward model reads the action)")
+        from .body import build_body
+
+        terms += build_body(cfg, action_dim_packed)
+    if st.get("ring") and st.ring.enabled:
+        from .ring import build_ring
+
+        terms += build_ring(cfg)
     return terms

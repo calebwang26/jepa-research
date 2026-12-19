@@ -8,7 +8,8 @@ Writes <run>/snapback/<kind>.pt (+ .json: settings and a fit report). Then score
     python scripts/eval_run.py --run outputs/cube-sigreg-idm-s2 --snapback knn --probe-readers none
 
 No leakage: only TRAINING episodes are used (the trainer's split, same data_seed), minus the
-episodes the planner starts from (--plan-episodes / --plan-seed, the eval's defaults). So none
+episodes the planner starts from (--plan-episodes / --plan-seed, the eval's defaults, and the
+--plan-extra starts of a 600-start pass, the dev split settings are chosen on). So none
 of the eval's episodes (probes, drift clips: held-out split; planning: those starts) is ever in a
 bank or a training set; the episodes used are saved in the .json and eval_run.py refuses to
 score with a clean-up whose episodes overlap its own. The encoder and predictor are loaded
@@ -40,6 +41,7 @@ from omegaconf import OmegaConf  # noqa: E402
 from jepa_research import evaluation as ev  # noqa: E402
 from jepa_research import snapback as sb  # noqa: E402
 from jepa_research.distractor import Distractor  # noqa: E402
+from jepa_research.fovea import Fovea  # noqa: E402
 
 
 def parse(argv=None):
@@ -58,6 +60,8 @@ def parse(argv=None):
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--plan-episodes", type=int, default=200, help="the eval's planning episodes, kept out of the fit")
     ap.add_argument("--plan-seed", type=int, default=42)
+    ap.add_argument("--plan-extra", type=int, default=400,
+                    help="also keep out the extra starts of an eval with --plan-extra N (default 400: the dev split)")
     tr = ap.add_argument_group("dae and resid only (a small MLP)")
     tr.add_argument("--hidden", type=int, help="default 512")
     tr.add_argument("--epochs", type=int, help="default 30")
@@ -112,13 +116,14 @@ def main(argv=None):
 
     base = load_dataset(cfg)
     held_out = ev.val_episodes(base, cfg)
-    plan_eps = planning_episodes(h5, a.plan_episodes, a.plan_seed)
+    plan_eps = planning_episodes(h5, a.plan_episodes, a.plan_seed, extra=a.plan_extra)
     all_train = sb.train_episodes(cfg, base)
     train_eps = np.setdiff1d(all_train, plan_eps)
     print(f"[snapback] {len(train_eps)} training episodes usable ({len(held_out)} held out, "
           f"{len(all_train) - len(train_eps)} more kept out as planning starts)", flush=True)
     bank_eps = sb.pick_bank_episodes(h5, train_eps, a.stride, a.bank_size, a.seed)
-    d = ev.encode_frames_h5(model, h5, bank_eps, a.stride, cfg.img_size, device, distractor=Distractor.from_cfg(cfg))
+    d = ev.encode_frames_h5(model, h5, bank_eps, a.stride, cfg.img_size, device, distractor=Distractor.from_cfg(cfg),
+                            fovea=Fovea.from_cfg(cfg))
     z = torch.from_numpy(d["z"])
     if len(z) > a.bank_size:
         z = z[np.sort(np.random.default_rng(a.seed).choice(len(z), a.bank_size, replace=False))]
@@ -126,7 +131,7 @@ def main(argv=None):
           flush=True)
     meta = {"run": str(run.resolve()), "checkpoint": str(Path(info["checkpoint"]).resolve()), "bank_episodes": len(bank_eps),
             "train_episodes": len(train_eps), "stride": a.stride, "seed": a.seed,
-            "recording": sb.recording_identity(h5), "excluded_planning": {"episodes": a.plan_episodes, "seed": a.plan_seed}}
+            "recording": sb.recording_identity(h5), "excluded_planning": {"episodes": a.plan_episodes, "seed": a.plan_seed, "extra": a.plan_extra}}
     fit_eps = set(int(e) for e in bank_eps)
     kw = {"k": a.k, "metric": a.metric}
 
@@ -161,8 +166,11 @@ def main(argv=None):
                 px = batch["pixels"].to(device)
                 px = prepare_pixels(px, cfg.img_size) if px.dtype == torch.uint8 else px
                 act = torch.nan_to_num(batch["action"].to(device).float(), 0.0)
+                e = {"pixels": px, "action": act}
+                if "fovea_xy" in batch:  # I07 runs: each frame's crop centre
+                    e["fovea_xy"] = batch["fovea_xy"].to(device)
                 with torch.no_grad():
-                    e = model.encode({"pixels": px, "action": act})
+                    e = model.encode(e)
                 for start in starts:
                     x, y = sb.resid_pairs(model, e["emb"], e["act_emb"], H, a.resid_k, snap, start=start)
                     X.append(x.cpu())

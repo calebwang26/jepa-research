@@ -23,7 +23,7 @@
 #   (MAX_HOURS) that terminates the box even if nobody calls `finish`.
 #
 # Env: AWS_PROFILE=jepa (default), SNAPSHOT (required for launch), INSTANCE (g5.xlarge),
-#      MAX_HOURS (24), CONFIG (configs/cube.yaml), MARKET (spot|ondemand, default spot),
+#      MAX_HOURS (24), CONFIG (configs/cube.yaml), MARKET (spot|ondemand, default spot), AZ (one zone, e.g. us-west-2a; default any),
 #      SETUP_ONLY=1 (box, data and code only, no training: used by scripts/aws/eval.sh),
 #      SLEEP_SOURCE=<finished run> (I13 S5: run `python -m jepa_research.sleep` on that run instead of
 #      training; <run_name> must be the name sleep.py gives its output, <source>-sleep or <source>-nap;
@@ -76,7 +76,7 @@ launch)
     market=(); [ "$MARKET" = spot ] && market=(--instance-market-options 'MarketType=spot,SpotOptions={SpotInstanceType=one-time,InstanceInterruptionBehavior=terminate}')
     id=""
     for try in 1 2 3 4 5 6; do
-      for sn in $(aws ec2 describe-subnets --filters Name=default-for-az,Values=true --query 'Subnets[].SubnetId' --output text); do
+      for sn in $(aws ec2 describe-subnets --filters Name=default-for-az,Values=true ${AZ:+Name=availability-zone,Values=$AZ} --query 'Subnets[].SubnetId' --output text); do
         id=$(aws ec2 run-instances --image-id "$AMI" --instance-type "$INSTANCE" --key-name jepa-research \
           --security-group-ids $SG --subnet-id "$sn" ${market[@]+"${market[@]}"} --instance-initiated-shutdown-behavior terminate \
           --block-device-mappings '[{"DeviceName":"/dev/sda1","Ebs":{"VolumeSize":120,"VolumeType":"gp3","DeleteOnTermination":false}}]' \
@@ -195,6 +195,12 @@ state)   # one word: nobox | setup | running | finished | crashed
   ;;
 finish)
   pull; id=$(box_id); touch "$REPO/outputs/$run/DONE"
+  # I19 consolidate: the slow-average models live in outputs/<run>/derived/<run>-cons*; copy each next to
+  # its source (where the eval queue looks) and mark it DONE after the source (= consolidate.py export)
+  for d in "$REPO/outputs/$run/derived/$run"-*/; do
+    [ -d "$d" ] || continue; n=$(basename "$d")
+    mkdir -p "$REPO/outputs/$n" && cp -R "$d". "$REPO/outputs/$n/" && touch "$REPO/outputs/$n/DONE" && echo "derived $n DONE"
+  done
   aws ec2 terminate-instances --instance-ids "$id" >/dev/null; echo "terminated $id"
   aws ec2 wait instance-terminated --instance-ids "$id"
   for v in $(aws ec2 describe-volumes --filters "Name=tag:Run,Values=$run" "Name=tag:Project,Values=jepa-research" Name=status,Values=available --query 'Volumes[].VolumeId' --output text); do

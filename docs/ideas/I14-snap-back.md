@@ -51,7 +51,7 @@ Plain-language intuition for each:
 
 The clean-ups never see an episode the eval scores:
 - **Held-out episodes** (probes, both drift measures) come from the run's validation split. The fit uses the training split of the same split logic (same `data_seed`).
-- **Planning episodes** are sampled by LeWM's eval from *all* episodes. The fit recomputes those 200 start episodes (same seed, `cube_planning.planning_episodes`, a pure function shared with the planner and tested equal to the old code) and leaves them out too.
+- **Planning episodes** are sampled by LeWM's eval from *all* episodes. The fit recomputes those 200 starts, and the 400 extra ones of a 600-start pass (same seed, `cube_planning.planning_episodes`, a pure function shared with the planner and tested equal to the old code) and leaves them out too.
 - The fit saves the list of episodes it used in `<kind>.json`. `eval_run.py` refuses to score if any of them is a held-out or planning episode (also in a call that skips planning), and checks the planner's actual episodes again after planning.
 - **No record, no score.** If the `.json` is missing, incomplete, or belongs to another `.pt` (it stores the `.pt`'s hash), the eval stops with an error and writes nothing. Always copy the two files together.
 - **Same recording.** An episode number only means something within one recording. The fit stores which recording its numbers came from (path, size, date, and a hash of the episode table plus a sample of actions), and the eval refuses another one. A copied or re-chunked file keeps the same hash and is accepted.
@@ -60,13 +60,13 @@ The clean-ups never see an episode the eval scores:
 
 α, k, `--snap-every` and the kind of clean-up can all be changed at scoring time. Trying several and keeping the one that plans best on the 200 episodes we report would be tuning on the test: with enough tries something looks good by luck. So:
 
-1. **Choose on the dev split:** the 400 extra starts of a 600-start planning pass (positions 200-599 of the pass, `eval_run.py --plan-extra 400`). Compare settings there only.
-2. **Report on the first 200 starts,** with the one setting chosen in step 1, for every seed. Do not go back and change it after seeing these numbers.
-3. **Write down both** in the Result section: the settings tried, the dev scores, and the setting chosen.
+1. **Choose on the dev split:** the 400 extra starts of a 600-start planning pass (`eval_run.py --plan-extra 400`; positions 200-599, i.e. every line of `planning_episodes.csv` after the first 200 episodes). Compare settings there only. `plan/all/*` of such a pass mixes dev and reported starts, so compute the dev success from the csv.
+2. **Report on the first 200 starts** (`plan/first200/*`), with the one setting chosen in step 1, for every seed. Do not go back and change it after seeing these numbers. The drift-rule verdict reads `plan/first200/*` when both evals have it.
+3. **Write down both** in the Result section: the settings tried, the dev scores, and the setting chosen. The code does not record on which starts a setting was chosen, so this note is the only trace.
 
 The default settings (listed above under "Choices made") were fixed before any score existed, so reporting them on the first 200 needs no dev pass. Dream drift has no dev split: it is measured on the held-out clips for every setting, so do not choose a setting by its reported drift either.
 
-**This needs PR #68.** `--plan-extra` is on `p6/eval` and not on main yet, so until #68 merges only the default settings may be reported. When it merges, the fit and the leak check here must also leave out the 400 extra starts: they are drawn separately from the first 200 (`run_planning(extra_eval=400)`), so `snapback_fit.py --plan-episodes 600` does not cover them. Until that is added, a 600-start eval stops at the check after planning if the fit used one of those episodes. A clean-up fitted before then has to be refitted.
+**Depends on PR #68** (`--plan-extra`, merged to main on 2026-12-19). `snapback_fit.py` leaves out the first 200 starts and the 400 extra ones by default (`--plan-extra 400`), so one fit serves both the dev pass and the report. The plain eval it is compared with must be planned the same way (`--plan-extra`, `--plan-seeding`, CEM settings), or the eval refuses.
 
 ## How it is measured
 
@@ -76,6 +76,7 @@ Run the eval twice on the same checkpoint: plain, and with `--snapback`. The sna
   - `snapdiag/drift/k*/bank_dist_{real,raw,snap}`: how far notes sit from their nearest real notes, for real future notes, the plain imagination and the snapped imagination. Real notes give the floor.
   - `snapdiag/drift/k*/spread_{real,raw,snap}`: how spread out those notes are across clips. If snap-back collapsed every dream onto a few common states, the distance would drop but so would the spread.
   - `snapdiag/plan/cand_spread_{snap,raw,ratio}` and `elite_overlap`: on every 10th CEM cost call, the same candidate action sequences are rolled out again without snap-back. If the clean-up makes all candidates end in the same place (ratio ≪ 1), the planner can no longer tell them apart. Elite overlap = the share of CEM's top 30 that are the same with and without snap-back.
+  - `plan/audit/*` (the planner audit) is computed with snap-back on, including its one-step-error yardstick, so its `_over_onestep` ratios are not directly comparable with the plain eval's.
   - `snapdiag/plan/ms_per_cost_call`, `s_per_episode`: the time cost.
 
 What would count:

@@ -208,7 +208,11 @@ def test_comparison_refuses_anything_but_like_with_like():
     assert "drift clips: drift/k1/copy_last" in bad(eval_result(metrics={**m, "drift/k1/copy_last": 0.52}))
     assert "pos_cm/reader" in bad(eval_result(metrics={**m, "pdrift/k1/pos_cm/reader": 1.1}))
     assert bad(eval_result(metrics={**m, "drift/k1/model": 0.1})) == ""  # this is what snap-back may change
-    for part in ("drift_settings", "plan_settings"):
+    seeding = lambda s: {"plan_seeding": {"seeding": s, "cem_seed": None, "solver_overrides": {}}}  # noqa: E731
+    assert "seeding episode vs batch" in bad(eval_result(**seeding("batch")), src=eval_result(**seeding("episode")))
+    no_overrides = {"plan_seeding": {"seeding": "episode", "cem_seed": None}}
+    assert bad(eval_result(**seeding("episode")), src=eval_result(**no_overrides)) == ""
+    for part in sb.SETTINGS:
         assert part in bad(eval_result(**{part: {"clips": 8}}), src=eval_result(**{part: {"clips": 16}}))
     assert "itself used snap-back" in bad(eval_result(), src=eval_result(snapback={}))
 
@@ -333,6 +337,8 @@ def test_plan_stats_compare_with_and_without_snapback(smoke_cfg, fake):
         with torch.no_grad():
             cost = model.get_cost(dict(info), cands)
             model.get_cost(dict(info), cands)
+            few = {k: v[:, :3] for k, v in info.items()}  # the planner audit's three plans: scored, not recorded
+            torch.testing.assert_close(model.get_cost(few, cands[:, :3]), cost[:, :3], rtol=1e-4, atol=1e-5)
         assert cost.shape == (B, S)
         r = stats.result()
         assert r["snapdiag/plan/cost_calls"] == 2 and r["snapdiag/plan/ref_calls"] == 2
@@ -362,7 +368,8 @@ def test_fit_and_eval_end_to_end(smoke_cfg, tmp_path):
     tr.epoch = 1
     tr.save()
     OmegaConf.save(cfg, run / "config.yaml")
-    common = ["--run", str(run), "--device", "cpu", "--bank-size", "60", "--stride", "3", "--plan-episodes", "8"]
+    common = ["--run", str(run), "--device", "cpu", "--bank-size", "60", "--stride", "3", "--plan-episodes", "2",
+              "--plan-extra", "2"]
     mlp = ["--epochs", "2", "--batch", "32", "--hidden", "16"]
     with pytest.raises(SystemExit):  # knn trains nothing
         snapback_fit.main([*common, "--kind", "knn", *mlp])
@@ -380,13 +387,14 @@ def test_fit_and_eval_end_to_end(smoke_cfg, tmp_path):
         from jepa_research.data import load_dataset
 
         val = set(int(e) for e in ev.val_episodes(load_dataset(cfg), cfg))
-        plan = set(int(e) for e in planning_episodes(h5, 8, 42))
+        plan = set(int(e) for e in planning_episodes(h5, 2, 42, extra=2))
+        extra = plan - set(int(e) for e in planning_episodes(h5, 2, 42))  # the dev split's episodes
         fit = set(meta["fit_episodes"])
         assert fit and plan - val and not fit & val and not fit & plan, kind
 
     out = tmp_path / "eval"
     base = [sys.executable, str(REPO_ROOT / "scripts/eval_run.py"), "--run", str(run), "--out", str(out),
-            "--plan-episodes", "8", "--probe-episodes", "4", "--probe-stride", "3", "--probe-readers", "none",
+            "--plan-episodes", "2", "--plan-extra", "2", "--probe-episodes", "4", "--probe-stride", "3", "--probe-readers", "none",
             "--drift-clips", "16", "--drift-k", "3", "--drift-batch", "8", "--device", "cpu"]
 
     def ev_run(*extra):
@@ -415,7 +423,9 @@ def test_fit_and_eval_end_to_end(smoke_cfg, tmp_path):
     ev_fails(*leaky_args, match="lacks fit_episodes")
     # a clean-up fitted on an episode this eval scores: held out (probes, drift), or a planning start,
     # whether this call plans or leaves that to another one
-    for ep, plans in ((min(val - plan or val), False), (min(plan - val), True), (min(plan - val), False)):
+    assert extra - val
+    for ep, plans in ((min(val - plan or val), False), (min(plan - extra - val), True), (min(plan - extra - val), False),
+                      (min(extra - val), True)):
         (tmp_path / "leaky.json").write_text(json.dumps({**good, "fit_episodes": sorted({*good["fit_episodes"], ep})}))
         ev_fails(*leaky_args, match="fitted on 1 episodes this eval scores", plans=plans)
     assert not (out / "x-snapknn30" / "metrics.json").exists()
@@ -450,7 +460,7 @@ def test_fit_and_eval_end_to_end(smoke_cfg, tmp_path):
     from eval_summary import summarize
 
     md = summarize(out)
-    assert "## Runs derived from cube-sigreg-idm-s2 (same encoder, predictor retrained (sleep/nap) or imagined" in md
+    assert "## Runs derived from cube-sigreg-idm-s2 (" in md and "snap-back: same weights, imagined notes cleaned up)" in md
     assert "snap-back knn α=0.30 (seed 2)" in md and "snap-back resid α=1.00, every 2 steps (seed 2)" in md
     assert "cube-sigreg-idm-s2-snapknn30: all" in md and "equal cube-sigreg-idm-s2's" in md
     assert "| snapdiag/drift/k1/bank_dist_raw |" in md
@@ -511,6 +521,10 @@ def test_start_rows_is_lewms_sampling():
     valid = np.nonzero(step <= np.array([max_start[e] for e in rows_ep]))[0]
     want = np.sort(valid[np.random.default_rng(42).choice(len(valid) - 1, size=30, replace=False)])
     np.testing.assert_array_equal(start_rows(rows_ep, step, 30, 42, 25), want)
+    # extra starts (--plan-extra): the first ones unchanged, the rest drawn as run_planning did before
+    pool = np.setdiff1d(valid[: len(valid) - 1], want)
+    more = np.sort(np.random.default_rng([42, 1]).choice(pool, size=20, replace=False))
+    np.testing.assert_array_equal(start_rows(rows_ep, step, 30, 42, 25, extra=20), np.concatenate([want, more]))
 
 
 def test_snap_verdict_is_the_drift_rule():
@@ -523,4 +537,8 @@ def test_snap_verdict_is_the_drift_rule():
     assert v["pos_self_cm_k10"] == pytest.approx(-0.9) and v["plan_all"] == pytest.approx(0.05)
     assert sb.snap_verdict(src, {**better, "drift/k10/model": 0.31})["verdict"].startswith("not a win")
     assert sb.snap_verdict(src, {**better, "plan/all/success": 0.7})["verdict"].endswith("no planning gain")
+    # a 600-start pass: the verdict reads the first 200 (reported), not the mean that includes the dev split
+    f = "plan/first200/all/success"
+    both = sb.snap_verdict({**src, f: 0.80}, {**better, f: 0.78})
+    assert both["plan_all"] == pytest.approx(-0.02) and both["verdict"].endswith("no planning gain")
     assert "cannot be checked" in sb.snap_verdict({"plan/all/success": 0.8}, better)["verdict"]

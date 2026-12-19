@@ -111,10 +111,14 @@ def main():
     else:
         policies["after"] = str(ckpt.resolve())
 
+    from jepa_research.fovea import Fovea
+
+    fovea = Fovea.from_cfg(cfg)  # I07: a fovea run's model (before and after) needs every frame's crop centre
     res = {}
     for which, policy in policies.items():
         res[which] = run_planning(policy, 200, 42, batch=len(positions), cache_dir=cache, dataset_name=h5.stem,
-                                  video_dir=work / which, log=lambda s: print(s, flush=True), only=positions)
+                                  video_dir=work / which, log=lambda s: print(s, flush=True), only=positions,
+                                  fovea=fovea)
         torch.cuda.empty_cache()
 
     frames = []

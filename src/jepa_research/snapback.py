@@ -298,6 +298,9 @@ def check_recording(fitted: dict, here: dict) -> None:
                          f"({here['path']}): its episode ids do not match. Pass the same --h5, or refit on this one")
 
 
+SETTINGS = ("drift_settings", "plan_settings", "plan_seeding")  # metrics.json keys: how each part was scored
+
+
 def check_folder(prev: dict, new: dict, folder) -> None:
     """Parts of an eval run in separate calls and merge into one metrics.json. Refuse when the numbers
     already there (prev) were made with other settings than this call's (new), so that drift and
@@ -307,7 +310,7 @@ def check_folder(prev: dict, new: dict, folder) -> None:
     diff = [] if prev.get("checkpoint") == new.get("checkpoint") else ["checkpoint"]
     a, b = prev["snapback"].get("settings") or {}, new["snapback"]["settings"]
     diff += [f"{k} {a.get(k)} there, {b.get(k)} now" for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
-    for part in ("drift_settings", "plan_settings"):
+    for part in SETTINGS:
         if part in new and part in prev:
             diff += _dict_diff(part, prev[part], new[part])
     if diff:
@@ -316,7 +319,8 @@ def check_folder(prev: dict, new: dict, folder) -> None:
 
 
 def _dict_diff(what: str, a: dict, b: dict) -> list[str]:
-    return [f"{what}: {k} {a.get(k)} vs {b.get(k)}" for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
+    plain = lambda v: None if v == {} else v  # no overrides = not recorded  # noqa: E731
+    return [f"{what}: {k} {a.get(k)} vs {b.get(k)}" for k in sorted(set(a) | set(b)) if plain(a.get(k)) != plain(b.get(k))]
 
 
 def comparison_problems(plain: dict, snap: dict, plain_rows=None, snap_rows=None) -> list[str]:
@@ -331,7 +335,7 @@ def comparison_problems(plain: dict, snap: dict, plain_rows=None, snap_rows=None
         out.append(f"checkpoint: {plain.get('checkpoint')} vs {snap.get('checkpoint')}")
     a, b = plain.get("metrics", {}), snap.get("metrics", {})
     horizons = lambda m: {k for k in m if k.startswith("drift/k") and k.endswith("/model")}  # noqa: E731
-    for part in ("drift_settings", "plan_settings"):  # before any numbers exist: refuse early
+    for part in SETTINGS:  # before any numbers exist: refuse early
         if part in plain and part in snap:
             out += _dict_diff(part, plain[part], snap[part])
     if horizons(a) and horizons(b):
@@ -422,7 +426,8 @@ class PlanStats:
         elite_overlap: share of the top-`topk` candidates (lowest cost) that are the same with and
           without clean-up (1 = the clean-up does not change which plans CEM keeps).
     The reference rollouts are extra work (about 1/ref_every more predictor calls) and their
-    time is not counted in ms_per_cost_call."""
+    time is not counted in ms_per_cost_call. Calls with fewer than `topk` candidates are not the
+    solver's (the planner audit scores three plans at a time): they pass through unrecorded."""
 
     def __init__(self, model, hook: PredictHook, ref_every: int = 10, topk: int = 30):
         self.model, self.hook, self.ref_every, self.topk = model, hook, int(ref_every), int(topk)
@@ -430,6 +435,8 @@ class PlanStats:
         original = model.get_cost
 
         def get_cost(info_dict, action_candidates):
+            if action_candidates.shape[1] < self.topk:
+                return original(info_dict, action_candidates)
             sync()
             t0 = time.perf_counter()
             cost = original(info_dict, action_candidates)
@@ -503,7 +510,10 @@ def drift_diagnostics(model, hook: PredictHook, snap: Snap, loader, history: int
         px = batch["pixels"].to(device)
         px = prepare_pixels(px, img_size) if px.dtype == torch.uint8 else px
         act = torch.nan_to_num(batch["action"].to(device).float(), 0.0)
-        info = model.encode({"pixels": px, "action": act})
+        info = {"pixels": px, "action": act}
+        if "fovea_xy" in batch:  # I07 runs
+            info["fovea_xy"] = batch["fovea_xy"].to(device)
+        info = model.encode(info)
         emb, act_emb = info["emb"], info["act_emb"]
         hook.enabled = False
         try:
@@ -665,12 +675,17 @@ def snap_verdict(src: dict, snap: dict) -> dict:
     """The drift rule (CLAUDE.md) for a snap-back eval against the plain eval of the SAME checkpoint
     (same drift clips, same planning episodes). The encoder is untouched, so the readers cannot
     move; what remains of the rule is: a clean-up that makes the dreams drift further has not won,
-    whatever it does to planning. Deltas are snap - plain; drift is the largest horizon both have."""
+    whatever it does to planning. Deltas are snap - plain; drift is the largest horizon both have.
+    Planning is read from the first 200 starts (the rows we report; the extra ones of a 600-start
+    pass are the dev split that settings are chosen on) when both evals keep them apart."""
     ks = [int(k.split("/")[1][1:]) for k in snap if k.startswith("pdrift/k") and k.endswith("/pos_self_cm/model")]
     kmax = max([k for k in ks if f"pdrift/k{k}/pos_self_cm/model" in src], default=None)
     out = {}
     keys = {"plan_all": "plan/all/success", "plan_turn_needed": "plan/turn_needed/success",
             "plan_turn_needed_pose15": "plan/turn_needed/success_pose15"}
+    first = "plan/first200/"
+    if first + "all/success" in src and first + "all/success" in snap:
+        keys = {n: first + k[len("plan/"):] for n, k in keys.items()}
     if kmax is not None:
         keys.update({f"pos_self_cm_k{kmax}": f"pdrift/k{kmax}/pos_self_cm/model",
                      f"pos_cm_k{kmax}": f"pdrift/k{kmax}/pos_cm/model", f"drift_k{kmax}": f"drift/k{kmax}/model"})

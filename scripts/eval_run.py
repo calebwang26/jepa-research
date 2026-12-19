@@ -34,6 +34,7 @@ from omegaconf import OmegaConf  # noqa: E402
 
 from jepa_research import evaluation as ev  # noqa: E402
 from jepa_research.distractor import Distractor  # noqa: E402
+from jepa_research.fovea import Fovea  # noqa: E402
 
 
 def parse():
@@ -51,6 +52,13 @@ def parse():
     ap.add_argument("--skip-probes", action="store_true")
     ap.add_argument("--skip-drift", action="store_true")
     ap.add_argument("--skip-planning", action="store_true")
+    ap.add_argument("--plan-seeding", choices=["batch", "episode"], default="episode",
+                    help="batch = LeWM's CEM seeding (depends on batch composition); episode = per episode and step")
+    ap.add_argument("--cem-seed", type=int, default=None, help="with --plan-seeding episode: another replay of the same episodes")
+    ap.add_argument("--no-audit", action="store_true", help="skip PlanAudit (expert vs CEM cost, executed-plan dream gap)")
+    ap.add_argument("--extra-block", action="append", default=[], metavar="NAME:LO:HI",
+                    help="extra note block for block readers, half-open dims [LO, HI) (repeatable); e.g. a same-size "
+                         "control block on a run without streams")
     ap.add_argument("--probe-episodes", type=int, default=250)
     ap.add_argument("--probe-stride", type=int, default=5, help="every Nth frame (5 = one model step)")
     ap.add_argument("--probe-from", choices=["val", "phase1"], default="val",
@@ -62,7 +70,16 @@ def parse():
     ap.add_argument("--drift-batch", type=int, default=32)
     ap.add_argument("--plan-episodes", type=int, default=200)
     ap.add_argument("--plan-seed", type=int, default=42)
+    ap.add_argument("--cem-samples", type=int, default=None,
+                    help="CEM samples per iteration (default: LeWM's 300); topk scales to keep the 10%% elite fraction")
+    ap.add_argument("--cem-iters", type=int, default=None, help="CEM iterations (default: LeWM's 30)")
+    ap.add_argument("--plan-extra", type=int, default=0,
+                    help="plan this many more episodes after the usual --plan-episodes (first ones unchanged); "
+                         "plan/* then covers all, plan/first<N>/* the usual N")
     ap.add_argument("--plan-batch", type=int, default=25)
+    ap.add_argument("--plan-fovea-goal-current", action="store_true",
+                    help="fovea runs (I07): also plan with the goal crop centred on the CURRENT hand instead of "
+                         "the goal row's recorded hand (the fairness control); metrics under plan/fovea_goal_current/")
     ap.add_argument("--cache-dir", help="planner cache: folder with datasets/<name>.h5 (default: made from --h5)")
     sn = ap.add_argument_group("I14 snap-back (off unless --snapback is given)")
     sn.add_argument("--snapback", help="knn | dae | resid (= <run>/snapback/<kind>.pt) or a .pt path")
@@ -112,7 +129,7 @@ def load_cfg(args):
     return cfg
 
 
-def part_settings(args, cfg) -> dict:
+def part_settings(args, cfg, solver: dict) -> dict:
     """What decides which clips and starts this call scores, kept in metrics.json so that two evals
     (or two calls into one folder) can be checked for comparing like with like."""
     out = {}
@@ -121,7 +138,10 @@ def part_settings(args, cfg) -> dict:
                                  "probe_episodes": args.probe_episodes, "probe_from": args.probe_from,
                                  "probe_stride": args.probe_stride}
     if not args.skip_planning:
-        out["plan_settings"] = {"episodes": args.plan_episodes, "seed": args.plan_seed, "batch": args.plan_batch}
+        out["plan_settings"] = {"episodes": args.plan_episodes, "seed": args.plan_seed,
+                                **({"batch": args.plan_batch} if args.plan_seeding == "batch" else {})}
+        out["plan_seeding"] = {"seeding": args.plan_seeding, "cem_seed": args.cem_seed, "extra": args.plan_extra,
+                               "solver_overrides": solver}
     return out
 
 
@@ -154,6 +174,15 @@ def check_plain(args, out: Path, result: dict, rows: list | None = None) -> dict
 
 def main():
     args = parse()
+    solver = {}
+    if args.cem_samples is not None:
+        if args.cem_samples < 10:
+            raise ValueError("--cem-samples must be at least 10 (topk = 10% of it)")
+        solver.update(num_samples=args.cem_samples, topk=args.cem_samples // 10)
+    if args.cem_iters is not None:
+        if args.cem_iters < 1:
+            raise ValueError("--cem-iters must be positive")
+        solver["n_steps"] = args.cem_iters
     cfg = load_cfg(args)
     device = torch.device(args.device)
     snap = None
@@ -203,7 +232,7 @@ def main():
         fit_eps = set(int(e) for e in fitted["fit_episodes"])
         if prev is not None:
             try:
-                sb.check_folder(prev, {**result, **part_settings(args, cfg)}, out)
+                sb.check_folder(prev, {**result, **part_settings(args, cfg, solver)}, out)
             except ValueError as e:
                 sys.exit(str(e))
         hook = sb.attach(model, snap, args.snap_every)  # predictor steps only: encoder, probes untouched
@@ -212,7 +241,7 @@ def main():
     # parts run in separate calls (planning needs its own process's memory): merge
     if prev is not None and prev.get("checkpoint") == info["checkpoint"]:
         result = {**prev, **result, "metrics": prev.get("metrics", {}), "seconds": prev.get("seconds", {})}
-    result.update(part_settings(args, cfg))
+    result.update(part_settings(args, cfg, solver))
     if info.get("partial"):
         print(f"[eval] NOTE: {source} is a mid-epoch checkpoint (epoch {info['epoch']}, step {info['step']})", flush=True)
     m = result["metrics"]
@@ -228,11 +257,11 @@ def main():
         if snap is not None:  # no leakage: nothing the clean-up was fitted on is scored, here or in the planning call
             from jepa_research.cube_planning import planning_starts
 
-            start_rows, start_eps = planning_starts(h5, args.plan_episodes, args.plan_seed)
+            start_rows, start_eps = planning_starts(h5, args.plan_episodes, args.plan_seed, extra=args.plan_extra)
             leak = fit_eps & (set(int(e) for e in val_eps) | set(int(e) for e in start_eps))
             if leak:
                 sys.exit(f"the clean-up was fitted on {len(leak)} episodes this eval scores (e.g. {sorted(leak)[:5]}): "
-                         "refit it with the same --plan-episodes/--plan-seed as this eval")
+                         "refit it with the same --plan-episodes/--plan-seed/--plan-extra as this eval")
             print(f"[eval] snap-back fitted on {len(fit_eps)} episodes, none of them scored here", flush=True)
             # known before any model time is spent: the checkpoint, and which starts the planner would take
             check_plain(args, out, result, None if args.skip_planning else start_rows.tolist())
@@ -249,11 +278,16 @@ def main():
             eps = np.sort(np.random.default_rng(1).choice(n_eps, size=min(args.probe_episodes, n_eps), replace=False))
     d = None  # notes of the probe episodes: for the probes, and to fit the drift reader
     distractor = Distractor.from_cfg(cfg)  # the run's own distractor (data.distractor), painted on its frames
+    fovea = Fovea.from_cfg(cfg)  # I07: the run's fovea (data.fovea); its model needs every frame's crop centre
 
     if not args.skip_probes:
         t0 = time.time()
-        d = ev.encode_frames_h5(model, h5, eps, args.probe_stride, cfg.img_size, device, distractor=distractor)
+        d = ev.encode_frames_h5(model, h5, eps, args.probe_stride, cfg.img_size, device, distractor=distractor,
+                                fovea=fovea)
         m.update(ev.note_health(d["z"]))
+        if fovea is not None:
+            m.update(ev.fovea_coverage(fovea, d))
+            print(f"[eval] fovea: cube centre inside the crop in {m['fovea/cube_in_crop_frac']:.1%} of probe frames", flush=True)
         targets = ev.probe_targets(d["observation"], d["privileged_block_0_pos"], d["privileged_block_0_yaw"])
         if "distractor_xy" in d:  # I13 phase 2: how readable the distractor is (lower = dropped)
             targets.update({f"distractor_{c}": d["distractor_xy"][:, i] for i, c in enumerate("xy")})
@@ -263,6 +297,16 @@ def main():
         m.update(ev.note_redundancy(d["z"], d["episode"], d["privileged_block_0_pos"], d["privileged_block_0_yaw"]))
         blocks = ev.stream_blocks(OmegaConf.to_container(cfg.streams, resolve=True) if "streams" in cfg else None,
                                   d["z"].shape[1])
+        gate_rng = OmegaConf.select(cfg, "predictor.contact_gate.body_range")
+        if OmegaConf.select(cfg, "predictor.contact_gate.enabled") and gate_rng is not None and "body" not in blocks:
+            blocks.update(ev.stream_blocks({"body": list(gate_rng)}, d["z"].shape[1]))  # I17: gate-only body range
+        for spec in args.extra_block:
+            parts = spec.split(":")
+            if len(parts) != 3:
+                raise ValueError(f"--extra-block {spec!r}: expected NAME:LO:HI")
+            if parts[0] in blocks:
+                raise ValueError(f"--extra-block {parts[0]!r}: the run already has a block of that name")
+            blocks.update(ev.stream_blocks({parts[0]: [int(parts[1]), int(parts[2])]}, d["z"].shape[1]))
         if blocks and readers:
             m.update(ev.block_probes(d["z"], targets, d["episode"], blocks, readers))
             for part in ("whole", *[p for b in blocks for p in (b, f"{b}_rest")]):
@@ -324,7 +368,8 @@ def main():
         # episodes, scored on clips from the OTHER held-out episodes
         t0 = time.time()
         if d is None:
-            d = ev.encode_frames_h5(model, h5, eps, args.probe_stride, cfg.img_size, device, distractor=distractor)
+            d = ev.encode_frames_h5(model, h5, eps, args.probe_stride, cfg.img_size, device, distractor=distractor,
+                                    fovea=fovea)
         read = ev.StateReader(d["z"], d["privileged_block_0_pos"], d["privileged_block_0_yaw"])
         state_eps = np.setdiff1d(val_eps, eps)
         if len(state_eps) == 0:
@@ -355,7 +400,8 @@ def main():
     if snap is not None and not args.skip_drift:
         check_plain(args, out, result)  # the drift clips, before the hours of planning
     if not args.skip_planning:
-        from jepa_research.cube_planning import planner_cache_dir, run_planning, summarize, write_episodes_csv
+        from jepa_research.cube_planning import (planner_cache_dir, run_planning, subset_result, summarize, summarize_audit,
+                                                 write_episodes_csv)
 
         if args.hf:
             policy = args.hf
@@ -369,17 +415,45 @@ def main():
         stats, model_hook = [], None
         if snap is not None:
             def model_hook(wm):  # every imagined step of the planner through the same clean-up
-                stats.append(sb.PlanStats(wm, sb.attach(wm, snap, args.snap_every), args.snap_ref_every))
+                stats.append(sb.PlanStats(wm, sb.attach(wm, snap, args.snap_every), args.snap_ref_every,
+                                         topk=solver.get("topk", 30)))
                 return wm
         res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                            args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
-                           log=lambda s: print(s, flush=True), model_hook=model_hook)
+                           log=lambda s: print(s, flush=True), fovea=fovea, audit=not args.no_audit,
+                           seeding=args.plan_seeding, cem_seed=args.cem_seed, solver_overrides=solver, extra_eval=args.plan_extra,
+                           model_hook=model_hook)
         write_episodes_csv(res, out / "planning_episodes.csv")
         m.update(summarize(res["success"], res))
+        m.update(summarize_audit(res))
+        if args.plan_extra:
+            first = subset_result(res, res["position"] < args.plan_episodes)
+            pre = f"plan/first{args.plan_episodes}/"
+            m.update({pre + k[len("plan/"):]: v for k, v in summarize(first["success"], first).items()})
+            m.update({pre + k[len("plan/"):]: v for k, v in summarize_audit(first).items()})
+        # held-out split: planning start rows come from the whole recording (LeWM's protocol), so most
+        # episodes were seen in training; plan/heldout/* = start in one of the trainer's validation episodes
+        if "val_eps" not in locals():
+            val_eps = ev.val_episodes(load_dataset(cfg), cfg)
+        held = np.isin(res["episode"], val_eps)
+        for part, mask in (("heldout", held), ("train_ep", ~held)):
+            if mask.any():
+                sub = subset_result(res, mask)
+                m.update({f"plan/{part}/" + k[len("plan/"):]: v for k, v in summarize(sub["success"], sub).items()})
+        if "plan/audit/expert_rank" in m:
+            print(f"[eval] audit: expert plan beats CEM's in {m['plan/audit/expert_rank']:.0%} of episodes; "
+                  f"expert cost = {m['plan/audit/cost_expert_over_onestep']:.1f}x one-step error; CEM plan's "
+                  f"dream-vs-reality gap after 1 block {m['plan/audit/gap_k1_over_onestep_success']:.1f}x "
+                  f"(successes) vs {m['plan/audit/gap_k1_over_onestep_failure']:.1f}x (failures)", flush=True)
+        if "plan/audit/end_q90/failures" in m:
+            e = "plan/audit/end_q90/"
+            print(f"[eval] end of episode, {m[e + 'failures']} failures: aliasing (note says goal reached) "
+                  f"{m[e + 'aliasing']}, dream wrong {m[e + 'dream_wrong']}, both far {m[e + 'both_far']}"
+                  f" (yardstick = successes' q90 real cost {m[e + 'yardstick']:.3g})", flush=True)
         if stats:
             if fit_eps & set(int(e) for e in res["episode"]):
                 sys.exit("the planner started from an episode the clean-up was fitted on: refit with this eval's "
-                         "--plan-episodes/--plan-seed")
+                         "--plan-episodes/--plan-seed/--plan-extra")
             m.update(stats[-1].result("snapdiag/plan/"))
             m["snapdiag/plan/s_per_episode"] = res["seconds"] / max(1, len(res["success"]))
             sp = "snapdiag/plan/"
@@ -395,7 +469,8 @@ def main():
             # observation (following the episode as in training) and an independent one on the goal
             res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
                                args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
-                               log=lambda s: print(s, flush=True), distractor=distractor, model_hook=model_hook)
+                               log=lambda s: print(s, flush=True), distractor=distractor, fovea=fovea,
+                               seeding=args.plan_seeding, cem_seed=args.cem_seed, solver_overrides=solver, model_hook=model_hook)
             write_episodes_csv(res, out / "planning_episodes_distractor.csv")
             m.update({"plan/distractor/" + k[len("plan/"):]: v for k, v in summarize(res["success"], res).items()})
             if stats:
@@ -403,6 +478,22 @@ def main():
             result["seconds"]["planning_distractor"] = res["seconds"]
             print("[eval] planning with the distractor: " + "  ".join(
                 f"{s} {m[f'plan/distractor/{s}/success']:.1%} (clean {m[f'plan/{s}/success']:.1%})"
+                for s in ("all", "must_move", "turn_needed")), flush=True)
+
+        if fovea is not None and args.plan_fovea_goal_current:
+            import copy
+
+            ctl = copy.copy(fovea)
+            ctl.goal_center = "current"
+            res = run_planning(policy, args.plan_episodes, args.plan_seed, args.plan_batch,
+                               args.cache_dir or planner_cache_dir(h5), dataset_name=h5.stem,
+                               log=lambda s: print(s, flush=True), fovea=ctl,
+                               seeding=args.plan_seeding, cem_seed=args.cem_seed, solver_overrides=solver, model_hook=model_hook)
+            write_episodes_csv(res, out / "planning_episodes_fovea_goal_current.csv")
+            m.update({"plan/fovea_goal_current/" + k[len("plan/"):]: v for k, v in summarize(res["success"], res).items()})
+            result["seconds"]["planning_fovea_goal_current"] = res["seconds"]
+            print("[eval] planning, goal crop at the current hand: " + "  ".join(
+                f"{s} {m[f'plan/fovea_goal_current/{s}/success']:.1%} (recorded hand {m[f'plan/{s}/success']:.1%})"
                 for s in ("all", "must_move", "turn_needed")), flush=True)
 
     if snap is not None:  # the drift rule against the plain eval of the same checkpoint, if it is there
