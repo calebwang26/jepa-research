@@ -1,5 +1,6 @@
 """I23 practice mode of jepa_research.sleep: the predictor retrained on its own executed plans."""
 import json
+import shutil
 
 import numpy as np
 import pandas as pd
@@ -252,7 +253,7 @@ def test_resume_matches_uninterrupted(source, fake, tmp_path):
     assert same(full.model, resumed.model)
     a, b = (json.loads((tmp_path / d / "practice.json").read_text()) for d in ("full", "res"))
     assert a == b
-    with pytest.raises(ValueError, match="other records"):
+    with pytest.raises(ValueError, match="the records differ"):
         trainer(source, fake, tmp_path / "res", [make_record(tmp_path / "r2.npz", source, seed=3)], *ov).fit()
 
 
@@ -272,6 +273,43 @@ def test_stopped_right_after_the_last_step_still_keeps_the_best(source, fake, tm
     state = load_model(weights(tmp_path / "p"))[0].state_dict()
     assert all(torch.equal(state[k], v) for k, v in
                torch.load(tmp_path / "p" / "checkpoints" / f"practice_step_{best}.pt").items())
+
+
+def test_a_folder_holding_another_run_is_refused(source, fake, tmp_path):
+    r1, r2 = make_record(tmp_path / "r1.npz", source), make_record(tmp_path / "r2.npz", source, seed=1)
+    steps = ("sleep.practice.steps=2", "sleep.practice.round=1")
+    trainer(source, fake, None, [r1], *steps).fit()
+    run = tmp_path / (OmegaConf.load(source / "config.yaml").run_name + "-practice1")
+    files = {p: p.read_bytes() for p in run.rglob("*") if p.is_file()}
+
+    def refuse(match, src=source, records=(r1,), *ov):
+        tr = trainer(src, fake, run, records, *steps, *ov)
+        tr.train_step = tr.try_resume = None  # neither may be reached
+        with pytest.raises(ValueError, match=match):
+            tr.fit()
+        assert files == {p: p.read_bytes() for p in run.rglob("*") if p.is_file()}
+
+    # the control given the practice run's round number: it would have returned the practice model
+    refuse("holds a different run.*share was 0.5, now 0", source, (), "sleep.practice.share=0")
+    refuse("share was 0.5, now 0", source, (r1,), "sleep.practice.share=0")
+    refuse("the records differ", source, (r2,))
+    refuse("the records differ", source, (r1, r2))
+    refuse("stop_at was None, now 1", source, (r1,), "sleep.practice.stop_at=1")
+    cfg = OmegaConf.load(run / "config.yaml")  # a run started before source_sha256 was recorded still resumes
+    assert cfg.sleep.pop("source_sha256") == file_sha256(weights(source))
+    OmegaConf.save(cfg, run / "config.yaml")
+    trainer(source, fake, run, [r1], *steps).fit()
+    copy = tmp_path / "moved" / "src"  # the same source in another place is the same run; other weights are not
+    shutil.copytree(source, copy)
+    trainer(copy, fake, run, [r1], *steps).fit()
+    files = {p: p.read_bytes() for p in run.rglob("*") if p.is_file()}
+    state = torch.load(weights(copy))
+    state["pred_proj.net.0.weight" if "pred_proj.net.0.weight" in state else next(k for k in state if k.startswith("pred_proj"))] += 1
+    torch.save(state, weights(copy))
+    refuse("source_sha256", copy)
+    (run / "config.yaml").unlink()
+    files.pop(run / "config.yaml")
+    refuse("no config.yaml")
 
 
 def test_rounds_chain(source, fake, tmp_path):

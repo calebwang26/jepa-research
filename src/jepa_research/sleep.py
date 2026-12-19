@@ -172,6 +172,12 @@ def practice_plans(cfg: DictConfig) -> int:
     return n
 
 
+# what makes two practice runs the same run (the records are compared by content, in practice.json)
+SAME_RUN = ("seed", "data_seed", "optimizer.lr", "loader.batch_size", "sleep.mode", "sleep.source_run", "sleep.source_weights",
+            "sleep.source_sha256", "sleep.k", "sleep.lr_frac", "sleep.practice.share", "sleep.practice.val_frac",
+            "sleep.practice.steps", "sleep.practice.check_every", "sleep.practice.stop_at")
+
+
 class SleepTrainer(Trainer):
     """Trainer's loop, checkpoints and resume, with a frozen encoder and its own loss."""
 
@@ -201,6 +207,8 @@ class SleepTrainer(Trainer):
             m.requires_grad_(False)
         self.ema, self.terms, self.cons = None, torch.nn.ModuleList(), None  # no slow averages while sleeping
         self.n_practice, self.practice = practice_plans(cfg), None
+        if self.mode == "practice":
+            cfg.sleep.source_sha256 = file_sha256(self.source_file)
         if self.mode == "practice" and cfg.sleep.practice.records:
             p = cfg.sleep.practice
             self.practice = Practice(list(p.records), self.model.eval(), self.k, p.val_frac, cfg.data_seed, self.device)
@@ -375,18 +383,37 @@ class SleepTrainer(Trainer):
         out["loss"] = out["dream_mean"]
         return out
 
+    def refuse_another_run(self) -> None:
+        """Every start resumes what its folder holds. If that is a different run (a control given a
+        practice round's number, say), it would train nothing and pass the old model off as this one."""
+        path, differ = self.run_dir / "config.yaml", []
+        if path.exists():
+            old = OmegaConf.load(path)
+            for key in SAME_RUN:
+                parent, _, leaf = key.rpartition(".")
+                was = OmegaConf.select(old, parent) if parent else old
+                if was is not None and leaf in was and was[leaf] != OmegaConf.select(self.cfg, key):  # absent: an older run
+                    differ.append(f"{key} was {was[leaf]}, now {OmegaConf.select(self.cfg, key)}")
+        elif (self.ckpt_dir / "resume.pt").exists():
+            differ.append("it has a checkpoint but no config.yaml to compare with")
+        elif not (self.run_dir / "practice.json").exists():
+            return  # a new folder
+        was = [f["sha256"] for f in self.practice_file().get("records", [])]
+        if was != ([f["sha256"] for f in self.practice.files] if self.practice is not None else []):
+            differ.append("the records differ")
+        if differ:
+            raise ValueError(f"{self.run_dir} holds a different run ({'; '.join(differ)}): "
+                             "use another sleep.practice.round or sleep.out_dir")
+
     def note_practice(self) -> None:
-        """practice.json: which records and episodes this run learned from. Refuses to continue a
-        run folder that was started on other records."""
-        now = self.practice.summary(trained=self.n_practice > 0)
-        old = self.practice_file()
-        if old and [f["sha256"] for f in old["records"]] != [f["sha256"] for f in now["records"]]:
-            raise ValueError(f"{self.run_dir} was started on other records: use another sleep.practice.round or sleep.out_dir")
-        if not old:
+        """practice.json: which records and episodes this run learned from."""
+        if not self.practice_file():
             self.run_dir.mkdir(parents=True, exist_ok=True)
-            self.practice_file(**now)
+            self.practice_file(**self.practice.summary(trained=self.n_practice > 0))
 
     def fit(self) -> dict:
+        if self.mode == "practice":
+            self.refuse_another_run()
         if self.practice is not None:
             self.note_practice()
         path = self.run_dir / "dream_before.json"
