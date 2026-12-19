@@ -333,7 +333,7 @@ def main():
     hook = None
     if snap is not None:
         result["snapback"] = {"path": str(snap_path.resolve()), **snap.params(), "kind": snap.kind,
-                              "every": args.snap_every, "fitted_on": fitted["checkpoint"],
+                              "every": args.snap_every, "fitted_on": fitted["checkpoint"], "protocol": sb.PROTOCOL,
                               "settings": {"kind": snap.kind, "alpha": snap.alpha, "k": snap.k, "metric": snap.metric,
                                            "every": args.snap_every, "fit_sha256": fitted["pt_sha256"]}}
         if fitted["checkpoint_sha256"] != sb.file_sha256(info["checkpoint"]):  # the weights, wherever the run was copied
@@ -579,6 +579,7 @@ def main():
                 if fit_eps & set(int(e) for e in res["episode"]):
                     sys.exit("the planner started from an episode the clean-up was fitted on: refit with this eval's "
                              "--plan-episodes/--plan-seed/--plan-extra")
+                m.update(sb.dev_metrics(res, args.plan_episodes))
                 m.update(stats[-1].result("snapdiag/plan/"))
                 m["snapdiag/plan/s_per_episode"] = res["seconds"] / max(1, len(res["success"]))
                 sp = "snapdiag/plan/"
@@ -646,7 +647,7 @@ def main():
         plain = plain_folder(args, out)
         p = check_plain(args, out, result)
         if p is not None:
-            v = sb.snap_verdict(p["metrics"], m)
+            v = sb.snap_verdict(p["metrics"], m, result["snapback"]["settings"])
             both = sb.planning_rows(plain) is not None and sb.planning_rows(out) is not None
             v.update(source=plain.name, same_checkpoint=True, same_planning_episodes=True if both else None)
             result["snapback"]["vs_source"] = v

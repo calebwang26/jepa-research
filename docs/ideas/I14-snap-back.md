@@ -62,9 +62,9 @@ The clean-ups never see an episode the eval scores:
 
 α, k, `--snap-every` and the kind of clean-up can all be changed at scoring time. Trying several and keeping the one that plans best on the 200 episodes we report would be tuning on the test: with enough tries something looks good by luck. So:
 
-1. **Choose on the dev split:** the 400 extra starts of a 600-start planning pass (`eval_run.py --plan-extra 400`; positions 200-599, i.e. every line of `planning_episodes.csv` after the first 200 episodes). Compare settings there only. `plan/all/*` of such a pass mixes dev and reported starts, so compute the dev success from the csv.
+1. **Choose on the dev split:** the 400 extra starts of a 600-start planning pass (`eval_run.py --plan-extra 400`; positions 200-599). `eval_run.py` writes their scores as `plan/dev/*`: compare settings on those only. `plan/all/*` of such a pass mixes dev and reported starts, so do not use it for either.
 2. **Report on the first 200 starts** (`plan/first200/*`), with the one setting chosen in step 1, for every seed. Do not go back and change it after seeing these numbers. The drift-rule verdict reads `plan/first200/*` when both evals have it.
-3. **Write down both** in the Result section: the settings tried, the dev scores, and the setting chosen. The code does not record on which starts a setting was chosen, so this note is the only trace.
+3. **Write down both** in the Result section: the settings tried, the dev scores, and the setting chosen. The code checks one half of this: a setting that is not the default and has no `plan/dev/*` score gets no planning verdict, in the eval or in the summary. It cannot see which numbers you looked at, so the rest is up to whoever runs it.
 
 The default settings (listed above under "Choices made") were fixed before any score existed, so reporting them on the first 200 needs no dev pass. Dream drift has no dev split: it is measured on the held-out clips for every setting, so do not choose a setting by its reported drift either.
 

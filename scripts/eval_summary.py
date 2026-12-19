@@ -332,7 +332,7 @@ def snap_line(src: dict, kid: dict) -> str:
     bad = comparison_problems(src, kid, a, b)
     if bad:
         return f"drift rule vs the plain eval: **CHECK FAILED**, no verdict: {'; '.join(bad)}"
-    v = snap_verdict(src["metrics"], kid["metrics"])
+    v = snap_verdict(src["metrics"], kid["metrics"], (kid.get("snapback") or {}).get("settings"))
     checks = ["same planning episodes"] if a is not None and b is not None else []
     deltas = ", ".join(f"{k} {x:+.3f}" for k, x in v.items() if isinstance(x, float))
     tag = v["verdict"] if v["verdict"].startswith("ok") or v["verdict"].startswith("no ") else f"**{v['verdict']}**"

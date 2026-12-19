@@ -539,6 +539,16 @@ def test_start_rows_is_lewms_sampling():
     np.testing.assert_array_equal(start_rows(rows_ep, step, 30, 42, 25, extra=20), np.concatenate([want, more]))
 
 
+def test_dev_metrics_score_only_the_extra_starts():
+    n = 10
+    res = {"position": np.arange(n), "success": np.array([True] * 6 + [False] * 3 + [True]), "seconds": 1.0,
+           "move_cm": np.full(n, 10.0), "goal_yaw_change_deg": np.zeros(n)}
+    dev = sb.dev_metrics(res, 6)
+    assert dev["plan/dev/all/success"] == pytest.approx(0.25) and dev["plan/dev/all/n"] == 4
+    assert all(k.startswith("plan/dev/") for k in dev)
+    assert sb.dev_metrics(res, 10) == {}  # no --plan-extra: no dev split
+
+
 def test_snap_verdict_is_the_drift_rule():
     src = {"plan/all/success": 0.8, "pdrift/k10/pos_self_cm/model": 2.4, "drift/k10/model": 0.30,
            "pdrift/k10/pos_cm/model": 2.5}
@@ -553,4 +563,16 @@ def test_snap_verdict_is_the_drift_rule():
     f = "plan/first200/all/success"
     both = sb.snap_verdict({**src, f: 0.80}, {**better, f: 0.78})
     assert both["plan_all"] == pytest.approx(-0.02) and both["verdict"].endswith("no planning gain")
+    # settings other than the defaults need a dev-split score before planning gets a verdict
+    default = {"kind": "knn", "alpha": 0.3, "k": 8, "metric": "l2", "every": 1, "fit_sha256": "x"}
+    assert sb.tuned(default) == [] and sb.tuned({**default, "alpha": 0.2, "every": 2}) == ["alpha 0.2", "every 2"]
+    assert sb.snap_verdict(src, better, default)["verdict"].endswith("planning up")
+    k1 = {**default, "k": 1}
+    assert sb.snap_verdict(src, better, k1)["verdict"].startswith("no planning verdict: drift not worse, but k 1 is not")
+    assert sb.snap_verdict(src, {**better, "plan/dev/all/success": 0.8}, k1)["verdict"].endswith("planning up")
+    assert sb.snap_verdict(src, {**better, "drift/k10/model": 0.31}, k1)["verdict"].startswith("not a win")
+    from eval_summary import snap_line
+
+    line = snap_line({"metrics": src}, {"metrics": better, "snapback": {"settings": k1}})
+    assert "no planning verdict" in line
     assert "cannot be checked" in sb.snap_verdict({"plan/all/success": 0.8}, better)["verdict"]

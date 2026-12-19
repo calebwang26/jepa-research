@@ -649,13 +649,38 @@ def fit_resid(snap: ResidSnap, X: torch.Tensor, Y: torch.Tensor, epochs=30, batc
 # ----------------------------------------------------------------------------- the verdict
 
 
-def snap_verdict(src: dict, snap: dict) -> dict:
+PROTOCOL = ("settings other than the defaults are chosen on the dev split (plan/dev/*: the extra starts of a "
+            "--plan-extra 400 pass) and reported on the first 200 starts (plan/first200/*), which are never used to choose")
+
+
+def tuned(settings: dict | None) -> list[str]:
+    """Which eval settings are not the defaults, which were fixed before any score existed ([] = none)."""
+    s = settings or {}
+    default = {"alpha": DEFAULT_ALPHA.get(s.get("kind")), "k": DEFAULT_K, "metric": "l2", "every": 1}
+    return [f"{k} {s[k]}" for k, v in default.items() if k in s and s[k] != v]
+
+
+def dev_metrics(res: dict, n_report: int) -> dict:
+    """plan/dev/*: success on the extra starts only (position n_report and up of a run_planning result),
+    the rows settings are chosen on. {} if the pass had none."""
+    from .cube_planning import subset_result, summarize
+
+    dev = np.asarray(res["position"]) >= n_report
+    if not dev.any():
+        return {}
+    sub = subset_result(res, dev)
+    return {"plan/dev/" + k[len("plan/"):]: v for k, v in summarize(sub["success"], sub).items()}
+
+
+def snap_verdict(src: dict, snap: dict, settings: dict | None = None) -> dict:
     """The drift rule (CLAUDE.md) for a snap-back eval against the plain eval of the SAME checkpoint
     (same drift clips, same planning episodes). The encoder is untouched, so the readers cannot
     move; what remains of the rule is: a clean-up that makes the dreams drift further has not won,
     whatever it does to planning. Deltas are snap - plain; drift is the largest horizon both have.
     Planning is read from the first 200 starts (the rows we report; the extra ones of a 600-start
-    pass are the dev split that settings are chosen on) when both evals keep them apart."""
+    pass are the dev split that settings are chosen on) when both evals keep them apart.
+    settings (metrics.json's snapback.settings): if they are not the defaults and the eval has no
+    plan/dev/* score, they cannot have been chosen on the dev split, so planning gets no verdict."""
     ks = [int(k.split("/")[1][1:]) for k in snap if k.startswith("pdrift/k") and k.endswith("/pos_self_cm/model")]
     kmax = max([k for k in ks if f"pdrift/k{k}/pos_self_cm/model" in src], default=None)
     out = {}
@@ -675,6 +700,9 @@ def snap_verdict(src: dict, snap: dict) -> dict:
         out["verdict"] = "no drift numbers in both evals: the drift rule cannot be checked"
     elif worse:
         out["verdict"] = f"not a win (dream drift worse: {', '.join(worse)})"
+    elif "plan_all" in out and tuned(settings) and "plan/dev/all/success" not in snap:
+        out["verdict"] = (f"no planning verdict: drift not worse, but {', '.join(tuned(settings))} is not the default and has "
+                          "no dev-split score (plan with --plan-extra 400; docs/ideas/I14-snap-back.md)")
     elif out.get("plan_all", 0) > 0:
         out["verdict"] = "ok by the drift rule: drift not worse, planning up"
     else:
