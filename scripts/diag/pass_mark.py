@@ -31,6 +31,8 @@ FIVE SEEDS (--five), declared 2026-12-19 before seeds 3 and 4 of idm and idm-ddr
     pass_mark.py idm idm-ddrift --five     the three-seed verdicts stand as logged. New, both reported whatever they show:
         (a) replication on seeds 3 and 4 alone: paired, pooled, both ahead and p < 0.05;  (b) B over five seeds, on all rows and on the turn-needed rows.
         If (b) on all rows includes zero the headline becomes "confirmed at three seeds, not held at five".
+        Beside it, no verdict (added 2026-12-19, before seeds 3 and 4 were trained): all five seed pairs on the 394 dev rows, pooled sign test and the
+        gain with its interval from the row counts. From now on the 200-row headline is always quoted with the dev-row figure.
         Yaw drift at 10 steps, three-note (the fixed rule) and one-note form. Prediction: both new idm-ddrift seeds above the highest of the five idm seeds.
     ... --practice repaired51|repaired52 [--family idm-ddrift] --five     ONLY if the three-seed verdict printed above is OPEN ("confirmed" and "not
         shown" are final). Same setting on seeds 3 and 4, one verdict at five seeds: A' = seeds 1 to 4 pooled, p < 0.05; B' = the five-seed interval
@@ -69,6 +71,18 @@ def groups(d):
             "no contact, turn": t & ~k, "no contact, no turn": m & ~t & ~k}
 
 
+def dev_gain(pairs):
+    """Beside the five-seed rule, no verdict: the same seed pairs on the 394 dev rows."""
+    if any(d is None for p in pairs for d in p):
+        return print("dev rows: not all five pairs scored yet")
+    w = l = n = 0
+    for s, (b, x) in enumerate(pairs):
+        assert (b.row == x.row).all()
+        B, X = b.success.astype(bool), x.success.astype(bool); i, j = int((X & ~B).sum()), int((B & ~X).sum()); w += i; l += j; n += len(b)  # noqa: E702
+        print(f"  dev rows, seed {s}: {100 * X.mean():.1f} against {100 * B.mean():.1f}  +{i}/-{j}")
+    print(f"dev rows, five seeds pooled: +{w}/-{l} p {binomtest(w, w + l).pvalue if w + l else 1:.2g}, gain {100 * (w - l) / n:.1f} +- {196 * (w + l - (w - l) ** 2 / n) ** .5 / n:.1f} points (from the row counts)")
+
+
 def five(a, name):
     """The declared five-seed rules: see FIVE SEEDS above. Prints no verdict until every seed is scored."""
     P = [tuple(map(load, name(s))) for s in range(5)]
@@ -101,6 +115,7 @@ def five(a, name):
         print(f"(a) seeds 3 and 4 alone +{w}/-{l} p {p:.3g}:", "replicated" if both and p < .05 else "not replicated")
         ok = interval("all"); interval("turn")  # noqa: E702
         print("(b)", "held at five seeds" if ok else "confirmed at three seeds, not held at five")
+        dev_gain([(load_dev(name(s)[0]), load_dev(name(s)[1])) for s in range(5)])
 
 
 DEV = Path.home() / "jepa-eval-logs/i22_a10g"  # reality_fitness.py record's folders, one per run
