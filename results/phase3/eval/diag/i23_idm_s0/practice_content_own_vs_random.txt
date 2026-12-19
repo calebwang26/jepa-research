@@ -1,0 +1,20 @@
+0 record_p1.npz: first plans
+1 record_p1.npz: all plans
+2 record_p1_random.npz: first plans
+3 record_p1_random.npz: all plans
+                                                                        0               1               2               3
+plans                                                                1200            2400            1200            2400
+hand path per plan, cm (median)                                      22.4            18.3            15.6            15.4
+hand start to end, cm (median)                                       16.0             3.6             6.6             6.4
+cube moved > 3 cm, %                                                 50.9            29.7            57.8            38.9
+any contact during plan, %                                           71.7            59.7            65.2            51.5
+started without contact, plans                                        639            1497             639            1663
+  of those, contact made, %                                          52.6            38.5            39.1            32.8
+  of those, hand within 3 cm of cube at some block end, %            39.3            25.2            31.8            16.6
+  closest approach, cm (median)                                       2.8             4.3             4.8             6.8
+plans with an empty closing, %                                       45.9            37.1            73.7            53.2
+blocks with an empty closing                                          914            1341            1587            2048
+  hand-cube distance then, cm (median)                                8.8             9.2            11.5            10.8
+blocks where a closing ends in contact                                134             173             135             166
+blocks ending shut without contact, %                                48.8            54.3            73.8            82.8
+opening at block ends, 10/50/90%                           0.15/0.56/0.97  0.16/0.56/0.98  0.42/0.61/0.97  0.49/0.87/0.98

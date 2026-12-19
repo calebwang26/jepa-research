@@ -579,7 +579,9 @@ class PlanAudit:
         """After world.evaluate: the planner's criterion on each env's real final frame (world.infos)."""
         if self.goal_note is None or self.policy is None:
             return
-        real = self._encode({k: v for k, v in final_info.items() if k in ("pixels", "fovea_xy")})
+        # the final frame, plus where the hand is: the fovea edit (I07) aims its crop from these
+        keep = ("pixels", "fovea_xy", "observation", "proprio/effector_pos", "proprio_effector_pos")
+        real = self._encode({k: v for k, v in final_info.items() if k in keep})
         w = getattr(self.model, "cost_dim_weights", None)  # the planner's own (weighted) criterion
         U = getattr(self.model, "cost_basis", None)
         diff = real - self.goal_note
