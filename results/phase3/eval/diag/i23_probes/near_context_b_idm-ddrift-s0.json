@@ -1,0 +1,100 @@
+{
+ "n": 400,
+ "n truly in hand": 233,
+ "idm-ddrift-s0": {
+  "1 frames": {
+   "true grasps imagined in hand": 0.9914163090128756,
+   "gap in true grasps, cm": 1.1240652535493338,
+   "gap in true misses, cm": 7.042271105259219,
+   "imagined contact, true contacts": 1.0,
+   "cube height in true grasps, cm": 19.37731175902433,
+   "cube error, cm": 1.7153453415593822,
+   "close in place: imagined in hand": 1.0,
+   "close in place: imagined contact": 1.0
+  },
+  "2 frames": {
+   "true grasps imagined in hand": 0.9871244635193133,
+   "gap in true grasps, cm": 1.1362130373278905,
+   "gap in true misses, cm": 7.293248222898704,
+   "imagined contact, true contacts": 1.0,
+   "cube height in true grasps, cm": 19.30930213829145,
+   "cube error, cm": 1.7831559235001728,
+   "close in place: imagined in hand": 1.0,
+   "close in place: imagined contact": 1.0
+  },
+  "3 frames": {
+   "true grasps imagined in hand": 0.9871244635193133,
+   "gap in true grasps, cm": 1.1837524196639375,
+   "gap in true misses, cm": 7.2889771452921925,
+   "imagined contact, true contacts": 1.0,
+   "cube height in true grasps, cm": 19.261303635158434,
+   "cube error, cm": 1.779485322283282,
+   "close in place: imagined in hand": 1.0,
+   "close in place: imagined contact": 1.0
+  }
+ },
+ "idm-ddrift-s0-practice51": {
+  "1 frames": {
+   "true grasps imagined in hand": 0.9184549356223176,
+   "gap in true grasps, cm": 1.3781280253820773,
+   "gap in true misses, cm": 7.256127095249392,
+   "imagined contact, true contacts": 1.0,
+   "cube height in true grasps, cm": 19.482902490102312,
+   "cube error, cm": 1.2516344745882169,
+   "close in place: imagined in hand": 0.015,
+   "close in place: imagined contact": 0.0175
+  },
+  "2 frames": {
+   "true grasps imagined in hand": 0.9399141630901288,
+   "gap in true grasps, cm": 1.1925596090607098,
+   "gap in true misses, cm": 7.385018521637459,
+   "imagined contact, true contacts": 1.0,
+   "cube height in true grasps, cm": 19.39525005382147,
+   "cube error, cm": 1.2912323407149044,
+   "close in place: imagined in hand": 0.01,
+   "close in place: imagined contact": 0.0125
+  },
+  "3 frames": {
+   "true grasps imagined in hand": 0.9313304721030042,
+   "gap in true grasps, cm": 1.306825986443972,
+   "gap in true misses, cm": 7.148796809104644,
+   "imagined contact, true contacts": 1.0,
+   "cube height in true grasps, cm": 19.795008658333344,
+   "cube error, cm": 1.3710678773926581,
+   "close in place: imagined in hand": 0.01,
+   "close in place: imagined contact": 0.01
+  }
+ },
+ "idm-ddrift-s0-practice510": {
+  "1 frames": {
+   "true grasps imagined in hand": 0.9914163090128756,
+   "gap in true grasps, cm": 0.7104825552041423,
+   "gap in true misses, cm": 7.141635293479535,
+   "imagined contact, true contacts": 1.0,
+   "cube height in true grasps, cm": 19.227427121093683,
+   "cube error, cm": 0.8613263960693138,
+   "close in place: imagined in hand": 1.0,
+   "close in place: imagined contact": 1.0
+  },
+  "2 frames": {
+   "true grasps imagined in hand": 0.9871244635193133,
+   "gap in true grasps, cm": 0.7181685499734002,
+   "gap in true misses, cm": 7.093005603854991,
+   "imagined contact, true contacts": 1.0,
+   "cube height in true grasps, cm": 19.23997041466441,
+   "cube error, cm": 0.8815900673344506,
+   "close in place: imagined in hand": 1.0,
+   "close in place: imagined contact": 1.0
+  },
+  "3 frames": {
+   "true grasps imagined in hand": 0.9871244635193133,
+   "gap in true grasps, cm": 0.7252715334820211,
+   "gap in true misses, cm": 7.215176192457093,
+   "imagined contact, true contacts": 1.0,
+   "cube height in true grasps, cm": 19.23588659386983,
+   "cube error, cm": 0.8703577625528751,
+   "close in place: imagined in hand": 1.0,
+   "close in place: imagined contact": 1.0
+  }
+ }
+}

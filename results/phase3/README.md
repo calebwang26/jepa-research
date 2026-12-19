@@ -218,7 +218,7 @@ The other 33 start in contact, and there the hand itself is usually imagined wro
 
 Scripts: `scripts/diag/i22_*.py`. Numbers: `eval/diag/i22_idm_s0/`.
 
-## Practice: learning from its own attempts (I23, 2026-12-19, in progress)
+## Practice: learning from its own attempts (I23, 2026-12-19)
 
 **The idea.** The expert never closes the hand on nothing, so the model never saw that go wrong. Let the model attempt 1,200 episodes in the simulator (2,400 plans), record what really happened, and retrain only its predictor, half on those recordings and half on the expert clips. This is a known technique. It also uses simulator time the baselines don't get, so every practised model is compared with **its own control**: the same retraining on expert clips only.
 
@@ -272,6 +272,32 @@ Scripts: `scripts/diag/i22_*.py`. Numbers: `eval/diag/i22_idm_s0/`.
 - Imagination on the expert's movements is better than before practice on every seed, and slightly behind the control on every seed. So practice does not break the drift rule.
 - The repair works as intended: real grasps are imagined about equally well from one, two or three notes (s1: 91 / 93 / 92%; the original form: 50 / 53 / 93%).
 - **What this does not show.** Practice uses 1,200 simulator episodes the baselines never get. It is a known technique. The model's *own* plans were not shown to matter (above). All of it is on the same 200 test episodes, and seed 0's score was known before the rule for the other two was written. Being checked on 394 other episodes; the rule was committed before any of those scores (`pass_mark.py --practice repaired51 --dev`).
+
+### Practice on the square-trained IDM models: confirmed
+
+| 200 test episodes, A10G | practised (s0 / s1 / s2) | its own control | difference per seed | won / lost |
+|---|---|---|---|---|
+| all episodes | 90.0 / 89.0 / 90.0% | 82.0 / 83.0 / 82.0% | 7.3 ± 2.9 | seeds 1 and 2: +40 / −12 (p 0.0001) |
+| hand starts away from the cube | | | | three seeds: +45 / −4 |
+| hand on the cube, turn needed | | | | three seeds: +6 / −6 |
+
+| mean of three seeds | before | control | practised |
+|---|---|---|---|
+| IDM | 75.8% | 79.0% | 83.7% |
+| IDM + square | 82.7% | 82.3% | 89.7% |
+
+| IDM + square, s0 / s1 / s2 | before | control | after practice |
+|---|---|---|---|
+| empty-hand mistake | 69 / 66 / 47% | 71 / 64 / 52% | 0 / 0 / 0% |
+| real grasps imagined (from one note) | 99 / 98 / 98% | 99 / 100 / 99% | 92 / 94 / 95% |
+| cube rotation, error after 10 imagined steps | 14.2 / 14.4 / 17.4° | 6.6 / 7.4 / 8.9° | 8.3 / 8.2 / 10.5° |
+| cube position, the same | 2.58 / 2.59 / 2.50 cm | 1.21 / 1.25 / 1.25 cm | 1.60 / 1.64 / 1.67 cm |
+
+- **No practised model imagines worse than the worst plain IDM seed** (10.5°, 2.57 cm), so the drift rule is not broken. Seed 2 sits at the limit for rotation.
+- **The rotation repair comes from the retraining on clean expert clips, not from practice:** the controls have the lowest error on every seed. The IDM controls improve too (3.6 to 4.7°), so with equal retraining the square still costs rotation.
+- The retraining alone does not help these models plan (82.3% against 82.7% before).
+- **Not like for like with plain IDM:** practice adds 1,200 simulator episodes and 4,000 training steps. The fair comparison is the one with the control.
+- The 200 test episodes overstated the square's own gain, so this is being checked on the 394 other episodes under the same rule as above.
 
 **Without IDM (none-s0, one seed, no verdict):** 67.0% against 65.5% for its control (+17 / −14). It gains where the hand starts away from the cube (+9 / −2) and loses about as much elsewhere. Real grasps fall from 85% to 70%, and position error after 10 steps rises from 1.58 to 1.85 cm (control 1.48).
 
