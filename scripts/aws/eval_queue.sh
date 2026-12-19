@@ -43,6 +43,7 @@ running_ip() {
   aws ec2 describe-instances --filters "Name=tag:Run,Values=$box" "Name=tag:Project,Values=jepa-research" \
     "Name=instance-state-name,Values=running" --query 'Reservations[].Instances[].PublicIpAddress' --output text | awk '{print $1}'
 }
+reachable() { r true; }   # SSH answers; without it nothing can be concluded about the box or a run
 alive() { local now; now=$(running_ip); [ -n "$now" ] && [ "$now" = "$ip" ]; }
 
 # disks a reclaimed box left behind: its root disk (DeleteOnTermination=false in train.sh) and a half-copied
@@ -76,6 +77,7 @@ ensure_box() {
     log "box up at $ip"
   fi
   H=ubuntu@$ip
+  reachable || { log "box is running at $ip but SSH does not answer: waiting, changing nothing"; return 1; }
   if ! r "test -f /scratch/READY"; then   # half set up (or set up by hand): setup continues where it stopped
     log "finishing setup on $ip"
     SNAPSHOT=$SNAPSHOT MAX_HOURS=14 scripts/aws/eval.sh setup "$box" >> "$HOME/jepa-eval-logs/setup-$box.log" 2>&1 && r "touch /scratch/READY" || return 1
@@ -114,14 +116,16 @@ score() {
   [ -n "$w" ] || { log "$run: DONE but no weights file"; return 1; }
   if q "test -f /scratch/jobs/$run.log && ! test -f /scratch/jobs/$run.exit && pgrep -f '[o]utputs/$run( |\$)' >/dev/null"; then
     log "$run: already scoring on the box (queue restarted), waiting for it"
+  elif q "[ \"\$(cat /scratch/jobs/$run.exit 2>/dev/null)\" = 0 ] && test -f /scratch/repo/$OUT/$run/metrics.json"; then
+    log "$run: finished on the box while the connection was down, collecting it"  # to force a rescore, delete its .exit on the box
   else
   log "$run: uploading $(basename "$w")"
   { r "rm -rf /scratch/outputs/$run && mkdir -p /scratch/outputs/$run/checkpoints /scratch/jobs" && \
     scp -q "${K[@]}" "$d/config.yaml" "$H:/scratch/outputs/$run/" && \
-    scp -q "${K[@]}" "$d/checkpoints/config.json" "$w" "$H:/scratch/outputs/$run/checkpoints/"; } || { alive && return 1; return 2; }
+    scp -q "${K[@]}" "$d/checkpoints/config.json" "$w" "$H:/scratch/outputs/$run/checkpoints/"; } || { alive && reachable && return 1; return 2; }
   local video=""
   [[ $run == *-s0 ]] && video="&& .venv/bin/python scripts/eval_videos.py --run /scratch/outputs/$run"
-  r "cd /scratch/repo && rm -f /scratch/jobs/$run.exit && (nohup bash -c 'unset LD_LIBRARY_PATH; .venv/bin/python scripts/eval_run.py --run /scratch/outputs/$run --skip-planning && .venv/bin/python scripts/eval_run.py --run /scratch/outputs/$run --skip-probes --skip-drift $video; echo \$? > /scratch/jobs/$run.exit' > /scratch/jobs/$run.log 2>&1 &)" || { alive && return 1; return 2; }
+  r "cd /scratch/repo && rm -f /scratch/jobs/$run.exit && (nohup bash -c 'unset LD_LIBRARY_PATH; .venv/bin/python scripts/eval_run.py --run /scratch/outputs/$run --skip-planning && .venv/bin/python scripts/eval_run.py --run /scratch/outputs/$run --skip-probes --skip-drift $video; echo \$? > /scratch/jobs/$run.exit' > /scratch/jobs/$run.log 2>&1 &)" || { alive && reachable && return 1; return 2; }
   log "$run: evaluating"
   fi
   until r "test -f /scratch/jobs/$run.exit"; do alive || { log "$run: box lost mid-scoring"; return 2; }; sleep 60; done

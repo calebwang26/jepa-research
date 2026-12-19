@@ -1,0 +1,159 @@
+{
+ "plans": 788,
+ "by_subset": {
+  "all": {
+   "n": 788,
+   "rows": [
+    {
+     "k": 1,
+     "err_vs_k-1": 42.30856745872416,
+     "err_vs_k": 12.475869906265824,
+     "err_vs_k+1": 45.33116182094207,
+     "matching_is_smallest": true,
+     "share_of_plans_matching_smallest": 0.8756345177664975,
+     "skill": 0.7208350653116495
+    },
+    {
+     "k": 2,
+     "err_vs_k-1": 43.53926178507156,
+     "err_vs_k": 22.475827650648814,
+     "err_vs_k+1": 52.37087538410189,
+     "matching_is_smallest": true,
+     "share_of_plans_matching_smallest": 0.7449238578680203,
+     "skill": 0.7652816142315944
+    },
+    {
+     "k": 3,
+     "err_vs_k-1": 56.01174341321714,
+     "err_vs_k": 33.728512824461546,
+     "err_vs_k+1": 64.40227922209591,
+     "matching_is_smallest": true,
+     "share_of_plans_matching_smallest": 0.7055837563451777,
+     "skill": 0.739221177413462
+    },
+    {
+     "k": 4,
+     "err_vs_k-1": 66.92288664261976,
+     "err_vs_k": 41.56737276541547,
+     "err_vs_k+1": 88.28231824050573,
+     "matching_is_smallest": true,
+     "share_of_plans_matching_smallest": 0.733502538071066,
+     "skill": 0.7248028405338103
+    },
+    {
+     "k": 5,
+     "err_vs_k-1": 84.52323963833416,
+     "err_vs_k": 52.175492858161036,
+     "err_vs_k+1": null,
+     "matching_is_smallest": true,
+     "share_of_plans_matching_smallest": 0.8083756345177665,
+     "skill": 0.6304224680616533
+    }
+   ]
+  },
+  "not_arrived": {
+   "n": 489,
+   "rows": [
+    {
+     "k": 1,
+     "err_vs_k-1": 53.60295403603643,
+     "err_vs_k": 13.813271357643837,
+     "err_vs_k+1": 56.6430323581533,
+     "matching_is_smallest": true,
+     "share_of_plans_matching_smallest": 0.9284253578732107,
+     "skill": 0.7556653136867404
+    },
+    {
+     "k": 2,
+     "err_vs_k-1": 54.4608843305679,
+     "err_vs_k": 26.642664651179707,
+     "err_vs_k+1": 68.4352677321908,
+     "matching_is_smallest": true,
+     "share_of_plans_matching_smallest": 0.787321063394683,
+     "skill": 0.7914060564134788
+    },
+    {
+     "k": 3,
+     "err_vs_k-1": 69.86109523274604,
+     "err_vs_k": 40.73747982336198,
+     "err_vs_k+1": 82.62299560940157,
+     "matching_is_smallest": true,
+     "share_of_plans_matching_smallest": 0.754601226993865,
+     "skill": 0.7693639755952119
+    },
+    {
+     "k": 4,
+     "err_vs_k-1": 84.19801288635645,
+     "err_vs_k": 52.301748198235735,
+     "err_vs_k+1": 107.888116284551,
+     "matching_is_smallest": true,
+     "share_of_plans_matching_smallest": 0.7525562372188139,
+     "skill": 0.7546051441236583
+    },
+    {
+     "k": 5,
+     "err_vs_k-1": 102.55469127290884,
+     "err_vs_k": 70.24287845783057,
+     "err_vs_k+1": null,
+     "matching_is_smallest": true,
+     "share_of_plans_matching_smallest": 0.7689161554192229,
+     "skill": 0.6797380257676635
+    }
+   ]
+  },
+  "as_in_ordinary_planning": {
+   "n": 197,
+   "rows": [
+    {
+     "k": 1,
+     "err_vs_k-1": 69.0655356686171,
+     "err_vs_k": 19.051387147705107,
+     "err_vs_k+1": 65.25931628132996,
+     "matching_is_smallest": true,
+     "share_of_plans_matching_smallest": 0.9238578680203046,
+     "skill": 0.7015000437872427
+    },
+    {
+     "k": 2,
+     "err_vs_k-1": 69.23326366855561,
+     "err_vs_k": 41.32853312576219,
+     "err_vs_k+1": 90.47733176384364,
+     "matching_is_smallest": true,
+     "share_of_plans_matching_smallest": 0.7258883248730964,
+     "skill": 0.7031302073383678
+    },
+    {
+     "k": 3,
+     "err_vs_k-1": 91.4935063997273,
+     "err_vs_k": 72.25643513254118,
+     "err_vs_k+1": 116.37949783358748,
+     "matching_is_smallest": true,
+     "share_of_plans_matching_smallest": 0.6294416243654822,
+     "skill": 0.5646929211403615
+    },
+    {
+     "k": 4,
+     "err_vs_k-1": 109.93440521639042,
+     "err_vs_k": 102.08981430131054,
+     "err_vs_k+1": 175.61576343472134,
+     "matching_is_smallest": true,
+     "share_of_plans_matching_smallest": 0.5380710659898477,
+     "skill": 0.4271038476673813
+    },
+    {
+     "k": 5,
+     "err_vs_k-1": 158.11483397903694,
+     "err_vs_k": 143.97044343325314,
+     "err_vs_k+1": null,
+     "matching_is_smallest": true,
+     "share_of_plans_matching_smallest": 0.5888324873096447,
+     "skill": 0.0475083509687817
+    }
+   ]
+  }
+ },
+ "plan2_start_vs_plan1_end": {
+  "n": 394,
+  "max_sq_dist": 0.0
+ }
+}

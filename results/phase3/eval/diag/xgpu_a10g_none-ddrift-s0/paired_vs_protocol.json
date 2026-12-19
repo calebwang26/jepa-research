@@ -1,0 +1,25 @@
+{
+ "base": {
+  "all": {
+   "protocol": 70.0,
+   "base": 69.0,
+   "won": 8,
+   "lost": 10,
+   "p": 0.8145294189453125
+  },
+  "must_move": {
+   "protocol": 52.0,
+   "base": 50.4,
+   "won": 8,
+   "lost": 10,
+   "p": 0.8145294189453125
+  },
+  "turn_needed": {
+   "protocol": 52.1,
+   "base": 50.0,
+   "won": 4,
+   "lost": 5,
+   "p": 1.0
+  }
+ }
+}

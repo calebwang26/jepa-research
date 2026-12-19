@@ -65,6 +65,15 @@ HEADLINE = [
 PROBE_KEY, DRIFT_KEY, POS_DRIFT_KEY = "probe/rotation_mean/linear", "drift/k10/model", "pdrift/k10/pos_self_cm/model"
 BASELINE_SUFFIXES = ("-sigreg-none", "-sigreg-idm")
 SUBSETS = ("all", "must_move", "turn_needed")
+OLD_SEED = " †"
+OLD_SEED_NOTE = ("† = planned before per-episode planner seeds (2026-12-18). The same model rescored with them can change "
+                 "on many more episodes than a change of graphics card causes, so don't compare a † number with one "
+                 "without †; rescore the run first.")
+
+
+def old_seeding(run: dict) -> bool:
+    """Was this run planned before per-episode planner seeds? (eval_run records plan_seeding since then)"""
+    return "plan/all/success" in run["metrics"] and (run.get("plan_seeding") or {}).get("seeding") != "episode"
 
 
 def is_pct(key: str) -> bool:
@@ -118,6 +127,7 @@ def planning_per_run(arms: dict) -> list[str]:
             m = r["metrics"]
             if f"{p}all/success" not in m:
                 continue
+            label += OLD_SEED if old_seeding(r) else ""
             n = {s: m.get(f"{p}{s}/n") for s in SUBSETS}
             tn = n["turn_needed"]
             out.append(f"| {label} | " + " | ".join(f"{prop(m, f'{p}{s}/success', n[s])} ({n[s]})" for s in SUBSETS)
@@ -126,6 +136,8 @@ def planning_per_run(arms: dict) -> list[str]:
                        + f" | {prop(m, p + 'turn_needed/yaw_err_halved', tn)}"
                        + " | " + (" / ".join(f"{100 * m[f'plan/rows600/{s}/success']:.1f}" for s in SUBSETS)
                                   if p == "plan/" and "plan/rows600/all/success" in m else "–") + " |")
+    if any(old_seeding(r) for r in runs):
+        out += ["", OLD_SEED_NOTE]
     return out
 
 
@@ -297,7 +309,9 @@ def derived_runs(arms: dict) -> list[str]:
             vals = [runs[n]["metrics"].get(k) for n, _ in cols]
             if all(v is None for v in vals):
                 continue
-            out.append(f"| {k} | " + " | ".join((f"{100 * float(v):.1f}" if is_pct(k) else f"{float(v):.3f}") if v is not None else "–" for v in vals) + " |")
+            mark = [OLD_SEED if k.startswith("plan/") and old_seeding(runs[n]) else "" for n, _ in cols]
+            out.append(f"| {k} | " + " | ".join((f"{100 * float(v):.1f}" if is_pct(k) else f"{float(v):.3f}") + t if v is not None else "–"
+                                                for v, t in zip(vals, mark)) + " |")
         ref = runs[src]["metrics"]
         for n, kind, _ in kids:
             if kind in ENCODER_CHANGED:
@@ -385,7 +399,11 @@ def summarize(folder: Path) -> str:
     out.append("|---|" + "---|" * len(names))
     for k in rows:
         pct = is_pct(k)
-        out.append(f"| {label(k)} | " + " | ".join(fmt(*stats[a][k], pct=pct) for a in names) + " |")
+        # a planning mean that pools even one old-seeding score is marked
+        mark = {a: OLD_SEED if k.startswith("plan/") and any(old_seeding(r) and k in r["metrics"] for r in arms[a]) else "" for a in names}
+        out.append(f"| {label(k)} | " + " | ".join(fmt(*stats[a][k], pct=pct) + mark[a] for a in names) + " |")
+    if any(old_seeding(r) for a in names for r in arms[a]):
+        out += ["", OLD_SEED_NOTE]
     notes_file = Path(folder) / "arm_notes.json"
     notes = json.loads(notes_file.read_text()) if notes_file.exists() else {}
     if any(a in notes for a in names):

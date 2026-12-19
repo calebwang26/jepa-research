@@ -1,0 +1,20 @@
+all                  first plan arrives   idm 299 dd 309  dd only 26, idm only 16, p 0.16
+all                  false arrival        idm  86 dd  84  dd only 18, idm only 20, p 0.87
+no contact, no turn  first plan arrives   idm  25 dd  23  dd only 6, idm only 8, p 0.79
+no contact, no turn  false arrival        idm  56 dd  58  dd only 8, idm only 6, p 0.79
+no contact, turn     first plan arrives   idm   7 dd   6  dd only 0, idm only 1, p 1
+no contact, turn     false arrival        idm   6 dd   7  dd only 1, idm only 0, p 1
+contact, turn        first plan arrives   idm  28 dd  36  dd only 11, idm only 3, p 0.057
+contact, turn        false arrival        idm  14 dd  14  dd only 5, idm only 5, p 1
+contact, no turn     first plan arrives   idm  76 dd  81  dd only 9, idm only 4, p 0.27
+contact, no turn     false arrival        idm  10 dd   5  dd only 4, idm only 9, p 0.27
+solved within two plans
+idm-s0 {'seeding': 'episode'}
+idm-ddrift-s0 {'seeding': 'episode'}
+all                  n 394 idm 76.9 dd 80.2  +27/-14 p 0.06
+must                 n 231 idm 60.6 dd 66.2  +27/-14 p 0.06
+turn                 n  64 idm 57.8 dd 71.9  +12/-3 p 0.035
+no contact, no turn  n  81 idm 33.3 dd 32.1  +6/-7 p 1
+no contact, turn     n  13 idm 53.8 dd 53.8  +1/-1 p 1
+contact, turn        n  51 idm 58.8 dd 76.5  +11/-2 p 0.022
+contact, no turn     n  86 idm 88.4 dd 94.2  +9/-4 p 0.27

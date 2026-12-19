@@ -1,0 +1,114 @@
+{
+ "/Users/calebwang/jepa-eval-logs/i23/idm-s0/record_p1.npz": {
+  "policy": "/opt/dlami/nvme/outputs/cube-sigreg-idm-s0/checkpoints/weights_epoch_5.pt",
+  "plans": 2400,
+  "first_plans": 1200,
+  "yardstick": 40.4,
+  "skill": [
+   0.639759721198254,
+   0.6113902754103262,
+   0.669171762186401
+  ],
+  "skill_first_plans": [
+   0.813426104189224,
+   0.7971372494280443,
+   0.8282114491938747
+  ],
+  "skill_by_block": [
+   0.72257665682539,
+   0.7765965221668439,
+   0.7490431037379518,
+   0.7401687549772211,
+   0.639759721198254
+  ],
+  "first_plans_that_do_not_arrive": 275,
+  "false_arrivals": 253,
+  "false_arrival_share": [
+   0.21083333333333334,
+   0.1875,
+   0.23418749999999988
+  ],
+  "groups": {
+   "no contact, no turn": {
+    "first_plans": 202,
+    "skill_first_plans": [
+     0.3730302989095978,
+     0.2868106372371957,
+     0.4489230618777888
+    ],
+    "skill_all_plans": -0.17116629871678568,
+    "arrive": 45,
+    "false_arrivals": 156,
+    "false_arrival_share": [
+     0.7722772277227723,
+     0.7128712871287128,
+     0.8267326732673267
+    ]
+   },
+   "no contact, turn": {
+    "first_plans": 60,
+    "skill_first_plans": [
+     0.7341320253599242,
+     0.664722920456049,
+     0.8018173356588383
+    ],
+    "skill_all_plans": 0.49728196378947664,
+    "arrive": 27,
+    "false_arrivals": 32,
+    "false_arrival_share": [
+     0.5333333333333333,
+     0.4,
+     0.6666666666666666
+    ]
+   },
+   "contact, turn": {
+    "first_plans": 178,
+    "skill_first_plans": [
+     0.8142390139754494,
+     0.7772570229359689,
+     0.8482649438183925
+    ],
+    "skill_all_plans": 0.661375624148995,
+    "arrive": 115,
+    "false_arrivals": 44,
+    "false_arrival_share": [
+     0.24719101123595505,
+     0.1853932584269663,
+     0.3089887640449438
+    ]
+   },
+   "contact, no turn": {
+    "first_plans": 298,
+    "skill_first_plans": [
+     0.9203146080608426,
+     0.9080993675200942,
+     0.9312158115751222
+    ],
+    "skill_all_plans": 0.8293515287497284,
+    "arrive": 276,
+    "false_arrivals": 21,
+    "false_arrival_share": [
+     0.07046979865771812,
+     0.0436241610738255,
+     0.10067114093959731
+    ]
+   },
+   "cube need not move": {
+    "first_plans": 462,
+    "skill_first_plans": [
+     0.9132399278354604,
+     0.9047754917223707,
+     0.9209980054549298
+    ],
+    "skill_all_plans": 0.83015036533221,
+    "arrive": 462,
+    "false_arrivals": 0,
+    "false_arrival_share": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  }
+ }
+}
