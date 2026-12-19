@@ -395,8 +395,11 @@ def block_probes(z: np.ndarray, targets: dict, episodes: np.ndarray, blocks: dic
 @torch.no_grad()
 def encode_frames_h5(model, h5_path, episodes, stride: int, img_size: int, device, batch: int = 256,
                      columns=("observation", "privileged_block_0_pos", "privileged_block_0_yaw"),
-                     distractor=None, fovea=None) -> dict:
+                     distractor=None, fovea=None, pixels=None) -> dict:
     """Notes for every `stride`-th frame of the given episodes, plus true state columns.
+    pixels: where the frames come from instead of the h5's compressed "pixels" dataset, anything indexed
+    like it (pixels[rows] -> (n, H, W, C) uint8), e.g. a frame_cache.FrameCache holding these rows already
+    decoded (the h5 decode is the slow part). Everything else still comes from the h5.
     distractor (distractor.Distractor, from the run's config): paint the same square the run
     trained with, and also return its truth per frame (distractor_xy, distractor_rgb).
     fovea (fovea.Fovea, from the run's config): give the model each frame's fovea centre, from
@@ -411,7 +414,7 @@ def encode_frames_h5(model, h5_path, episodes, stride: int, img_size: int, devic
         eps = np.concatenate([np.full(len(np.arange(0, lens[e], stride)), e) for e in episodes])
         for c in columns:
             cols[c] = f[c][:][rows]  # small columns: read whole, then index
-        px = f["pixels"]
+        px = f["pixels"] if pixels is None else pixels
         fxy = None
         if fovea is not None:
             from .data import check_hand_column
