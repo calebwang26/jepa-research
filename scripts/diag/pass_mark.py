@@ -74,6 +74,9 @@ def main():
     h = student.ppf(.975, len(v) - 1) * v.std(ddof=1) / len(v) ** .5
     print(f"B ({a.rows} rows): per seed {v.round(1).tolist()}, mean {v.mean():.1f} +- {h:.1f}")
     if a.family != "idm":  # the headline, beside the mark
+        for s in sorted(diff):  # the control is the first training on clean clips for these models: a result of its own
+            c, m0 = load(name(s)[0]), load(f"{a.family}-s{s}"); C, Z = c.success.astype(bool), m0.success.astype(bool); w0, l0 = int((C & ~Z).sum()), int((Z & ~C).sum()); assert (c.row == m0.row).all()  # noqa: E702
+            print(f"control against its own M0, seed {s}: {100 * C.mean():.1f} against {100 * Z.mean():.1f}  +{w0}/-{l0}  p {binomtest(w0, w0 + l0).pvalue if w0 + l0 else 1:.2g}")
         H = [100 * (load(name(s)[1]).success.mean() - load(f"idm-s{s}").success.mean()) for s in sorted(diff)]
         print(f"practised {a.family} against plain idm: per seed {np.round(H, 1).tolist()}, mean {np.mean(H):.1f} +- {student.ppf(.975, len(H) - 1) * np.std(H, ddof=1) / len(H) ** .5:.1f}")
     if w <= l or p >= .20:
