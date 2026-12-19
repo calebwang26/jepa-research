@@ -921,3 +921,27 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - **The eval chat's simulation of rule 2** (26 discordant rows per seed, the same true gain on every seed): with no true gain a false "confirmed" comes out 0.8% of the time and 47% of arms go on to five seeds; a true 4-point gain is confirmed 73% of the time. **Limits:** real power is lower if the gain varies by seed; and every seed is scored on the same 200 rows, so more seeds do not cover the choice of episodes (the dev-row recordings are the check on that).
   - Committed in `pass_mark.py` on `p6/eval` (72981ac, `--five`, about 15:48 UTC; the stop-rule change after it), with `--five` refused for any comparison not declared here.
   - **Also in:** random plans scored at step 4,000 as agreed, `idm-s2` 84.0 (chosen step 3,500: 82.5) and R2 on `idm-s0` 79.0 (chosen: 78.5), which does not change the own-against-random picture. The matched-square passes for `idm-ddrift-s1` / `-s2` failed on a wrong flag and are re-running, descriptive only.
+- **2026-12-19** **I23b final on `idm-s0`: the repair removes the side effect and the false belief at both strengths; the gain over its own control is 3.5 points at both and not significant. 0.5 is carried forward by the amended rule. Own plans against random plans: open, not pursued.**
+
+  | `idm-s0`, 200 rows | model | own control | paired | no contact | contact and turn | near grasps held, 1 note | far probe |
+  |---|---|---|---|---|---|---|---|
+  | M1b (0.5) | 82.0 | 78.5 | +15 / −8, p 0.21 | +8 / −4 | +1 / −4 | 82% (control 99%) | 0% (control 72%) |
+  | M1c (1.0) | 81.0 | 77.5 | +16 / −9, p 0.23 | +10 / −2 | +2 / −5 | 84% (control 99%) | 0% |
+
+  - The two settings share the source model, the practice record and the 200 rows, so the two 3.5-point leads are one observation, not two.
+  - **Control 1b still holds the empty-hand belief (72%)**: the practice plans remove it, the extra training on expert clips does not. No cost on contact rows by the fixed check in either setting.
+  - The repaired replication on `idm-s1` / `-s2` started at about 16:00 UTC at 0.5; the three `idm-ddrift` models follow when their recordings finish. Unpractised `idm-ddrift-s0` holds the empty-hand belief at 69% (the `idm` seeds: 53 to 77%) and true near grasps at 99%, so practice has the same thing to fix there.
+  - **Own plans against random plans (M1 against R, old form, same budget), by the fixed rule: OPEN.**
+
+    | seed | own plans | random plans | paired |
+    |---|---|---|---|
+    | `idm-s0` | 83.0 | 80.5 | +10 / −5 |
+    | `idm-s1` | 83.5 | 80.5 | +13 / −7 |
+    | `idm-s2` | 84.0 | 82.5 | +9 / −6 |
+
+    A (seeds 1 and 2): +22 / −13, p 0.18, not met. B: 2.3 ± 1.9, met on paper and **not leaned on**: the three differences agree more closely than 200 rows allow (sampling alone gives about 2 points of error per seed, so an honest half-width is nearer 5). Wording: **"own plans are ahead of random ones on all three seeds, not established."** The lead sits in no-contact starts (+15 / −4 on seeds 1 and 2), one of seven groups and not a named test.
+  - Random plans against their own control are not shown either: 5.5, 1.0, 2.5, mean 3.0 ± 5.7 (seeds 1 and 2: +24 / −17, p 0.35). So "interaction off the expert's path helps" is not established at three seeds.
+  - Random plans loosen the grasp belief far less than own plans did in the old form (true near grasps held from one note: 78% and 85% against 39% and 55%). They move the hand less (path 15.6 cm against 22 to 23) and close on nothing more often (74% of first plans against 43 to 45%). All 2,400 random plans are identical across the three seeds (one draw), so the interval covers training seed and episodes, not the draw.
+  - **Decision:** nothing more is spent on own-against-random unless a practice arm is confirmed; an arm extended to seeds 3 and 4 runs M1 and its control only.
+  - Matched square, `idm-ddrift-s1`: 81.0 with its own square matched in the goal, 81.0 clean, 60.0 with an independent goal square; the same pattern as seed 0 (83.5 / 83.0 / 58.0). Descriptive only.
+  - The four new base runs (`idm` and `idm-ddrift`, seeds 3 and 4) have been training since 15:57 UTC on g5.xlarge spot.
