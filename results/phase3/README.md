@@ -257,6 +257,8 @@ Numbers: `eval/diag/i21_*/`.
 
 - A square in view does not hurt this model's planning. (The first two rows match by coincidence: 12 episodes differ, 6 each way.)
 - The third row measures a goal the robot cannot reach: the goal picture asks for a square of another colour, and no action can change the square. The planner compares whole notes, the notes keep the square's colour, and that gap swamps the part about the cube.
+- **On 394 other episodes the lead is smaller, and sits in the same place.** These are the held-out rows recorded for the dream study, not the 200 test rows: 80.2% against 76.9% for idm-s0 (+27 / −14, p 0.06), turn episodes 71.9% against 57.8% (+12 / −3, p 0.035), and "hand touches the cube, turn needed" 76.5% against 58.8% (+11 / −2, p 0.02). That last group is where we had predicted the gain. Still one training seed, and the two models ran on different cards (idm-s0 L4, the other A10G).
+- **Its dreams are not clearly more faithful.** On its own plans the skill at the end of a plan is 0.63 for both models, and the dream wrongly arrives in 84 of 394 first plans against 86. Where it wins (touching, turn needed) its skill is 0.82 (0.73 to 0.89) against 0.74 (0.65 to 0.82), so the intervals overlap. Numbers: `eval/diag/i22_idm_ddrift_s0/`.
 - **A square in view does not reliably hurt a standard IDM model, so we cannot say the training protects against it.** The pass mark was fixed before seeds 1 and 2 were scored: the three standard models had to lose 20 or more episodes net between them, and they lost 17. The answer by that rule is no, whatever the square-trained seeds do.
 
 | standard model | no square | same square in view and goal | won / lost | net | p |
