@@ -550,6 +550,10 @@ No paper found that does SUR (per-slot floor on effect on the predicted future +
   - All five paused runs were relaunched from their local checkpoints (`idm-prog-s1` 10,100, `idm-prog-s2` 15,550, `none-prog-s0` 15,500, `idm-fovea-s0` 56,300, `none-ring-s0` 59,700); SSH from the new network was tested on the first machine up.
   - **Shutdown timers are sized to the work** (2 to 9 hours instead of 20), so an offline Mac cannot leave a machine idling overnight.
   - **Budget:** about $448 spent. Training to finish is about $20; scoring is capped at $18, with the 600-episode pass cut short first if the cap is reached. Held arms stay held.
+- **2026-12-19** **Snap-back (I14, PR #59) review fixes.** Off by default; no score exists yet.
+  - A clean-up is scored only if everything can be checked: its fit record is there and belongs to it, it was fitted on this recording and this checkpoint, and none of its episodes is scored. A plain-vs-snap comparison with different checkpoints, drift clips, planning starts or planner seeding gets no score, not a warning.
+  - The fit leaves out all 600 planning starts (200 reported + 400 dev) by default, so settings can be chosen on the dev split and reported on the first 200 with one fit.
+  - The residual corrector learns from dreams started from 1 real note (what the planner does) and from 3 (what our drift measure does); before, only 3.
 - **2026-12-19** **I22 reality fitness, stage 1 on `idm-s0`: no slot fails, so there is nothing to select. The dream's error sits in particular plans, not particular directions.** Caleb's test: keep a slot if it makes the planner's predictions agree with reality. The model planned 394 practice episodes (788 plans, each run to its end); every direction of the note was graded by the share of the real 25-step change the dream got right (`skill`). One seed, one arm; the practice episodes are simulator interaction the baselines do not get; no novelty claim.
 
   | at the planner's horizon, all 788 plans | raw 192 numbers | pca basis |
