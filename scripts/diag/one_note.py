@@ -1,7 +1,9 @@
 """Expert-clip drift read two ways (dreams started from 3 real notes, the fixed rule, or from 1, as the planner starts) and against two
 references (the reader's own reading of the real frame, the fixed rule; or the simulator's truth). Same clips, clean frames.
-    one_note.py DIR_3NOTES DIR_1NOTE NOTES OUT run [run ...]        (dream_offset.py dream's folders; ddrift_notes.py encode's)"""
+    one_note.py DIR_3NOTES DIR_1NOTE NOTES OUT run [run ...]        (dream_offset.py dream's folders; ddrift_notes.py encode's)
+TRUTH=FILE.npz in the environment: true labels of the same clips, for dream files written without them (checked against their episodes)."""
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -17,6 +19,9 @@ for r in sys.argv[5:]:
     n = dict(np.load(notes / f"cube-sigreg-{r}.npz"))
     D = {c: dict(np.load(d / f"cube-sigreg-{r}.npz")) for c, d in (("3 notes", three), ("1 note", one))}
     t = D["1 note"]
+    if "true_pos" not in t:
+        x = np.load(os.environ["TRUTH"]); assert (x["episode"] == t["episode"]).all(), f"{r}: TRUTH holds other clips"  # noqa: E702
+        t |= {k: x[k] for k in ("true_pos", "true_yaw")}
     truth = truth or (t["true_pos"], t["true_yaw"].reshape(len(t["true_yaw"]), -1), t["episode"])
     assert np.allclose(D["3 notes"]["real"], t["real"], atol=1e-3) and (t["episode"] == truth[2]).all(), f"{r}: other clips"
     o = res[r] = {}
